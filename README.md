@@ -152,6 +152,12 @@ code are welcome, see [CONTRIBUTING.md](CONTRIBUTING.md) (AI coding agents:
 [AGENTS.md](AGENTS.md)). Security problems:
 [SECURITY.md](SECURITY.md).
 
+## Support LAVMFX
+
+LAVMFX is free and stays free. If it helps your shows, you can support its
+development through [GitHub Sponsors](https://github.com/sponsors/p0sthuman),
+once or monthly. Thank you!
+
 ## Licence
 
 Copyright (C) 2026 Kage Bunshin (p0sthuman). LAVMFX is free software under the
