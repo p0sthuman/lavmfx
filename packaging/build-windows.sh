@@ -13,13 +13,13 @@ source "$root/packaging/wintc/setup.sh"
 target=x86_64-pc-windows-gnullvm
 ff="$deps/ffmpeg-win"
 export FFMPEG_DIR="$ff"
-(cd "$app" && cargo build --release -p lavmfx --target $target --target-dir "$app/target/windows")
+(cd "$app" && cargo build --release -p lavmfx -p lavmfx-mcp --target $target --target-dir "$app/target/windows")
 
 name="lavmfx-$version-windows-x86_64"
 out="$dist/$name"
 rm -rf "$out"; mkdir -p "$out"
-cp "$app/target/windows/$target/release/lavmfx.exe" "$out/"
-llvm-strip "$out/lavmfx.exe"
+cp "$app/target/windows/$target/release/lavmfx.exe" "$app/target/windows/$target/release/lavmfx-mcp.exe" "$out/"
+llvm-strip "$out/lavmfx.exe" "$out/lavmfx-mcp.exe"
 cp "$ff"/bin/*.dll "$out/"
 for d in libc++.dll libunwind.dll; do cp "$LM_SYSROOT/bin/$d" "$out/"; done
 install -Dm644 "$root/README.md" "$out/README.md"

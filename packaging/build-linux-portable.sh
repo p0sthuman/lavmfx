@@ -27,12 +27,13 @@ podman run --rm \
     -e "LAVMFX_GIT_COMMIT=$git_commit" \
     -e 'RUSTFLAGS=-C link-arg=-Wl,-rpath,$ORIGIN/lib' \
     -w /src/app "$image" \
-    cargo build --release -p lavmfx
+    cargo build --release -p lavmfx -p lavmfx-mcp
 
 out="$dist/$name"
 rm -rf "$out"; mkdir -p "$out/lib"
 install -Dm755 "$app/target/portable-ubuntu22/release/lavmfx" "$out/lavmfx"
-strip "$out/lavmfx"
+install -Dm755 "$app/target/portable-ubuntu22/release/lavmfx-mcp" "$out/lavmfx-mcp"
+strip "$out/lavmfx" "$out/lavmfx-mcp"
 # FFmpeg: copy each library under its soname (what the binary asks for).
 for so in "$deps"/ffmpeg-linux/lib/lib*.so.*.*.*; do
     soname=$(objdump -p "$so" | sed -n 's/^ *SONAME *//p')
@@ -64,7 +65,8 @@ if [[ -f "$deps/appimagetool" ]]; then
     rm -rf "$appdir"; cp -a "$out" "$appdir"
     cp "$root/packaging/lavmfx.desktop" "$appdir/lavmfx.desktop"
     rsvg-convert -w 256 -h 256 "$app/lavmfx/assets/lavmfx.svg" -o "$appdir/lavmfx.png"
-    printf '#!/bin/sh\nHERE=$(dirname "$(readlink -f "$0")")\nexec "$HERE/lavmfx" "$@"\n' > "$appdir/AppRun"
+    # `lavmfx.AppImage --mcp [--url …]` runs the MCP server instead of the app.
+    printf '#!/bin/sh\nHERE=$(dirname "$(readlink -f "$0")")\nif [ "$1" = --mcp ]; then shift; exec "$HERE/lavmfx-mcp" "$@"; fi\nexec "$HERE/lavmfx" "$@"\n' > "$appdir/AppRun"
     chmod +x "$appdir/AppRun"
     podman run --rm -v "$dist:/dist:Z" -v "$deps/appimagetool:/tools/appimagetool:ro,Z" \
         -e ARCH=x86_64 -e APPIMAGE_EXTRACT_AND_RUN=1 -w /tmp "$image" \

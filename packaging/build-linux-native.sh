@@ -8,10 +8,11 @@ set -euo pipefail
 source "$(dirname "$0")/common.sh"
 name="lavmfx-$version-linux-x86_64-arch"
 out="$dist/$name"
-(cd "$app" && RUSTFLAGS="${RUSTFLAGS:-} $remap" cargo build --release -p lavmfx)
+(cd "$app" && RUSTFLAGS="${RUSTFLAGS:-} $remap" cargo build --release -p lavmfx -p lavmfx-mcp)
 rm -rf "$out"; mkdir -p "$out"
 install -Dm755 "$app/target/release/lavmfx" "$out/lavmfx"
-strip "$out/lavmfx"
+install -Dm755 "$app/target/release/lavmfx-mcp" "$out/lavmfx-mcp"
+strip "$out/lavmfx" "$out/lavmfx-mcp"
 copy_docs "$out"
 install -Dm755 "$root/packaging/install-menu-entry.sh" "$out/install-menu-entry.sh"
 tar -C "$dist" -czf "$dist/$name.tar.gz" "$name"
