@@ -62,7 +62,7 @@ says so.
 
 | Tool | What it does |
 |---|---|
-| `get_overview` | Composition name, file, resolution, BPM, decks, columns, groups, selection; per layer the playing column and the filled slots |
+| `get_overview` | Composition name, file, resolution, BPM, decks, number of columns, groups, selection; per layer the playing clip, opacity, bypass and the number of filled slots (`layer` lists one layer's slots) |
 | `get_object` | Full REST JSON of the composition, a layer, clip, column, deck or group |
 | `list_parameters` | Control addresses of all parameters, filtered by a substring |
 | `get_parameters` | Parameters by address: value in its own units, range, options |

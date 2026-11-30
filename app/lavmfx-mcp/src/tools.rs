@@ -30,11 +30,17 @@ fn tools() -> Vec<Tool> {
         Tool {
             name: "get_overview",
             title: "Composition overview",
-            description: "Start here. Summary of the open composition: name, file, resolution, BPM, decks, columns, \
-                layer groups, the selected layer / clip, and per layer its name, which column is playing and the \
-                filled clip slots. Layers, columns and clips are numbered from 1, as in control addresses.",
+            description: "Start here. Short summary of the open composition: name, file, resolution, BPM, decks, \
+                number of columns, layer groups, the selected layer / clip, and per layer its name, the playing clip \
+                (column and name), opacity, bypass and how many slots are filled. Give 'layer' to also list that \
+                layer's filled slots (column and clip name). Layers, columns and clips are numbered from 1, as in \
+                control addresses.",
             read_only: true,
-            schema: no_args,
+            schema: || {
+                json!({ "type": "object", "properties": {
+                    "layer": { "type": "integer", "minimum": 1, "description": "List this layer's filled slots too." }
+                }})
+            },
         },
         Tool {
             name: "get_object",
@@ -304,7 +310,20 @@ fn run(api: &dyn Api, name: &str, args: &J) -> Result<String, String> {
     let lav = |m: &str, p: &str, b: Option<&J>| send(api, m, &format!("/api/v1/lavmfx/{p}"), b);
     let press = |address: String| lav("POST", "control", Some(&json!({ "address": address })));
     match name {
-        "get_overview" => lav("GET", "overview", None),
+        "get_overview" => {
+            let full: J = serde_json::from_str(&lav("GET", "overview", None)?).map_err(|e| e.to_string())?;
+            let n = full["layers"].as_array().map_or(0, Vec::len);
+            let addrs: Vec<String> = (1..=n)
+                .map(|l| format!("/composition/layers/{l}/video/opacity"))
+                .collect();
+            // Opacity is extra: an overview without it beats no overview.
+            let opacity: Vec<J> = lav("POST", "read", Some(&json!({ "addresses": addrs })))
+                .ok()
+                .and_then(|t| serde_json::from_str(&t).ok())
+                .unwrap_or_default();
+            let layer = args.get("layer").and_then(J::as_u64);
+            Ok(pretty(&short_overview(full, &opacity, layer)))
+        }
         "get_object" => send(
             api,
             "GET",
@@ -403,6 +422,43 @@ fn run(api: &dyn Api, name: &str, args: &J) -> Result<String, String> {
         "redo" => lav("POST", "redo", None),
         _ => Err(format!("unknown tool {name}")),
     }
+}
+
+/// The app's overview without its long lists: per layer the playing clip and
+/// a count of filled slots instead of every slot (a big composition lists
+/// thousands), the number of columns instead of their names. `layer` keeps
+/// that layer's slot list. `opacity[i]` is layer i+1's opacity param JSON.
+fn short_overview(mut full: J, opacity: &[J], layer: Option<u64>) -> J {
+    if let Some(cols) = full.get("columns").and_then(J::as_array).map(Vec::len) {
+        full["columns"] = json!(cols);
+    }
+    if let Some(layers) = full.get_mut("layers").and_then(J::as_array_mut) {
+        for (i, l) in layers.iter_mut().enumerate() {
+            let clips = match l.get_mut("clips").map(J::take) {
+                Some(J::Array(a)) => a,
+                _ => Vec::new(),
+            };
+            let playing = l.get("playing_column").and_then(J::as_u64).map(|c| {
+                let name = clips
+                    .iter()
+                    .find(|x| x["column"].as_u64() == Some(c))
+                    .map(|x| x["name"].clone());
+                json!({ "column": c, "name": name })
+            });
+            let Some(m) = l.as_object_mut() else { continue };
+            m.remove("playing_column");
+            m.remove("clips");
+            m.insert("playing".into(), playing.unwrap_or(J::Null));
+            if let Some(v) = opacity.get(i).and_then(|p| p.get("value")) {
+                m.insert("opacity".into(), v.clone());
+            }
+            m.insert("filled_slots".into(), json!(clips.len()));
+            if layer == Some(i as u64 + 1) {
+                m.insert("clips".into(), J::Array(clips));
+            }
+        }
+    }
+    full
 }
 
 /// Keep entries whose name or display name contains `args.filter`.
@@ -575,6 +631,31 @@ mod tests {
         let v: J = serde_json::from_str(text(&r)).unwrap();
         assert_eq!(v["/composition/tempocontroller/tempo"]["value"], 120.0);
         assert!(v["/x"].is_null());
+    }
+
+    #[test]
+    fn overview_is_short() {
+        let full = json!({
+            "composition": "T",
+            "columns": ["Column 1", "Column 2", "Column 3"],
+            "layers": [
+                { "layer": 1, "name": "A", "playing_column": 2, "bypassed": false,
+                  "clips": [{ "column": 1, "name": "x" }, { "column": 2, "name": "y" }] },
+                { "layer": 2, "name": "B", "playing_column": null, "bypassed": true,
+                  "clips": [{ "column": 3, "name": "z" }] },
+            ],
+        });
+        let op = [json!({ "value": 0.5 }), J::Null];
+        let s = short_overview(full.clone(), &op, None);
+        assert_eq!(s["columns"], 3);
+        assert_eq!(s["layers"][0]["playing"], json!({ "column": 2, "name": "y" }));
+        assert_eq!(s["layers"][0]["opacity"], 0.5);
+        assert_eq!(s["layers"][0]["filled_slots"], 2);
+        assert!(s["layers"][0].get("clips").is_none() && s["layers"][0].get("playing_column").is_none());
+        assert!(s["layers"][1]["playing"].is_null() && s["layers"][1].get("opacity").is_none());
+        let s = short_overview(full, &[], Some(2));
+        assert!(s["layers"][0].get("clips").is_none());
+        assert_eq!(s["layers"][1]["clips"], json!([{ "column": 3, "name": "z" }]));
     }
 
     #[test]
