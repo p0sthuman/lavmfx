@@ -49,7 +49,8 @@ PipeWire on Linux and Spout on Windows, and FFGL plugins run on both.
 - **DMX / pixel mapping**: Art-Net and sACN output, lumiverses and fixtures,
   fixture library and editor, Art-Net input for control.
 - **Live control**: keyboard and MIDI learn, OSC and a REST API, an
-  Open Stage Control tablet layout (`remote/`), undo for every change.
+  Open Stage Control tablet layout (`remote/`), an MCP server for AI
+  assistants ([docs/mcp.md](docs/mcp.md)), undo for every change.
 - **Interop**: NDI in / out, video sharing (PipeWire on Linux, Spout on Windows), recording and clip
   rendering, and import of Resolume Arena `.avc` compositions.
 

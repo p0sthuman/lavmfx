@@ -58,12 +58,12 @@ CARGO_ENCODED_RUSTFLAGS+="${sep}-Clink-arg=/PDBALTPATH:%_PDB%"
 # this variable, so remove target/windows-msvc after changing it.
 export _CL_="\"/d1trimfile:$(cygpath -w "$HOME")\""
 export MSYS2_ENV_CONV_EXCL='CARGO_ENCODED_RUSTFLAGS;_CL_'
-(cd "$app" && cargo build --release --locked -p lavmfx --target $target --target-dir target/windows-msvc)
+(cd "$app" && cargo build --release --locked -p lavmfx -p lavmfx-mcp --target $target --target-dir target/windows-msvc)
 
 name="lavmfx-$version-windows-x86_64"
 out="$dist/$name"
 rm -rf "$out"; mkdir -p "$out"
-cp "$app/target/windows-msvc/$target/release/lavmfx.exe" "$out/"
+cp "$app/target/windows-msvc/$target/release/lavmfx.exe" "$app/target/windows-msvc/$target/release/lavmfx-mcp.exe" "$out/"
 cp "$ff"/bin/*.dll "$out/"
 crt=$(ls -d "$vs"/VC/Redist/MSVC/14.*/x64/Microsoft.VC14*.CRT | sort -V | tail -1)
 for d in msvcp140.dll vcruntime140.dll vcruntime140_1.dll; do cp "$crt/$d" "$out/"; done

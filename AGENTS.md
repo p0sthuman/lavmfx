@@ -104,6 +104,7 @@ and put them back afterwards, so you don't overwrite a published release.
 | `app/crates/io` | OSC, MIDI, Ableton Link, REST server, FFGL host (EGL / WGL), Art-Net / sACN |
 | `app/crates/project` | `.lavmfx` load / save, `.avc` import, media path resolution, fixture library |
 | `app/lavmfx` | The app (egui): `src/app.rs` main window, `src/app/*` panels, `src/output.rs` output windows |
+| `app/lavmfx-mcp` | MCP server (stdio) for AI assistants; talks to the app's REST `/api/v1/lavmfx/…` endpoints (`src/app/agent_api.rs`). See `docs/mcp.md` |
 | `tools/` | `check.sh` (the checks before "done"), `ffgl-test-plugins.sh` (FFGL test plugins) |
 | `.github/workflows/` | CI: Linux, Windows, macOS |
 | `packaging/` | Portable build scripts (Linux native, Linux portable + AppImage in a podman container, Windows cross-build, Windows native build + installer) |

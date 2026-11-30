@@ -10,6 +10,10 @@ except `build-windows-native.sh`, which runs on Windows.
 | `build-windows.sh` | `lavmfx-<v>-windows-x86_64.zip` | Windows 10 / 11 x64 (FFmpeg + libc++ DLLs next to the exe; `troubleshooting/` holds the `windows-tests/*.bat` graphics tests) |
 | `build-windows-native.sh` | the same `.zip` name + `lavmfx-<v>-windows-x86_64-setup.exe` (per-user installer, `windows-installer.iss`) | Windows 10 / 11 x64 (FFmpeg + Visual C++ runtime DLLs next to the exe) |
 
+Every package also carries `lavmfx-mcp` (`.exe`), the MCP server for AI
+assistants ([docs/mcp.md](../docs/mcp.md)); the AppImage starts it with
+`--mcp` instead of the app.
+
 Every package carries `LICENSE` and `licenses/` (`THIRD-PARTY.md`, and
 `rust-crates.txt` made by `collect-licenses.py`), and is built with
 `--remap-path-prefix` so no build-machine paths end up in the binary (both in

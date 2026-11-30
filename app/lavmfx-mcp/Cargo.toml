@@ -1,0 +1,11 @@
+[package]
+name = "lavmfx-mcp"
+description = "MCP server (stdio) that lets AI assistants control a running LAVMFX through its REST API"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+serde_json.workspace = true

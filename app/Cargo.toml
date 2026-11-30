@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/*", "lavmfx"]
+members = ["crates/*", "lavmfx", "lavmfx-mcp"]
 default-members = ["lavmfx"]
 
 [workspace.package]
