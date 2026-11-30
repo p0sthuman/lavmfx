@@ -16,6 +16,9 @@ belong to the app's settings, not the composition.
 assistant ──stdio (MCP)── lavmfx-mcp ──HTTP── LAVMFX (Preferences › Webserver)
 ```
 
+What has been tested, what isn't built yet, and what still needs checking:
+[mcp-status.md](mcp-status.md).
+
 ## Set up
 
 1. **Find the program.** The release packages carry it next to the app:
