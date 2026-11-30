@@ -235,8 +235,177 @@ fn tools() -> Vec<Tool> {
             read_only: false,
             schema: no_args,
         },
+        Tool {
+            name: "open_composition",
+            title: "Open a composition",
+            description: "Open a .lavmfx composition, or import an Arena .avc, by absolute path on the machine running \
+                LAVMFX. Stops what is playing. Refused when the open composition has unsaved changes, unless \
+                discard_unsaved=true: ask the user before discarding.",
+            read_only: false,
+            schema: || {
+                json!({ "type": "object", "required": ["file"], "properties": {
+                    "file": { "type": "string" },
+                    "discard_unsaved": { "type": "boolean", "default": false }
+                }})
+            },
+        },
+        Tool {
+            name: "save_composition",
+            title: "Save the composition",
+            description: "Save to the current file, or to 'file' (absolute path; .lavmfx is added), which then becomes \
+                the current file. An existing other file is only replaced with overwrite=true. Answers the file saved.",
+            read_only: false,
+            schema: || {
+                json!({ "type": "object", "properties": {
+                    "file": { "type": "string" },
+                    "overwrite": { "type": "boolean", "default": false }
+                }})
+            },
+        },
+        Tool {
+            name: "new_composition",
+            title: "New composition",
+            description: "Start an empty composition (3 layers, 8 columns). Stops what is playing. Refused with unsaved \
+                changes unless discard_unsaved=true: ask the user before discarding.",
+            read_only: false,
+            schema: || {
+                json!({ "type": "object", "properties": {
+                    "discard_unsaved": { "type": "boolean", "default": false }
+                }})
+            },
+        },
+        Tool {
+            name: "add_layer",
+            title: "Add a layer",
+            description: "Add an empty layer. position: the 1-based place it takes (1 = bottom); default: on top. \
+                Answers its number. Undoable.",
+            read_only: false,
+            schema: position_schema,
+        },
+        Tool {
+            name: "remove_layer",
+            title: "Remove a layer",
+            description: "Remove a layer with all its clips (in every deck); layers above move down one. The last \
+                layer stays. Undoable.",
+            read_only: false,
+            schema: || {
+                json!({ "type": "object", "required": ["layer"], "properties": {
+                    "layer": { "type": "integer", "minimum": 1 }
+                }})
+            },
+        },
+        Tool {
+            name: "add_column",
+            title: "Add a column",
+            description: "Add an empty column in the active deck. position: the 1-based place it takes; default: at \
+                the end. Answers its number. Undoable.",
+            read_only: false,
+            schema: position_schema,
+        },
+        Tool {
+            name: "remove_column",
+            title: "Remove a column",
+            description: "Remove a column of the active deck with its clips; later columns move left one. The last \
+                column stays. Undoable.",
+            read_only: false,
+            schema: || {
+                json!({ "type": "object", "required": ["column"], "properties": {
+                    "column": { "type": "integer", "minimum": 1 }
+                }})
+            },
+        },
+        Tool {
+            name: "list_audio_effects",
+            title: "List audio effects",
+            description: "Audio effects that add_audio_effect accepts.",
+            read_only: true,
+            schema: no_args,
+        },
+        Tool {
+            name: "add_audio_effect",
+            title: "Add an audio effect",
+            description: "Add an audio effect to the audio chain of the composition, a layer group, a layer or a clip \
+                (target as in add_effect; a clip needs audio). Answers its 1-based index and address; its \
+                parameters (0..1) are under that address. Undoable.",
+            read_only: false,
+            schema: || {
+                json!({ "type": "object", "required": ["target", "effect"], "properties": {
+                    "target": { "type": "string" },
+                    "effect": { "type": "string" },
+                    "position": { "type": "integer", "minimum": 1 }
+                }})
+            },
+        },
+        Tool {
+            name: "remove_audio_effect",
+            title: "Remove an audio effect",
+            description: "Remove the audio effect at a 1-based index from a target's audio chain. Undoable.",
+            read_only: false,
+            schema: || {
+                json!({ "type": "object", "required": ["target", "index"], "properties": {
+                    "target": { "type": "string" },
+                    "index": { "type": "integer", "minimum": 1 }
+                }})
+            },
+        },
+        Tool {
+            name: "get_outputs",
+            title: "Outputs",
+            description: "Where the video goes: output mode (disabled, fullscreen / windowed on a display, advanced), \
+                the test card, the system's displays, and in advanced mode the screens with their slices.",
+            read_only: true,
+            schema: no_args,
+        },
+        Tool {
+            name: "set_outputs",
+            title: "Change outputs",
+            description: "Change outputs: mode ('disabled', 'fullscreen', 'windowed' with display = 1-based display, \
+                'advanced'), test_card on / off, or enable / disable a screen (screen + enabled) or one of its \
+                slices (screen + slice + enabled). This changes what the audience sees and is NOT undoable: only \
+                do it when the user asked. Answers the new state.",
+            read_only: false,
+            schema: || {
+                json!({ "type": "object", "properties": {
+                    "mode": { "type": "string", "enum": ["disabled", "fullscreen", "windowed", "advanced"] },
+                    "display": { "type": "integer", "minimum": 1 },
+                    "test_card": { "type": "boolean" },
+                    "screen": { "type": "integer", "minimum": 1 },
+                    "slice": { "type": "integer", "minimum": 1 },
+                    "enabled": { "type": "boolean" }
+                }})
+            },
+        },
+        Tool {
+            name: "snapshot",
+            title: "Look at the output",
+            description: "A picture of the composition as it is rendered now (before output mapping), as a PNG \
+                image. width: pixels wide (default 512; larger costs more).",
+            read_only: true,
+            schema: || {
+                json!({ "type": "object", "properties": {
+                    "width": { "type": "integer", "minimum": 16, "maximum": 1920, "default": 512 }
+                }})
+            },
+        },
     ]
 }
+
+fn position_schema() -> J {
+    json!({ "type": "object", "properties": {
+        "position": { "type": "integer", "minimum": 1 }
+    }})
+}
+
+/// Tools that throw away work (still undoable in the app, except opening /
+/// new, which drop unsaved changes only when told to).
+const DESTRUCTIVE: [&str; 6] = [
+    "remove_effect",
+    "remove_layer",
+    "remove_column",
+    "remove_audio_effect",
+    "open_composition",
+    "new_composition",
+];
 
 /// `tools/list` result.
 pub fn list() -> J {
@@ -251,7 +420,7 @@ pub fn list() -> J {
                 "annotations": {
                     "title": t.title,
                     "readOnlyHint": t.read_only,
-                    "destructiveHint": false,
+                    "destructiveHint": DESTRUCTIVE.contains(&t.name),
                     "openWorldHint": false,
                 },
             })
@@ -262,12 +431,33 @@ pub fn list() -> J {
 
 /// `tools/call` result: text content, `isError` when the call failed.
 pub fn call(api: &dyn Api, name: &str, args: &J) -> J {
+    if name == "snapshot" {
+        return snapshot(api, args);
+    }
     let (text, is_error) = match run(api, name, args) {
         Ok(t) => (t, false),
         Err(e) => (e, true),
     };
     let text = clip(text);
     json!({ "content": [{ "type": "text", "text": text }], "isError": is_error })
+}
+
+/// `snapshot`: the app's PNG as MCP image content.
+fn snapshot(api: &dyn Api, args: &J) -> J {
+    let width = args.get("width").and_then(J::as_u64).unwrap_or(512);
+    let got = send(api, "POST", "/api/v1/lavmfx/snapshot", Some(&json!({ "width": width })))
+        .and_then(|t| serde_json::from_str::<J>(&t).map_err(|e| e.to_string()));
+    match got {
+        Ok(v) if v["png_base64"].is_string() => json!({
+            "content": [
+                { "type": "image", "data": v["png_base64"], "mimeType": "image/png" },
+                { "type": "text", "text": format!("Composition output, {}×{} px", v["width"], v["height"]) },
+            ],
+            "isError": false,
+        }),
+        Ok(_) => json!({ "content": [{ "type": "text", "text": "no image in the answer" }], "isError": true }),
+        Err(e) => json!({ "content": [{ "type": "text", "text": e }], "isError": true }),
+    }
 }
 
 fn clip(mut text: String) -> String {
@@ -286,6 +476,10 @@ fn str_arg<'a>(args: &'a J, key: &str) -> Result<&'a str, String> {
     args.get(key)
         .and_then(J::as_str)
         .ok_or_else(|| format!("'{key}' (text) is required"))
+}
+
+fn flag(args: &J, key: &str) -> bool {
+    args.get(key).and_then(J::as_bool).unwrap_or(false)
 }
 
 fn int_arg(args: &J, key: &str) -> Result<u64, String> {
@@ -420,6 +614,69 @@ fn run(api: &dyn Api, name: &str, args: &J) -> Result<String, String> {
         }
         "undo" => lav("POST", "undo", None),
         "redo" => lav("POST", "redo", None),
+        "open_composition" => {
+            let b = json!({ "file": str_arg(args, "file")?, "discard_unsaved": flag(args, "discard_unsaved") });
+            lav("POST", "composition/open", Some(&b))
+        }
+        "save_composition" => {
+            let mut b = json!({ "overwrite": flag(args, "overwrite") });
+            if let Some(f) = args.get("file").and_then(J::as_str) {
+                b["file"] = json!(f);
+            }
+            lav("POST", "composition/save", Some(&b))
+        }
+        "new_composition" => lav(
+            "POST",
+            "composition/new",
+            Some(&json!({ "discard_unsaved": flag(args, "discard_unsaved") })),
+        ),
+        "add_layer" | "add_column" => {
+            let mut b = json!({});
+            if args.get("position").is_some() {
+                b["position"] = json!(int_arg(args, "position")?);
+            }
+            let path = if name == "add_layer" {
+                "layers/add"
+            } else {
+                "columns/add"
+            };
+            lav("POST", path, Some(&b))
+        }
+        "remove_layer" => lav(
+            "POST",
+            "layers/remove",
+            Some(&json!({ "layer": int_arg(args, "layer")? })),
+        ),
+        "remove_column" => lav(
+            "POST",
+            "columns/remove",
+            Some(&json!({ "column": int_arg(args, "column")? })),
+        ),
+        "list_audio_effects" => lav("GET", "audio-effects", None),
+        "add_audio_effect" => {
+            let mut b = json!({ "target": str_arg(args, "target")?, "effect": str_arg(args, "effect")? });
+            if args.get("position").is_some() {
+                b["position"] = json!(int_arg(args, "position")?);
+            }
+            lav("POST", "audio-effects/add", Some(&b))
+        }
+        "remove_audio_effect" => lav(
+            "POST",
+            "audio-effects/remove",
+            Some(&json!({ "target": str_arg(args, "target")?, "index": int_arg(args, "index")? })),
+        ),
+        "get_outputs" => lav("GET", "outputs", None),
+        "set_outputs" => {
+            let keys = ["mode", "display", "test_card", "screen", "slice", "enabled"];
+            let b: serde_json::Map<String, J> = keys
+                .iter()
+                .filter_map(|k| args.get(*k).map(|v| (k.to_string(), v.clone())))
+                .collect();
+            if b.is_empty() {
+                return Err(format!("give at least one of {}", keys.join(", ")));
+            }
+            lav("POST", "outputs/set", Some(&J::Object(b)))
+        }
         _ => Err(format!("unknown tool {name}")),
     }
 }
@@ -534,7 +791,7 @@ mod tests {
     fn every_tool_has_an_object_schema() {
         let l = list();
         let tools = l["tools"].as_array().unwrap();
-        assert!(tools.len() >= 15);
+        assert!(tools.len() >= 30);
         let mut names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
         for t in tools {
             assert_eq!(t["inputSchema"]["type"], "object", "{}", t["name"]);
@@ -656,6 +913,54 @@ mod tests {
         let s = short_overview(full, &[], Some(2));
         assert!(s["layers"][0].get("clips").is_none());
         assert_eq!(s["layers"][1]["clips"], json!([{ "column": 3, "name": "z" }]));
+    }
+
+    #[test]
+    fn snapshot_is_an_image() {
+        let api = fake(|_| (200, r#"{"width":2,"height":1,"png_base64":"iVBO"}"#.into()));
+        let r = call(&api, "snapshot", &json!({}));
+        assert_eq!(r["isError"], false);
+        assert_eq!(
+            r["content"][0],
+            json!({ "type": "image", "data": "iVBO", "mimeType": "image/png" })
+        );
+        assert_eq!(api.seen.borrow()[0].2, Some(json!({ "width": 512 })));
+        let down = fake(|_| (503, String::new()));
+        assert_eq!(call(&down, "snapshot", &json!({}))["isError"], true);
+    }
+
+    #[test]
+    fn structure_and_file_tools() {
+        let api = fake(|_| (200, "{}".into()));
+        call(&api, "add_layer", &json!({}));
+        call(&api, "add_column", &json!({ "position": 3 }));
+        call(&api, "remove_layer", &json!({ "layer": 2 }));
+        call(&api, "open_composition", &json!({ "file": "/x.lavmfx" }));
+        call(&api, "set_outputs", &json!({ "screen": 1, "enabled": false }));
+        let seen = api.seen.borrow();
+        let got: Vec<(&str, J)> = seen.iter().map(|(_, p, b)| (p.as_str(), b.clone().unwrap())).collect();
+        assert_eq!(
+            got,
+            [
+                ("/api/v1/lavmfx/layers/add", json!({})),
+                ("/api/v1/lavmfx/columns/add", json!({ "position": 3 })),
+                ("/api/v1/lavmfx/layers/remove", json!({ "layer": 2 })),
+                (
+                    "/api/v1/lavmfx/composition/open",
+                    json!({ "file": "/x.lavmfx", "discard_unsaved": false })
+                ),
+                ("/api/v1/lavmfx/outputs/set", json!({ "screen": 1, "enabled": false })),
+            ]
+        );
+        drop(seen);
+        assert_eq!(call(&api, "set_outputs", &json!({}))["isError"], true);
+        let l = list();
+        let destructive = |n: &str| {
+            l["tools"].as_array().unwrap().iter().find(|t| t["name"] == n).unwrap()["annotations"]["destructiveHint"]
+                .clone()
+        };
+        assert_eq!(destructive("remove_layer"), true);
+        assert_eq!(destructive("add_layer"), false);
     }
 
     #[test]

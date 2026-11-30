@@ -30,8 +30,8 @@ deliberately accept input from the network or run third-party code:
   network interfaces by default (`0.0.0.0`). On a shared network, set its
   address to `127.0.0.1` or a trusted interface, or put a firewall in front.
   Its `/api/v1/lavmfx/` endpoints (used by the MCP server, `lavmfx-mcp`) can
-  also load media files by path and add effects; they answer only requests
-  from the same computer.
+  also open, load and save files by path and switch outputs; they answer only
+  requests from the same computer.
 - **Art-Net / sACN** input and output are plain UDP with no authentication, as
   the protocols define.
 - **FFGL plugins** are native code and run with your user's rights. Only load

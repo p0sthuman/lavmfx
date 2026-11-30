@@ -695,9 +695,18 @@ fn run(mut enc: Encoder, rx: Receiver<Msg>, status: Arc<Mutex<RecordStatus>>, sp
 
 /// A PNG of `width × height` RGBA (tight rows).
 pub fn save_png(path: &Path, width: u32, height: u32, rgba: &[u8]) -> Result<(), String> {
-    crate::ffmpeg::init_pub();
+    let out = encode_png(width, height, rgba)?;
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    }
+    std::fs::write(path, out).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// RGBA pixels (`width * height * 4` bytes) as a PNG file's bytes.
+pub fn encode_png(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, String> {
+    crate::ffmpeg::init_pub();
+    if rgba.len() < width as usize * height as usize * 4 {
+        return Err("too few pixels for the size".into());
     }
     let codec = ff::encoder::find(ff::codec::Id::PNG).ok_or("no PNG encoder")?;
     let mut e = ff::codec::context::Context::new_with_codec(codec)
@@ -723,7 +732,7 @@ pub fn save_png(path: &Path, width: u32, height: u32, rgba: &[u8]) -> Result<(),
     while enc.receive_packet(&mut pkt).is_ok() {
         out.extend_from_slice(pkt.data().unwrap_or_default());
     }
-    std::fs::write(path, out).map_err(|e| format!("{}: {e}", path.display()))
+    Ok(out)
 }
 
 /// `<dir>/<stem> YYYY-MM-DD HH-MM-SS.<ext>` (local time not needed: UTC is
@@ -813,6 +822,8 @@ mod tests {
         let bytes = std::fs::read(&p).unwrap();
         assert_eq!(&bytes[1..4], b"PNG");
         std::fs::remove_file(&p).ok();
+        assert_eq!(&encode_png(4, 2, &[0; 32]).unwrap()[1..4], b"PNG");
+        assert!(encode_png(4, 2, &[0; 31]).is_err(), "short buffer");
     }
 
     #[test]

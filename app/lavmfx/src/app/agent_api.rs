@@ -14,9 +14,22 @@
 //! | POST | `effects/remove` | `{"target", "index"}` | 204 |
 //! | POST | `clips/load` | `{"layer", "column", "file" \| "source", "play"?}` | 204 |
 //! | POST | `undo`, `redo` | | 204 |
+//! | POST | `composition/open` | `{"file", "discard_unsaved"?}` | 204; 409 with unsaved changes |
+//! | POST | `composition/save` | `{"file"?, "overwrite"?}` | `{"file"}` |
+//! | POST | `composition/new` | `{"discard_unsaved"?}` | 204; 409 with unsaved changes |
+//! | POST | `layers/add`, `columns/add` | `{"position"?}` | `{"layer"}` / `{"column"}` |
+//! | POST | `layers/remove`, `columns/remove` | `{"layer"}` / `{"column"}` | 204 |
+//! | GET  | `audio-effects` | | audio effect names |
+//! | POST | `audio-effects/add` | `{"target", "effect", "position"?}` | `{"index", "address"}` |
+//! | POST | `audio-effects/remove` | `{"target", "index"}` | 204 |
+//! | GET  | `outputs` | | output mode, displays, screens and slices |
+//! | POST | `outputs/set` | `{"mode"?, "display"?, "test_card"?, "screen"?, "slice"?, "enabled"?}` | the new state |
+//! | POST | `snapshot` | `{"width"?}` | `{"width", "height", "png_base64"}` of the composition |
 //!
 //! Layers, columns and effect indices are 1-based, as in control addresses.
-//! Every change goes through the undo history like a change made in the UI.
+//! Every change to the composition goes through the undo history like a
+//! change made in the UI. Outputs aren't part of the composition: they are
+//! saved with the app's settings and aren't undone.
 
 use std::path::Path;
 use std::time::Instant;
@@ -26,6 +39,8 @@ use lavmfx_io::web::HttpRequest;
 use serde_json::{Value as J, json};
 
 use super::LavmfxApp;
+use super::structure::GridAction;
+use crate::output::OutputMode;
 
 fn bad(r: HttpRequest, msg: impl Into<String>) {
     r.respond(400, "text/plain", msg.into().into_bytes());
@@ -151,6 +166,102 @@ impl LavmfxApp {
                 self.undo(true);
                 done(r)
             }
+            ("POST", "composition/open") => self.api_open(r, &body),
+            ("POST", "composition/save") => self.api_save(r, &body),
+            ("POST", "composition/new") => {
+                if self.refuse_unsaved(&body) {
+                    return conflict(r);
+                }
+                self.new_composition();
+                done(r)
+            }
+            ("POST", "layers/add") => {
+                let at = index(&body, "position").unwrap_or(self.comp.layers.len());
+                self.apply_grid(GridAction::InsertLayer(at.min(self.comp.layers.len())));
+                self.changed();
+                let at = at.min(self.comp.layers.len() - 1);
+                r.json(&json!({ "layer": at + 1 }))
+            }
+            ("POST", "columns/add") => {
+                let at = index(&body, "position").unwrap_or(self.comp.columns.len());
+                let at = at.min(self.comp.columns.len());
+                self.apply_grid(GridAction::InsertColumn(at));
+                self.changed();
+                r.json(&json!({ "column": at + 1 }))
+            }
+            ("POST", "layers/remove") => {
+                let Some(li) = index(&body, "layer").filter(|&l| l < self.comp.layers.len()) else {
+                    return not_found(r, format!("there are {} layers", self.comp.layers.len()));
+                };
+                if self.comp.layers.len() <= 1 {
+                    return bad(r, "the last layer can't be removed");
+                }
+                self.apply_grid(GridAction::RemoveLayer(li));
+                self.changed();
+                done(r)
+            }
+            ("POST", "columns/remove") => {
+                let Some(ci) = index(&body, "column").filter(|&c| c < self.comp.columns.len()) else {
+                    return not_found(r, format!("there are {} columns", self.comp.columns.len()));
+                };
+                if self.comp.columns.len() <= 1 {
+                    return bad(r, "the last column can't be removed");
+                }
+                self.apply_grid(GridAction::RemoveColumn(ci));
+                self.changed();
+                done(r)
+            }
+            ("GET", "audio-effects") => {
+                let names: Vec<&str> = lavmfx_core::audiofx::AUDIO_EFFECTS.iter().map(|s| s.name).collect();
+                r.json(&names)
+            }
+            ("POST", "audio-effects/add") => {
+                let sel = self.control_selection();
+                let Some(t) = body
+                    .get("target")
+                    .and_then(J::as_str)
+                    .and_then(|a| control::fx_target(a, &sel))
+                else {
+                    return bad(r, TARGET_HELP);
+                };
+                let Some(name) = body.get("effect").and_then(J::as_str) else {
+                    return bad(r, "effect name missing (GET /api/v1/lavmfx/audio-effects lists them)");
+                };
+                if self.comp.audio_effects(t).is_none() {
+                    return not_found(r, "that target has no audio track (an empty or video-only clip?)");
+                }
+                let Some(i) = self.comp.add_audio_effect(t, name, index(&body, "position")) else {
+                    return not_found(r, format!("no audio effect named {name:?}"));
+                };
+                self.changed();
+                let address = control::audio_effect_address(&self.comp, t, i);
+                r.json(&json!({ "index": i + 1, "address": address }))
+            }
+            ("POST", "audio-effects/remove") => {
+                let sel = self.control_selection();
+                let Some(t) = body
+                    .get("target")
+                    .and_then(J::as_str)
+                    .and_then(|a| control::fx_target(a, &sel))
+                else {
+                    return bad(r, TARGET_HELP);
+                };
+                let Some(i) = index(&body, "index") else {
+                    return bad(r, "index must be a 1-based effect position");
+                };
+                if self.comp.remove_audio_effect(t, i) {
+                    self.changed();
+                    done(r)
+                } else {
+                    not_found(r, "no such audio effect")
+                }
+            }
+            ("GET", "outputs") => {
+                let v = self.outputs_json();
+                r.json(&v)
+            }
+            ("POST", "outputs/set") => self.api_set_outputs(r, &body),
+            ("POST", "snapshot") => self.api_snapshot(r, &body),
             _ => not_found(r, "unknown lavmfx endpoint"),
         }
     }
@@ -291,6 +402,226 @@ impl LavmfxApp {
     }
 }
 
+const TARGET_HELP: &str = "target must be /composition, a layer, a clip or a layer group address";
+
+fn conflict(r: HttpRequest) {
+    r.respond(
+        409,
+        "text/plain",
+        b"the composition has unsaved changes: save it first, or pass discard_unsaved: true".to_vec(),
+    );
+}
+
+impl LavmfxApp {
+    /// True when the composition has unsaved changes and the request didn't
+    /// say to drop them.
+    fn refuse_unsaved(&mut self, body: &J) -> bool {
+        !body.get("discard_unsaved").and_then(J::as_bool).unwrap_or(false) && self.is_modified()
+    }
+
+    fn api_open(&mut self, r: HttpRequest, body: &J) {
+        let Some(f) = body.get("file").and_then(J::as_str) else {
+            return bad(r, "file (a .lavmfx or .avc path) is required");
+        };
+        let p = Path::new(f);
+        if !p.is_file() {
+            return not_found(r, format!("no such file: {f}"));
+        }
+        if self.refuse_unsaved(body) {
+            return conflict(r);
+        }
+        self.load(p);
+        if self.status.starts_with("Open failed") {
+            return bad(r, self.status.clone());
+        }
+        r.json(&json!({ "status": self.status }))
+    }
+
+    fn api_save(&mut self, r: HttpRequest, body: &J) {
+        let old = self.path.clone();
+        if let Some(f) = body.get("file").and_then(J::as_str) {
+            let mut p = std::path::PathBuf::from(f);
+            if !p.is_absolute() {
+                return bad(r, "file must be an absolute path");
+            }
+            if p.extension().is_none_or(|e| e != lavmfx_project::EXTENSION) {
+                p.set_extension(lavmfx_project::EXTENSION);
+            }
+            let overwrite = body.get("overwrite").and_then(J::as_bool).unwrap_or(false);
+            if p.exists() && old.as_ref() != Some(&p) && !overwrite {
+                return r.respond(
+                    409,
+                    "text/plain",
+                    format!("{} exists: pass overwrite: true to replace it", p.display()).into_bytes(),
+                );
+            }
+            self.path = Some(p);
+        }
+        if self.save() {
+            let file = self.path.as_ref().map(|p| p.display().to_string());
+            r.json(&json!({ "file": file }))
+        } else {
+            self.path = old;
+            bad(r, self.status.clone())
+        }
+    }
+
+    fn outputs_json(&self) -> J {
+        let o = &self.outputs;
+        let mode = match o.mode {
+            OutputMode::Disabled => json!({ "mode": "disabled" }),
+            OutputMode::Fullscreen(d) => json!({ "mode": "fullscreen", "display": d + 1 }),
+            OutputMode::Windowed(d) => json!({ "mode": "windowed", "display": d + 1 }),
+            OutputMode::Advanced => json!({ "mode": "advanced" }),
+        };
+        let displays: Vec<J> = o
+            .monitors
+            .iter()
+            .enumerate()
+            .map(|(i, m)| json!({ "display": i + 1, "name": m.name, "size": [m.size.0, m.size.1] }))
+            .collect();
+        let screens: Vec<J> = o
+            .setup
+            .screens
+            .iter()
+            .enumerate()
+            .map(|(i, sc)| {
+                let device = match &sc.device {
+                    lavmfx_core::output::Device::Virtual => json!("virtual"),
+                    lavmfx_core::output::Device::Window => json!("window"),
+                    lavmfx_core::output::Device::Display { index, name } => {
+                        json!({ "display": index + 1, "name": name })
+                    }
+                };
+                let slices: Vec<J> = sc
+                    .slices
+                    .iter()
+                    .enumerate()
+                    .map(|(j, sl)| json!({ "slice": j + 1, "name": sl.name, "enabled": sl.enabled }))
+                    .collect();
+                json!({
+                    "screen": i + 1,
+                    "name": sc.name,
+                    "enabled": sc.enabled,
+                    "device": device,
+                    "size": [sc.width, sc.height],
+                    "slices": slices,
+                })
+            })
+            .collect();
+        let mut v = mode;
+        v["test_card"] = json!(o.test_card);
+        v["displays"] = json!(displays);
+        v["screens"] = json!(screens);
+        v
+    }
+
+    fn api_set_outputs(&mut self, r: HttpRequest, body: &J) {
+        let display = index(body, "display");
+        if let Some(m) = body.get("mode").and_then(J::as_str) {
+            let n = self.outputs.monitors.len();
+            let need = |d: Option<usize>| d.filter(|&d| d < n.max(1));
+            let mode = match m {
+                "disabled" => OutputMode::Disabled,
+                "advanced" => OutputMode::Advanced,
+                "fullscreen" | "windowed" => {
+                    let Some(d) = need(display.or(Some(0))) else {
+                        return bad(r, format!("display must be 1..{n}"));
+                    };
+                    if m == "fullscreen" {
+                        OutputMode::Fullscreen(d)
+                    } else {
+                        OutputMode::Windowed(d)
+                    }
+                }
+                _ => return bad(r, "mode must be disabled, fullscreen, windowed or advanced"),
+            };
+            self.outputs.set_mode(mode);
+        }
+        if let Some(t) = body.get("test_card").and_then(J::as_bool) {
+            self.outputs.test_card = t;
+        }
+        if let Some(si) = index(body, "screen") {
+            let Some(enabled) = body.get("enabled").and_then(J::as_bool) else {
+                return bad(r, "give enabled: true / false with screen (and slice)");
+            };
+            let Some(sc) = self.outputs.setup.screens.get_mut(si) else {
+                return not_found(r, "no such screen");
+            };
+            match index(body, "slice") {
+                Some(j) => match sc.slices.get_mut(j) {
+                    Some(sl) => sl.enabled = enabled,
+                    None => return not_found(r, "no such slice"),
+                },
+                None => sc.enabled = enabled,
+            }
+            self.outputs.touch();
+        }
+        let v = self.outputs_json();
+        r.json(&v)
+    }
+
+    fn api_snapshot(&mut self, r: HttpRequest, body: &J) {
+        let tex = self.compositor.texture();
+        let (w, h) = (tex.width(), tex.height());
+        let px = lavmfx_render::read_texture(&self.gpu.device, &self.gpu.queue, tex);
+        let max_w = body.get("width").and_then(J::as_u64).unwrap_or(512).clamp(16, 3840) as u32;
+        let (px, w, h) = downscale(&px, w, h, max_w);
+        match lavmfx_media::record::encode_png(w, h, &px) {
+            Ok(png) => r.json(&json!({ "width": w, "height": h, "png_base64": base64(&png) })),
+            Err(e) => r.respond(500, "text/plain", e.into_bytes()),
+        }
+    }
+}
+
+/// Shrink RGBA pixels to at most `max_w` wide (box filter, aspect kept).
+fn downscale(px: &[u8], w: u32, h: u32, max_w: u32) -> (Vec<u8>, u32, u32) {
+    if w <= max_w || w == 0 || h == 0 {
+        return (px.to_vec(), w, h);
+    }
+    let nw = max_w;
+    let nh = ((h as u64 * nw as u64) / w as u64).max(1) as u32;
+    let mut out = vec![0u8; nw as usize * nh as usize * 4];
+    for y in 0..nh {
+        let (y0, y1) = (y * h / nh, ((y + 1) * h / nh).max(y * h / nh + 1));
+        for x in 0..nw {
+            let (x0, x1) = (x * w / nw, ((x + 1) * w / nw).max(x * w / nw + 1));
+            let mut acc = [0u32; 4];
+            for sy in y0..y1 {
+                for sx in x0..x1 {
+                    let i = (sy as usize * w as usize + sx as usize) * 4;
+                    for (a, v) in acc.iter_mut().zip(&px[i..i + 4]) {
+                        *a += *v as u32;
+                    }
+                }
+            }
+            let n = (y1 - y0) * (x1 - x0);
+            let o = (y as usize * nw as usize + x as usize) * 4;
+            for (c, a) in out[o..o + 4].iter_mut().zip(acc) {
+                *c = (a / n) as u8;
+            }
+        }
+    }
+    (out, nw, nh)
+}
+
+/// Standard base64 with padding.
+fn base64(data: &[u8]) -> String {
+    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
+    for c in data.chunks(3) {
+        let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
+        for (i, shift) in [18, 12, 6, 0].into_iter().enumerate() {
+            if i <= c.len() {
+                out.push(T[(n >> shift & 63) as usize] as char);
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
+}
+
 fn effect_names() -> J {
     use lavmfx_core::{effects, ffgl, isf};
     let builtin: Vec<J> = effects::catalog()
@@ -336,6 +667,36 @@ mod tests {
             Some(Value::Str("Add".into()))
         );
         assert_eq!(control_value(Some(&json!([1])), false), None);
+    }
+
+    #[test]
+    fn base64_matches_rfc4648() {
+        for (i, o) in [
+            ("", ""),
+            ("f", "Zg=="),
+            ("fo", "Zm8="),
+            ("foo", "Zm9v"),
+            ("foobar", "Zm9vYmFy"),
+        ] {
+            assert_eq!(base64(i.as_bytes()), o);
+        }
+    }
+
+    #[test]
+    fn downscale_averages() {
+        // 4×2: left half black, right half white → 2×1: black, white.
+        let mut px = Vec::new();
+        for _ in 0..2 {
+            for x in 0..4 {
+                let v = if x < 2 { 0 } else { 255 };
+                px.extend([v, v, v, 255]);
+            }
+        }
+        let (out, w, h) = downscale(&px, 4, 2, 2);
+        assert_eq!((w, h), (2, 1));
+        assert_eq!(out, [0, 0, 0, 255, 255, 255, 255, 255]);
+        let (same, w, h) = downscale(&px, 4, 2, 8);
+        assert_eq!((w, h, same.len()), (4, 2, 32));
     }
 
     #[test]

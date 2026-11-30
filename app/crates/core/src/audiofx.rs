@@ -165,6 +165,63 @@ impl FxDesc {
     }
 }
 
+impl crate::Composition {
+    /// The audio effect chain of a composition / group / layer / clip (active
+    /// deck); None when it has no audio track.
+    pub fn audio_effects(&self, t: crate::effects::FxTarget) -> Option<&Vec<AudioEffect>> {
+        use crate::effects::FxTarget;
+        match t {
+            FxTarget::Composition => self.audio.as_ref().map(|a| &a.effects),
+            FxTarget::Group(g) => self.layergroups.get(g)?.audio.as_ref().map(|a| &a.effects),
+            FxTarget::Layer(l) => self.layers.get(l)?.audio.as_ref().map(|a| &a.effects),
+            FxTarget::Clip(l, c) => self
+                .layers
+                .get(l)?
+                .clips
+                .get(c)?
+                .audio
+                .as_ref()
+                .map(|a| &a.track.effects),
+        }
+    }
+
+    pub fn audio_effects_mut(&mut self, t: crate::effects::FxTarget) -> Option<&mut Vec<AudioEffect>> {
+        use crate::effects::FxTarget;
+        match t {
+            FxTarget::Composition => self.audio.as_mut().map(|a| &mut a.effects),
+            FxTarget::Group(g) => self.layergroups.get_mut(g)?.audio.as_mut().map(|a| &mut a.effects),
+            FxTarget::Layer(l) => self.layers.get_mut(l)?.audio.as_mut().map(|a| &mut a.effects),
+            FxTarget::Clip(l, c) => self
+                .layers
+                .get_mut(l)?
+                .clips
+                .get_mut(c)?
+                .audio
+                .as_mut()
+                .map(|a| &mut a.track.effects),
+        }
+    }
+
+    /// Add audio effect `name` at `at` (None = the end); its index in the chain.
+    pub fn add_audio_effect(&mut self, t: crate::effects::FxTarget, name: &str, at: Option<usize>) -> Option<usize> {
+        let e = AudioEffect::new(&mut self.ids, name)?;
+        let chain = self.audio_effects_mut(t)?;
+        let at = at.unwrap_or(chain.len()).min(chain.len());
+        chain.insert(at, e);
+        Some(at)
+    }
+
+    pub fn remove_audio_effect(&mut self, t: crate::effects::FxTarget, i: usize) -> bool {
+        match self.audio_effects_mut(t) {
+            Some(chain) if i < chain.len() => {
+                chain.remove(i);
+                true
+            }
+            _ => false,
+        }
+    }
+}
+
 /// The chain as the mixer sees it (unknown effects left out).
 pub fn chain(fx: &[AudioEffect]) -> Vec<FxDesc> {
     fx.iter().filter_map(FxDesc::of).collect()
@@ -190,6 +247,25 @@ mod tests {
         assert_eq!(j["params"]["Invert"]["valuetype"], "ParamBoolean");
         let back: AudioEffect = serde_json::from_value(j).unwrap();
         assert_eq!(back, e);
+    }
+
+    #[test]
+    fn chains_add_and_remove() {
+        use crate::effects::FxTarget;
+        let mut c = crate::Composition::new("T", 2, 2);
+        let t = FxTarget::Layer(1);
+        assert!(c.audio_effects(t).is_some(), "layers have an audio track");
+        assert_eq!(c.add_audio_effect(t, "LowPass", None), Some(0));
+        assert_eq!(c.add_audio_effect(t, "Reverb", None), None, "unknown name");
+        assert_eq!(c.add_audio_effect(t, "Bitcrusher", Some(0)), Some(0));
+        let names: Vec<&str> = c.audio_effects(t).unwrap().iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names, ["Bitcrusher", "LowPass"]);
+        assert!(c.remove_audio_effect(t, 1));
+        assert!(!c.remove_audio_effect(t, 5));
+        assert_eq!(c.audio_effects(t).unwrap().len(), 1);
+        assert!(c.add_audio_effect(FxTarget::Layer(9), "LowPass", None).is_none());
+        // An empty slot has no audio track.
+        assert!(c.add_audio_effect(FxTarget::Clip(0, 0), "LowPass", None).is_none());
     }
 
     #[test]

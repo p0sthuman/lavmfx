@@ -9,10 +9,12 @@ What changed in each LAVMFX release. Downloads are on the
 
 - **MCP server** (`lavmfx-mcp`): AI assistants such as Claude Code can look at
   the open composition and control it: play clips and columns, read and set
-  parameters, add and remove effects, load media or generated sources into
-  slots, undo / redo. It uses the REST webserver, through new
-  `/api/v1/lavmfx/…` endpoints that answer only on the same computer. See
-  [docs/mcp.md](docs/mcp.md).
+  parameters, add and remove video and audio effects, layers and columns,
+  load media or generated sources into slots, open and save compositions,
+  look at the output (a PNG snapshot), switch outputs, undo / redo. It uses
+  the REST webserver, through new `/api/v1/lavmfx/…` endpoints that answer
+  only on the same computer. The packages include it (`lavmfx-mcp`; the
+  AppImage runs it with `--mcp`). See [docs/mcp.md](docs/mcp.md).
 - **Windows: Spout** video sharing: Spout senders show in Sources › Spout, and
   the composition can be sent as a Spout sender.
 - **Windows: FFGL** 2.x effect and source plugins (`.dll`).

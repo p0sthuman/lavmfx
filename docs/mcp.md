@@ -3,13 +3,14 @@
 `lavmfx-mcp` is a [Model Context Protocol](https://modelcontextprotocol.io)
 server. It lets an assistant such as Claude Code, Claude Desktop or any other
 MCP client look at the open composition and change it: play clips and
-columns, set parameters, add and remove effects, load media or generated
-sources into slots, undo and redo.
+columns, set parameters, add and remove video and audio effects, layers and
+columns, load media or generated sources into slots, open and save
+compositions, see the output as a picture, switch outputs, undo and redo.
 
 It runs as a separate small program that the assistant starts. It talks to
-the running app through the app's REST webserver, so it changes nothing that
-the REST API couldn't change already, and every change can be undone in the
-app with Ctrl+Z.
+the running app through the app's REST webserver. Every change to the
+composition can be undone in the app with Ctrl+Z. Output changes can't: they
+belong to the app's settings, not the composition.
 
 ```
 assistant ──stdio (MCP)── lavmfx-mcp ──HTTP── LAVMFX (Preferences › Webserver)
@@ -17,14 +18,14 @@ assistant ──stdio (MCP)── lavmfx-mcp ──HTTP── LAVMFX (Preference
 
 ## Set up
 
-1. **Build it** (from `app/`):
+1. **Find the program.** The release packages carry it next to the app:
+   `lavmfx-mcp` (Linux `.tar.gz`), `lavmfx-mcp.exe` (Windows). The AppImage
+   runs it with `--mcp`: `/path/to/lavmfx.AppImage --mcp`. From source (in
+   `app/`):
 
    ```sh
-   cargo build --release -p lavmfx-mcp
+   cargo build --release -p lavmfx-mcp   # → app/target/release/lavmfx-mcp
    ```
-
-   The program is `app/target/release/lavmfx-mcp` (`lavmfx-mcp.exe` on
-   Windows).
 
 2. **Turn on the webserver in LAVMFX**: Preferences › Webserver › enabled.
    The default port is 8080. Setting the address to `127.0.0.1` keeps the
@@ -36,6 +37,8 @@ assistant ──stdio (MCP)── lavmfx-mcp ──HTTP── LAVMFX (Preference
    claude mcp add lavmfx -- /path/to/lavmfx-mcp
    # another port:
    claude mcp add lavmfx -- /path/to/lavmfx-mcp --url http://127.0.0.1:8081
+   # AppImage:
+   claude mcp add lavmfx -- /path/to/lavmfx.AppImage --mcp
    ```
 
    Clients configured with JSON (Claude Desktop's `claude_desktop_config.json`
@@ -72,6 +75,11 @@ says so.
 | `connect_clip`, `connect_column`, `disconnect_all` | Play a clip / a column, stop everything |
 | `list_effects`, `add_effect`, `remove_effect` | Video effects: built-in, ISF, FFGL |
 | `list_sources`, `load_clip` | Put a media file or a generated source into a slot |
+| `add_layer`, `remove_layer`, `add_column`, `remove_column` | Grid structure |
+| `list_audio_effects`, `add_audio_effect`, `remove_audio_effect` | Audio effects of the composition, a group, layer or clip |
+| `open_composition`, `save_composition`, `new_composition` | Files; opening or starting a new one is refused while there are unsaved changes, unless `discard_unsaved` |
+| `get_outputs`, `set_outputs` | Output mode, test card, screens and slices on / off (not undoable) |
+| `snapshot` | A PNG of the composition as rendered now (512 px wide by default) |
 | `undo`, `redo` | As Ctrl+Z / Ctrl+Shift+Z |
 
 Addresses are the same as for OSC and MIDI, e.g.
@@ -97,12 +105,27 @@ webserver listens on the network: from elsewhere they answer 403.
 | POST | `effects/remove` | `{"target": "/composition/layers/1", "index": 2}` |
 | POST | `clips/load` | `{"layer": 1, "column": 3, "file": "/abs/path.mov"}` or `"source": "Lines"`, `"play": true` |
 | POST | `undo`, `redo` | |
+| POST | `composition/open` | `{"file": "/abs/show.lavmfx", "discard_unsaved": false}` (409 with unsaved changes) |
+| POST | `composition/save` | `{}` or `{"file": "/abs/new.lavmfx", "overwrite": false}` |
+| POST | `composition/new` | `{"discard_unsaved": false}` |
+| POST | `layers/add`, `columns/add` | `{"position": 1}` (optional) |
+| POST | `layers/remove`, `columns/remove` | `{"layer": 2}` / `{"column": 2}` |
+| GET | `audio-effects` | |
+| POST | `audio-effects/add`, `audio-effects/remove` | as `effects/…` |
+| GET | `outputs` | |
+| POST | `outputs/set` | `{"mode": "fullscreen", "display": 2}`, `{"test_card": true}`, `{"screen": 1, "slice": 3, "enabled": false}` |
+| POST | `snapshot` | `{"width": 512}` → `{"width", "height", "png_base64"}` |
 
 ## Safety
 
 `lavmfx-mcp` and the assistant must run on the same computer as LAVMFX: the
-`/api/v1/lavmfx/` endpoints, which can load any media file by its path, answer
+`/api/v1/lavmfx/` endpoints, which can open and save files by path, answer
 only requests from this computer.
+
+The assistant can change what the audience sees. The server tells it the show
+may be live and to change only what was asked; `set_outputs` is marked as not
+undoable, and the removing tools are marked destructive, so clients that ask
+before such calls will ask.
 
 The Arena-compatible part of the REST API has no password: anyone who can
 reach the webserver's port can play clips and change parameters (see

@@ -519,11 +519,23 @@ fn chain_prefix(t: crate::effects::FxTarget) -> String {
 /// Address of effect `i` (0-based) of a chain, named as [`param_addresses`]
 /// names it: by name, or by position when the name repeats in the chain.
 pub fn effect_address(comp: &Composition, t: crate::effects::FxTarget, i: usize) -> Option<String> {
-    let chain = comp.effects(t)?;
-    let n = norm(&chain.get(i)?.name);
-    let unique = chain.iter().filter(|e| norm(&e.name) == n).count() == 1 && index(&n).is_none();
-    let seg = if unique { n } else { (i + 1).to_string() };
-    Some(format!("{}/{seg}", chain_prefix(t)))
+    let names: Vec<&str> = comp.effects(t)?.iter().map(|e| e.name.as_str()).collect();
+    Some(format!("{}/{}", chain_prefix(t), effect_segment(&names, i)?))
+}
+
+/// [`effect_address`] for an audio effect: `…/audio/effects/lowpass`.
+pub fn audio_effect_address(comp: &Composition, t: crate::effects::FxTarget, i: usize) -> Option<String> {
+    let names: Vec<&str> = comp.audio_effects(t)?.iter().map(|e| e.name.as_str()).collect();
+    let video = chain_prefix(t);
+    let owner = video.strip_suffix("/video/effects")?;
+    Some(format!("{owner}/audio/effects/{}", effect_segment(&names, i)?))
+}
+
+/// Effect `i`'s address segment: its name, or its position when the name repeats.
+fn effect_segment(names: &[&str], i: usize) -> Option<String> {
+    let n = norm(names.get(i)?);
+    let unique = names.iter().filter(|x| norm(x) == n).count() == 1 && index(&n).is_none();
+    Some(if unique { n } else { (i + 1).to_string() })
 }
 
 fn walk_ids(v: &J, path: String, out: &mut std::collections::HashMap<crate::Id, String>) {
@@ -920,6 +932,30 @@ mod tests {
             read(&mut c, &s, "/composition/layers/1/bypassed"),
             Some(Value::Bool(true))
         );
+    }
+
+    #[test]
+    fn audio_effect_addresses_resolve() {
+        use crate::effects::FxTarget;
+        let mut c = Composition::new("T", 2, 2);
+        let t = FxTarget::Layer(0);
+        c.add_audio_effect(t, "LowPass", None).unwrap();
+        c.add_audio_effect(t, "Flanger", None).unwrap();
+        c.add_audio_effect(t, "Flanger", None).unwrap();
+        let s = sel();
+        assert_eq!(
+            audio_effect_address(&c, t, 0).as_deref(),
+            Some("/composition/layers/1/audio/effects/lowpass")
+        );
+        let a = audio_effect_address(&c, t, 2).unwrap();
+        assert_eq!(a, "/composition/layers/1/audio/effects/3");
+        assert!(is_param(
+            &mut c,
+            &s,
+            "/composition/layers/1/audio/effects/lowpass/frequency"
+        ));
+        assert!(is_param(&mut c, &s, &format!("{a}/depth")));
+        assert!(audio_effect_address(&c, t, 3).is_none());
     }
 
     #[test]
