@@ -1,0 +1,592 @@
+//! The MCP tools: each one is a call to the app's REST API (the
+//! Arena-shaped `/api/v1/composition/…` or LAVMFX's own `/api/v1/lavmfx/…`).
+
+use serde_json::{Value as J, json};
+
+/// Answers above this many characters are cut (a whole 10 000-slot
+/// composition is several MB of JSON).
+const MAX_TEXT: usize = 100_000;
+
+/// Talks to the app. A trait so the tools can be tested without one.
+pub trait Api {
+    /// `(status, body)` of one request; `Err` when the app can't be reached.
+    fn call(&self, method: &str, path: &str, body: Option<&J>) -> Result<(u16, String), String>;
+}
+
+struct Tool {
+    name: &'static str,
+    title: &'static str,
+    description: &'static str,
+    read_only: bool,
+    schema: fn() -> J,
+}
+
+fn no_args() -> J {
+    json!({ "type": "object", "properties": {} })
+}
+
+fn tools() -> Vec<Tool> {
+    vec![
+        Tool {
+            name: "get_overview",
+            title: "Composition overview",
+            description: "Start here. Summary of the open composition: name, file, resolution, BPM, decks, columns, \
+                layer groups, the selected layer / clip, and per layer its name, which column is playing and the \
+                filled clip slots. Layers, columns and clips are numbered from 1, as in control addresses.",
+            read_only: true,
+            schema: no_args,
+        },
+        Tool {
+            name: "get_object",
+            title: "Get composition object",
+            description: "Full JSON of one object, in the REST shape VJ controllers use: '' or 'composition' (everything; \
+                can be very large), 'layers/2', 'layers/2/clips/3', 'columns/1', 'decks/1', 'layergroups/1', \
+                'layers/selected', 'clips/selected'. Each parameter shows value, min/max, options. Prefer \
+                get_overview and get_parameters for big compositions.",
+            read_only: true,
+            schema: || {
+                json!({ "type": "object", "properties": {
+                    "path": { "type": "string", "description": "Object path below /composition, e.g. 'layers/1/clips/2'." }
+                }})
+            },
+        },
+        Tool {
+            name: "list_parameters",
+            title: "List parameter addresses",
+            description: "Control addresses of the parameters in the active deck, e.g. \
+                '/composition/layers/2/video/opacity' or '/composition/layers/1/video/effects/blur/blurriness'. \
+                Filter with a case-insensitive substring; results are capped by 'limit'.",
+            read_only: true,
+            schema: || {
+                json!({ "type": "object", "properties": {
+                    "filter": { "type": "string", "description": "Substring to match, e.g. 'layers/2/' or 'opacity'." },
+                    "limit": { "type": "integer", "minimum": 1, "default": 200 }
+                }})
+            },
+        },
+        Tool {
+            name: "get_parameters",
+            title: "Read parameters",
+            description: "Current state of parameters by control address: value in the parameter's own units, \
+                valuetype, min/max, choice options. 'selectedlayer' / 'selectedclip' may stand for a layer / clip. \
+                null for an address that isn't a parameter.",
+            read_only: true,
+            schema: || {
+                json!({ "type": "object", "required": ["addresses"], "properties": {
+                    "addresses": { "type": "array", "items": { "type": "string" }, "minItems": 1 }
+                }})
+            },
+        },
+        Tool {
+            name: "set_parameter",
+            title: "Set a parameter",
+            description: "Set one parameter by control address. Numbers are in the parameter's own units (BPM, \
+                pixels, 0..1 opacity) unless normalized=true (then 0..1 over its min..max). Choices take the option \
+                text or its index; booleans take true/false. Undoable.",
+            read_only: false,
+            schema: || {
+                json!({ "type": "object", "required": ["address", "value"], "properties": {
+                    "address": { "type": "string", "description": "e.g. '/composition/tempocontroller/tempo'" },
+                    "value": { "type": ["number", "string", "boolean"] },
+                    "normalized": { "type": "boolean", "default": false }
+                }})
+            },
+        },
+        Tool {
+            name: "patch_object",
+            title: "Patch composition object",
+            description: "Write several parameter values at once with partial REST JSON, e.g. path 'layers/1' and \
+                patch {\"video\": {\"opacity\": {\"value\": 0.5}}, \"bypassed\": {\"value\": false}}. Only values change \
+                ('value', or 'index' of a choice); lists match by position. Undoable.",
+            read_only: false,
+            schema: || {
+                json!({ "type": "object", "required": ["path", "patch"], "properties": {
+                    "path": { "type": "string", "description": "Object path below /composition, as in get_object." },
+                    "patch": { "type": "object" }
+                }})
+            },
+        },
+        Tool {
+            name: "trigger",
+            title: "Press a button",
+            description: "Send a button press to a control address: '/composition/layers/2/clips/3/connect', \
+                '/composition/columns/4/connect', '/composition/layers/1/clear', '/composition/disconnectall', \
+                '/composition/decks/2/select', '/composition/tempocontroller/tempotap', \
+                '/composition/tempocontroller/resync', '/composition/connectnextcolumn'. A boolean parameter toggles.",
+            read_only: false,
+            schema: || {
+                json!({ "type": "object", "required": ["address"], "properties": {
+                    "address": { "type": "string" }
+                }})
+            },
+        },
+        Tool {
+            name: "connect_clip",
+            title: "Play a clip",
+            description: "Play (connect) the clip at layer / column of the active deck.",
+            read_only: false,
+            schema: || {
+                json!({ "type": "object", "required": ["layer", "column"], "properties": {
+                    "layer": { "type": "integer", "minimum": 1 },
+                    "column": { "type": "integer", "minimum": 1 }
+                }})
+            },
+        },
+        Tool {
+            name: "connect_column",
+            title: "Launch a column",
+            description: "Play every clip of a column at once.",
+            read_only: false,
+            schema: || {
+                json!({ "type": "object", "required": ["column"], "properties": {
+                    "column": { "type": "integer", "minimum": 1 }
+                }})
+            },
+        },
+        Tool {
+            name: "disconnect_all",
+            title: "Stop all clips",
+            description: "Stop (disconnect) every playing clip.",
+            read_only: false,
+            schema: no_args,
+        },
+        Tool {
+            name: "list_effects",
+            title: "List video effects",
+            description: "Video effects that add_effect accepts: built-in, ISF shaders and FFGL plugins. 'renders' is \
+                false for effects that load but don't draw yet.",
+            read_only: true,
+            schema: || {
+                json!({ "type": "object", "properties": {
+                    "filter": { "type": "string", "description": "Case-insensitive substring of the name." }
+                }})
+            },
+        },
+        Tool {
+            name: "add_effect",
+            title: "Add a video effect",
+            description: "Add a video effect to a chain. target: '/composition', '/composition/layers/2', \
+                '/composition/layers/2/clips/3', '/composition/layergroups/1', '/composition/selectedlayer' or \
+                '/composition/selectedclip'. Answers the effect's 1-based index in the chain and its address; \
+                its parameters are under that address (see list_parameters). Undoable.",
+            read_only: false,
+            schema: || {
+                json!({ "type": "object", "required": ["target", "effect"], "properties": {
+                    "target": { "type": "string" },
+                    "effect": { "type": "string", "description": "Name or display name from list_effects." },
+                    "position": { "type": "integer", "minimum": 1, "description": "1-based place in the chain; default: the end." }
+                }})
+            },
+        },
+        Tool {
+            name: "remove_effect",
+            title: "Remove a video effect",
+            description: "Remove the effect at a 1-based index from a chain (target as in add_effect). The built-in \
+                Transform effect can't be removed. Undoable.",
+            read_only: false,
+            schema: || {
+                json!({ "type": "object", "required": ["target", "index"], "properties": {
+                    "target": { "type": "string" },
+                    "index": { "type": "integer", "minimum": 1 }
+                }})
+            },
+        },
+        Tool {
+            name: "list_sources",
+            title: "List video sources",
+            description: "Generated video sources (built-in and ISF) that load_clip accepts as 'source'.",
+            read_only: true,
+            schema: no_args,
+        },
+        Tool {
+            name: "load_clip",
+            title: "Load a clip slot",
+            description: "Put a media file (absolute path on the machine running LAVMFX) or a generated source into \
+                the slot at layer / column of the active deck, replacing what is there. Columns are added when \
+                needed. play=true also plays it. Undoable.",
+            read_only: false,
+            schema: || {
+                json!({ "type": "object", "required": ["layer", "column"], "properties": {
+                    "layer": { "type": "integer", "minimum": 1 },
+                    "column": { "type": "integer", "minimum": 1 },
+                    "file": { "type": "string" },
+                    "source": { "type": "string" },
+                    "play": { "type": "boolean", "default": false }
+                }})
+            },
+        },
+        Tool {
+            name: "undo",
+            title: "Undo",
+            description: "Undo the last change to the composition (as Ctrl+Z in the app).",
+            read_only: false,
+            schema: no_args,
+        },
+        Tool {
+            name: "redo",
+            title: "Redo",
+            description: "Redo the last undone change.",
+            read_only: false,
+            schema: no_args,
+        },
+    ]
+}
+
+/// `tools/list` result.
+pub fn list() -> J {
+    let tools: Vec<J> = tools()
+        .into_iter()
+        .map(|t| {
+            json!({
+                "name": t.name,
+                "title": t.title,
+                "description": t.description,
+                "inputSchema": (t.schema)(),
+                "annotations": {
+                    "title": t.title,
+                    "readOnlyHint": t.read_only,
+                    "destructiveHint": false,
+                    "openWorldHint": false,
+                },
+            })
+        })
+        .collect();
+    json!({ "tools": tools })
+}
+
+/// `tools/call` result: text content, `isError` when the call failed.
+pub fn call(api: &dyn Api, name: &str, args: &J) -> J {
+    let (text, is_error) = match run(api, name, args) {
+        Ok(t) => (t, false),
+        Err(e) => (e, true),
+    };
+    let text = clip(text);
+    json!({ "content": [{ "type": "text", "text": text }], "isError": is_error })
+}
+
+fn clip(mut text: String) -> String {
+    if text.len() > MAX_TEXT {
+        let mut cut = MAX_TEXT;
+        while !text.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        text.truncate(cut);
+        text.push_str("\n… (cut: ask for a smaller object, e.g. one layer or clip)");
+    }
+    text
+}
+
+fn str_arg<'a>(args: &'a J, key: &str) -> Result<&'a str, String> {
+    args.get(key)
+        .and_then(J::as_str)
+        .ok_or_else(|| format!("'{key}' (text) is required"))
+}
+
+fn int_arg(args: &J, key: &str) -> Result<u64, String> {
+    args.get(key)
+        .and_then(J::as_u64)
+        .filter(|&n| n > 0)
+        .ok_or_else(|| format!("'{key}' must be a whole number from 1"))
+}
+
+/// `composition/layers/1` from 'layers/1', '/composition/layers/1', ''.
+fn object_path(path: &str) -> String {
+    let p = path.trim().trim_matches('/');
+    let p = p.strip_prefix("composition").unwrap_or(p).trim_matches('/');
+    if p.is_empty() {
+        "/api/v1/composition".into()
+    } else {
+        format!("/api/v1/composition/{p}")
+    }
+}
+
+fn run(api: &dyn Api, name: &str, args: &J) -> Result<String, String> {
+    let lav = |m: &str, p: &str, b: Option<&J>| send(api, m, &format!("/api/v1/lavmfx/{p}"), b);
+    let press = |address: String| lav("POST", "control", Some(&json!({ "address": address })));
+    match name {
+        "get_overview" => lav("GET", "overview", None),
+        "get_object" => send(
+            api,
+            "GET",
+            &object_path(args.get("path").and_then(J::as_str).unwrap_or("")),
+            None,
+        ),
+        "list_parameters" => {
+            let all: Vec<String> = serde_json::from_str(&lav("GET", "params", None)?).map_err(|e| e.to_string())?;
+            let f = args.get("filter").and_then(J::as_str).unwrap_or("").to_lowercase();
+            let limit = args.get("limit").and_then(J::as_u64).unwrap_or(200) as usize;
+            let hits: Vec<&String> = all.iter().filter(|a| a.to_lowercase().contains(&f)).collect();
+            let shown: Vec<&String> = hits.iter().take(limit).copied().collect();
+            Ok(pretty(
+                &json!({ "total": hits.len(), "shown": shown.len(), "addresses": shown }),
+            ))
+        }
+        "get_parameters" => {
+            let a = args
+                .get("addresses")
+                .filter(|a| a.is_array())
+                .ok_or("'addresses' (a list) is required")?;
+            let vals: Vec<J> = serde_json::from_str(&lav("POST", "read", Some(&json!({ "addresses": a })))?)
+                .map_err(|e| e.to_string())?;
+            let map: serde_json::Map<String, J> = a
+                .as_array()
+                .into_iter()
+                .flatten()
+                .zip(vals)
+                .map(|(k, v)| (k.as_str().unwrap_or_default().to_owned(), v))
+                .collect();
+            Ok(pretty(&J::Object(map)))
+        }
+        "set_parameter" => {
+            let address = str_arg(args, "address")?;
+            let value = args
+                .get("value")
+                .filter(|v| !v.is_null())
+                .ok_or("'value' is required")?;
+            let normalized = args.get("normalized").and_then(J::as_bool).unwrap_or(false);
+            lav(
+                "POST",
+                "control",
+                Some(&json!({ "address": address, "value": value, "normalized": normalized })),
+            )
+        }
+        "patch_object" => {
+            let patch = args
+                .get("patch")
+                .filter(|p| p.is_object())
+                .ok_or("'patch' (an object) is required")?;
+            send(api, "PUT", &object_path(str_arg(args, "path")?), Some(patch))
+                .map(|t| if t.is_empty() { "ok".into() } else { t })
+        }
+        "trigger" => press(str_arg(args, "address")?.to_owned()),
+        "connect_clip" => press(format!(
+            "/composition/layers/{}/clips/{}/connect",
+            int_arg(args, "layer")?,
+            int_arg(args, "column")?
+        )),
+        "connect_column" => press(format!("/composition/columns/{}/connect", int_arg(args, "column")?)),
+        "disconnect_all" => press("/composition/disconnectall".into()),
+        "list_effects" => {
+            let all: J = serde_json::from_str(&lav("GET", "effects", None)?).map_err(|e| e.to_string())?;
+            Ok(pretty(&filter_names(all, args)))
+        }
+        "list_sources" => lav("GET", "sources", None),
+        "add_effect" => {
+            let mut b = json!({ "target": str_arg(args, "target")?, "effect": str_arg(args, "effect")? });
+            if let Some(p) = args.get("position") {
+                b["position"] = p.clone();
+            }
+            lav("POST", "effects/add", Some(&b))
+        }
+        "remove_effect" => lav(
+            "POST",
+            "effects/remove",
+            Some(&json!({ "target": str_arg(args, "target")?, "index": int_arg(args, "index")? })),
+        ),
+        "load_clip" => {
+            let mut b = json!({
+                "layer": int_arg(args, "layer")?,
+                "column": int_arg(args, "column")?,
+                "play": args.get("play").and_then(J::as_bool).unwrap_or(false),
+            });
+            match (
+                args.get("file").and_then(J::as_str),
+                args.get("source").and_then(J::as_str),
+            ) {
+                (Some(f), None) => b["file"] = json!(f),
+                (None, Some(s)) => b["source"] = json!(s),
+                _ => return Err("give exactly one of 'file' or 'source'".into()),
+            }
+            lav("POST", "clips/load", Some(&b))
+        }
+        "undo" => lav("POST", "undo", None),
+        "redo" => lav("POST", "redo", None),
+        _ => Err(format!("unknown tool {name}")),
+    }
+}
+
+/// Keep entries whose name or display name contains `args.filter`.
+fn filter_names(mut all: J, args: &J) -> J {
+    let f = args.get("filter").and_then(J::as_str).unwrap_or("").to_lowercase();
+    if f.is_empty() {
+        return all;
+    }
+    if let Some(groups) = all.as_object_mut() {
+        for list in groups.values_mut() {
+            if let Some(a) = list.as_array_mut() {
+                a.retain(|e| {
+                    ["name", "display_name"]
+                        .iter()
+                        .filter_map(|k| e.get(k).and_then(J::as_str))
+                        .any(|n| n.to_lowercase().contains(&f))
+                });
+            }
+        }
+    }
+    all
+}
+
+fn pretty(v: &J) -> String {
+    serde_json::to_string_pretty(v).unwrap_or_default()
+}
+
+/// One request; the body (pretty JSON when it is JSON) or an error with the
+/// app's message.
+fn send(api: &dyn Api, method: &str, path: &str, body: Option<&J>) -> Result<String, String> {
+    let (status, text) = api.call(method, path, body)?;
+    match status {
+        200..=299 => Ok(match serde_json::from_str::<J>(&text) {
+            Ok(v) => pretty(&v),
+            Err(_) if text.is_empty() => "ok".into(),
+            Err(_) => text,
+        }),
+        503 => Err("LAVMFX is busy (no answer from its frame loop within 3 s); try again".into()),
+        _ => Err(format!("LAVMFX answered {status}: {}", text.trim())),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+
+    /// Records requests; answers with a canned (status, body) per path.
+    struct Fake {
+        seen: RefCell<Vec<(String, String, Option<J>)>>,
+        answer: fn(&str) -> (u16, String),
+    }
+
+    impl Api for Fake {
+        fn call(&self, m: &str, p: &str, b: Option<&J>) -> Result<(u16, String), String> {
+            self.seen.borrow_mut().push((m.into(), p.into(), b.cloned()));
+            Ok((self.answer)(p))
+        }
+    }
+
+    fn fake(answer: fn(&str) -> (u16, String)) -> Fake {
+        Fake {
+            seen: RefCell::default(),
+            answer,
+        }
+    }
+
+    fn text(r: &J) -> &str {
+        r["content"][0]["text"].as_str().unwrap()
+    }
+
+    #[test]
+    fn every_tool_has_an_object_schema() {
+        let l = list();
+        let tools = l["tools"].as_array().unwrap();
+        assert!(tools.len() >= 15);
+        let mut names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
+        for t in tools {
+            assert_eq!(t["inputSchema"]["type"], "object", "{}", t["name"]);
+        }
+        names.sort();
+        names.dedup();
+        assert_eq!(names.len(), tools.len(), "tool names repeat");
+    }
+
+    #[test]
+    fn clip_and_column_buttons() {
+        let api = fake(|_| (200, r#"{"outcome":"action"}"#.into()));
+        let r = call(&api, "connect_clip", &json!({ "layer": 2, "column": 3 }));
+        assert_eq!(r["isError"], false);
+        call(&api, "connect_column", &json!({ "column": 4 }));
+        call(&api, "disconnect_all", &json!({}));
+        let seen = api.seen.borrow();
+        let addrs: Vec<&str> = seen
+            .iter()
+            .map(|(m, p, b)| {
+                assert_eq!((m.as_str(), p.as_str()), ("POST", "/api/v1/lavmfx/control"));
+                b.as_ref().unwrap()["address"].as_str().unwrap()
+            })
+            .collect();
+        assert_eq!(
+            addrs,
+            [
+                "/composition/layers/2/clips/3/connect",
+                "/composition/columns/4/connect",
+                "/composition/disconnectall"
+            ]
+        );
+    }
+
+    #[test]
+    fn bad_arguments_are_tool_errors() {
+        let api = fake(|_| (200, "{}".into()));
+        for (tool, args) in [
+            ("connect_clip", json!({ "layer": 0, "column": 1 })),
+            ("set_parameter", json!({ "address": "/composition/master" })),
+            ("load_clip", json!({ "layer": 1, "column": 1 })),
+            (
+                "load_clip",
+                json!({ "layer": 1, "column": 1, "file": "a", "source": "b" }),
+            ),
+            ("nope", json!({})),
+        ] {
+            assert_eq!(call(&api, tool, &args)["isError"], true, "{tool} {args}");
+        }
+        assert!(api.seen.borrow().is_empty());
+    }
+
+    #[test]
+    fn app_errors_are_tool_errors() {
+        let api = fake(|_| (404, "unknown address /composition/x".into()));
+        let r = call(&api, "trigger", &json!({ "address": "/composition/x" }));
+        assert_eq!(r["isError"], true);
+        assert!(text(&r).contains("404") && text(&r).contains("unknown address"));
+    }
+
+    #[test]
+    fn object_paths() {
+        assert_eq!(object_path(""), "/api/v1/composition");
+        assert_eq!(object_path("/composition/"), "/api/v1/composition");
+        assert_eq!(object_path("layers/2"), "/api/v1/composition/layers/2");
+        assert_eq!(
+            object_path("/composition/layers/2/clips/1"),
+            "/api/v1/composition/layers/2/clips/1"
+        );
+    }
+
+    #[test]
+    fn parameter_list_filters_and_caps() {
+        let api = fake(|_| {
+            (
+                200,
+                r#"["/composition/master","/composition/layers/1/video/opacity","/composition/layers/2/video/opacity"]"#.into(),
+            )
+        });
+        let r = call(&api, "list_parameters", &json!({ "filter": "OPACITY", "limit": 1 }));
+        let v: J = serde_json::from_str(text(&r)).unwrap();
+        assert_eq!(v["total"], 2);
+        assert_eq!(v["addresses"], json!(["/composition/layers/1/video/opacity"]));
+    }
+
+    #[test]
+    fn parameters_are_keyed_by_address() {
+        let api = fake(|_| (200, r#"[{"value":120.0},null]"#.into()));
+        let r = call(
+            &api,
+            "get_parameters",
+            &json!({ "addresses": ["/composition/tempocontroller/tempo", "/x"] }),
+        );
+        let v: J = serde_json::from_str(text(&r)).unwrap();
+        assert_eq!(v["/composition/tempocontroller/tempo"]["value"], 120.0);
+        assert!(v["/x"].is_null());
+    }
+
+    #[test]
+    fn effects_filter() {
+        let all = json!({ "builtin": [{ "name": "Blur", "display_name": "Blur" }, { "name": "Invert", "display_name": "Invert RGB" }], "isf": [] });
+        let f = filter_names(all, &json!({ "filter": "rgb" }));
+        assert_eq!(f["builtin"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn long_answers_are_cut() {
+        let t = clip("é".repeat(MAX_TEXT));
+        assert!(t.len() < MAX_TEXT + 100 && t.ends_with("clip)"));
+    }
+}

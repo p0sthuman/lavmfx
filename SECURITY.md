@@ -29,6 +29,9 @@ deliberately accept input from the network or run third-party code:
   any parameter of the composition, and read its state. The REST server listens on all
   network interfaces by default (`0.0.0.0`). On a shared network, set its
   address to `127.0.0.1` or a trusted interface, or put a firewall in front.
+  Its `/api/v1/lavmfx/` endpoints (used by the MCP server, `lavmfx-mcp`) can
+  also load media files by path and add effects; they answer only requests
+  from the same computer.
 - **Art-Net / sACN** input and output are plain UDP with no authentication, as
   the protocols define.
 - **FFGL plugins** are native code and run with your user's rights. Only load

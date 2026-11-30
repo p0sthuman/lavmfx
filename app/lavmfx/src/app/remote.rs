@@ -290,6 +290,21 @@ impl LavmfxApp {
             return;
         };
         log::debug!("REST {} {path}", r.method);
+        if let Some(rest) = path.strip_prefix("/lavmfx/") {
+            // These can load any file by path: this computer only, even when
+            // the webserver listens on the network.
+            if !r.local {
+                r.respond(
+                    403,
+                    "text/plain",
+                    b"/api/v1/lavmfx/ answers only on this computer".to_vec(),
+                );
+                return;
+            }
+            let rest = rest.to_owned();
+            self.agent_api(r, &rest);
+            return;
+        }
         if path == "/product" {
             r.json(&serde_json::json!({
                 "name": "LAVMFX",

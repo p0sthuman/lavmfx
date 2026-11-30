@@ -12,6 +12,8 @@ pub struct HttpRequest {
     /// Path without the query string.
     pub path: String,
     pub body: String,
+    /// Sent from this computer (a loopback address).
+    pub local: bool,
     reply: Sender<HttpResponse>,
 }
 
@@ -97,6 +99,7 @@ fn serve(mut rq: tiny_http::Request, tx: &Sender<HttpRequest>) {
         method: rq.method().as_str().to_ascii_uppercase(),
         path,
         body,
+        local: rq.remote_addr().is_some_and(|a| a.ip().to_canonical().is_loopback()),
         reply,
     };
     let res = if tx.send(req).is_ok() {

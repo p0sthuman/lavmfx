@@ -17,6 +17,7 @@ use crate::output::{OutputMode, Outputs};
 use crate::playback::{self, Opening, Outgoing, Playback, Slot, Tick};
 use crate::thumbs::Thumbs;
 
+mod agent_api;
 mod audio_fx_ui;
 mod chase_ui;
 mod clipboard;

@@ -1833,6 +1833,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "lavmfx-mcp"
+version = "0.2.5"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "lavmfx-media"
 version = "0.2.5"
 dependencies = [

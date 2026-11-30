@@ -203,6 +203,38 @@ pub fn read(comp: &mut Composition, sel: &Selection, address: &str) -> Option<Va
     with_param(comp, &refs, false, |p| (read_param(p), false))?
 }
 
+/// The param at `address` as its REST JSON (value in its own units, with
+/// `min` / `max` / `options`…), without ids and animation state. For callers
+/// that want more than [`read`]'s normalised value (the MCP server).
+pub fn param_json(comp: &mut Composition, sel: &Selection, address: &str) -> Option<J> {
+    let segs = segments(address, sel)?;
+    let refs: Vec<&str> = segs.iter().map(String::as_str).collect();
+    let mut p = with_param(comp, &refs, false, |p| (p.clone(), false))?;
+    for k in ["id", "drive", "view"] {
+        p.remove(k);
+    }
+    Some(J::Object(p))
+}
+
+/// The effect chain an address names: `/composition`, `…/layers/2`,
+/// `…/layers/2/clips/3` (active deck), `…/layergroups/1`, `selectedlayer`,
+/// `selectedclip`; a trailing `/video/effects` is allowed.
+pub fn fx_target(address: &str, sel: &Selection) -> Option<crate::effects::FxTarget> {
+    use crate::effects::FxTarget;
+    let segs = segments(address, sel)?;
+    let mut refs: Vec<&str> = segs.iter().map(String::as_str).collect();
+    if refs.ends_with(&["video", "effects"]) {
+        refs.truncate(refs.len() - 2);
+    }
+    Some(match refs.as_slice() {
+        [] => FxTarget::Composition,
+        ["layers", l] => FxTarget::Layer(index(l)?),
+        ["layers", l, "clips", c] => FxTarget::Clip(index(l)?, index(c)?),
+        ["groups" | "layergroups", g] => FxTarget::Group(index(g)?),
+        _ => return None,
+    })
+}
+
 /// [`read`] for many addresses at once: each owner (composition, layer,
 /// clip…) is serialised once. `None` where an address isn't a readable param.
 pub fn read_many(comp: &mut Composition, sel: &Selection, addresses: &[String]) -> Vec<Option<Value>> {
@@ -463,20 +495,35 @@ pub fn chain_addresses(
     comp: &Composition,
     t: crate::effects::FxTarget,
 ) -> std::collections::HashMap<crate::Id, String> {
-    use crate::effects::FxTarget;
     let mut out = std::collections::HashMap::new();
-    let prefix = match t {
-        FxTarget::Composition => "/composition/video/effects".to_owned(),
-        FxTarget::Group(g) => format!("/composition/layergroups/{}/video/effects", g + 1),
-        FxTarget::Layer(l) => format!("/composition/layers/{}/video/effects", l + 1),
-        FxTarget::Clip(l, c) => format!("/composition/layers/{}/clips/{}/video/effects", l + 1, c + 1),
-    };
+    let prefix = chain_prefix(t);
     if let Some(chain) = comp.effects(t)
         && let Ok(v) = serde_json::to_value(chain)
     {
         walk_ids(&v, prefix, &mut out);
     }
     out
+}
+
+/// Address of an effect chain: `/composition/layers/2/video/effects`.
+fn chain_prefix(t: crate::effects::FxTarget) -> String {
+    use crate::effects::FxTarget;
+    match t {
+        FxTarget::Composition => "/composition/video/effects".to_owned(),
+        FxTarget::Group(g) => format!("/composition/layergroups/{}/video/effects", g + 1),
+        FxTarget::Layer(l) => format!("/composition/layers/{}/video/effects", l + 1),
+        FxTarget::Clip(l, c) => format!("/composition/layers/{}/clips/{}/video/effects", l + 1, c + 1),
+    }
+}
+
+/// Address of effect `i` (0-based) of a chain, named as [`param_addresses`]
+/// names it: by name, or by position when the name repeats in the chain.
+pub fn effect_address(comp: &Composition, t: crate::effects::FxTarget, i: usize) -> Option<String> {
+    let chain = comp.effects(t)?;
+    let n = norm(&chain.get(i)?.name);
+    let unique = chain.iter().filter(|e| norm(&e.name) == n).count() == 1 && index(&n).is_none();
+    let seg = if unique { n } else { (i + 1).to_string() };
+    Some(format!("{}/{seg}", chain_prefix(t)))
 }
 
 fn walk_ids(v: &J, path: String, out: &mut std::collections::HashMap<crate::Id, String>) {
@@ -803,6 +850,14 @@ mod tests {
             for (id, a) in &part {
                 assert_eq!(full.get(id), Some(a), "{t:?}");
             }
+            // Each effect's address prefixes params of the chain; repeated names go by position.
+            let n = c.effects(t).unwrap().len();
+            let fx: Vec<String> = (0..n).map(|i| effect_address(&c, t, i).unwrap()).collect();
+            for f in &fx {
+                assert!(part.values().any(|a| a.starts_with(&format!("{f}/"))), "{t:?} {f}");
+            }
+            assert!(fx.iter().any(|f| f.ends_with("/invertrgb")), "{fx:?}");
+            assert!(effect_address(&c, t, n).is_none());
         }
     }
 
@@ -865,6 +920,43 @@ mod tests {
             read(&mut c, &s, "/composition/layers/1/bypassed"),
             Some(Value::Bool(true))
         );
+    }
+
+    #[test]
+    fn param_json_in_own_units() {
+        let mut c = Composition::new("T", 2, 2);
+        let s = sel();
+        assert_eq!(
+            apply(
+                &mut c,
+                &s,
+                "/composition/tempocontroller/tempo",
+                &Value::Str("98".into())
+            ),
+            Outcome::Changed
+        );
+        let p = param_json(&mut c, &s, "/composition/tempocontroller/tempo").unwrap();
+        assert_eq!(p["value"], 98.0);
+        assert!(p.get("min").is_some() && p.get("id").is_none());
+        assert!(param_json(&mut c, &s, "/composition/nonsense").is_none());
+    }
+
+    #[test]
+    fn fx_targets() {
+        use crate::effects::FxTarget;
+        let s = sel();
+        assert_eq!(fx_target("/composition", &s), Some(FxTarget::Composition));
+        assert_eq!(fx_target("/composition/video/effects", &s), Some(FxTarget::Composition));
+        assert_eq!(fx_target("/composition/layers/2", &s), Some(FxTarget::Layer(1)));
+        assert_eq!(fx_target("/composition/selectedlayer", &s), Some(FxTarget::Layer(1)));
+        assert_eq!(
+            fx_target("/composition/layers/1/clips/3/video/effects", &s),
+            Some(FxTarget::Clip(0, 2))
+        );
+        assert_eq!(fx_target("/composition/selectedclip", &s), Some(FxTarget::Clip(0, 2)));
+        assert_eq!(fx_target("/composition/layergroups/1", &s), Some(FxTarget::Group(0)));
+        assert_eq!(fx_target("/composition/layers/0", &s), None);
+        assert_eq!(fx_target("/composition/master", &s), None);
     }
 
     #[test]
