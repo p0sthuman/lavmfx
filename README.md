@@ -4,8 +4,6 @@
 
 **Live Audio Visual Mapping FX Mixer**, say it **"love-me-FX"**.
 
-Made by VJ Kage Bunshin.
-
 LAVMFX is a **cross-platform**, free and open-source VJ and projection-mapping
 app for live shows: trigger video clips from a grid, mix layers with blend
 modes and transitions, stack real-time effects, drive any parameter from the
@@ -16,6 +14,13 @@ The M is for both *Mapping* and *Mixer*.
 show files and the same control over MIDI, OSC and REST, so a show moves
 between machines as it is. A few extras are system-specific: video sharing is
 PipeWire on Linux and Spout on Windows, and FFGL plugins run on both.
+
+**Written from scratch in Rust** by VJ Kage Bunshin, with Claude Code. Every
+feature is designed, tested and used live by a working VJ. LAVMFX is its own
+code, not a fork or a port of another VJ app. The compositor and effects run on
+the GPU through wgpu, the interface is egui, and video is decoded by FFmpeg. It
+reads other apps' files, such as Resolume Arena's `.avc` compositions, but
+shares no code with them.
 
 > Early days: the app works and is used for testing. The latest pre-release,
 > 0.2.5, is on the [Releases](https://github.com/p0sthuman/lavmfx/releases)

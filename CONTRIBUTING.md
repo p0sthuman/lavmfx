@@ -38,7 +38,8 @@ Portable packages are built with the scripts in [`packaging/`](packaging/README.
 
 ## Code layout
 
-The Rust workspace is in `app/`:
+LAVMFX is written from scratch in Rust, and every part of it is original
+code. The Rust workspace is in `app/`:
 
 | Crate | What's in it |
 |---|---|
