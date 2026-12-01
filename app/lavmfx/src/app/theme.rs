@@ -104,17 +104,16 @@ pub fn cur() -> Palette {
     CURRENT.with(|c| c.get())
 }
 
-/// Palette of the current theme.
+/// Palette of the current theme, with the user's Appearance colours.
 pub fn pal(ui: &egui::Ui) -> Palette {
     pal_ctx(ui.ctx())
 }
 
-pub fn pal_ctx(ctx: &egui::Context) -> Palette {
-    if ctx.global_style().visuals.dark_mode {
-        DARK
-    } else {
-        LIGHT
-    }
+/// The palette [`apply`] set last. It used to be the built-in Dark / Light
+/// palette, so panels ignored the user's colours (the Appearance header and
+/// fader handles stayed mint under another accent).
+pub fn pal_ctx(_ctx: &egui::Context) -> Palette {
+    cur()
 }
 
 /// Corner radius of buttons, fields and boxes (nearly square).
@@ -152,21 +151,46 @@ impl Default for Appearance {
 
 impl Appearance {
     /// Base palette with the overrides applied.
+    ///
+    /// A Panels colour also sets the surfaces drawn on panels (fields,
+    /// borders, the three button states and, unless set too, the section
+    /// bands) as shades of it, so one colour tints the whole panel instead of
+    /// leaving grey boxes on it. The shade steps match the built-in palettes.
     pub fn palette(&self) -> Palette {
         let mut p = if self.light { LIGHT } else { DARK };
         let c = |v: [u8; 3]| Color32::from_rgb(v[0], v[1], v[2]);
-        if let Some(a) = self.accent {
-            p.accent = c(a);
-            p.accent_dim = p.panel.lerp_to_gamma(p.accent, 0.28);
-        }
         if let Some(v) = self.ground {
             p.ground = c(v);
         }
         if let Some(v) = self.panel {
-            p.panel = c(v);
+            let panel = c(v);
+            p.panel = panel;
+            if self.light {
+                // Light: fields are lighter than the panel, buttons darker.
+                let dk = |t: f32| panel.lerp_to_gamma(Color32::BLACK, t);
+                p.field = panel.lerp_to_gamma(Color32::WHITE, 0.7);
+                p.band = dk(0.086);
+                p.border = dk(0.18);
+                p.button = dk(0.078);
+                p.button_hover = dk(0.138);
+                p.button_active = dk(0.207);
+            } else {
+                let lt = |t: f32| panel.lerp_to_gamma(Color32::WHITE, t);
+                p.field = lt(0.04);
+                p.border = lt(0.07);
+                p.band = lt(0.09);
+                p.button = lt(0.12);
+                p.button_hover = lt(0.19);
+                p.button_active = lt(0.26);
+            }
         }
         if let Some(v) = self.band {
             p.band = c(v);
+        }
+        // After the panel: the dim accent is mixed from the panel in use.
+        if let Some(a) = self.accent {
+            p.accent = c(a);
+            p.accent_dim = p.panel.lerp_to_gamma(p.accent, 0.28);
         }
         if let Some(v) = self.text {
             p.text = c(v);
@@ -332,6 +356,85 @@ pub fn dock_style(ui: &egui::Ui) -> egui_dock::Style {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn rgb(c: Color32) -> [u8; 3] {
+        [c.r(), c.g(), c.b()]
+    }
+
+    /// No overrides: the built-in palettes as they are.
+    #[test]
+    fn default_look_is_the_builtin_palette() {
+        let p = Appearance::default().palette();
+        for (a, b) in [
+            (p.panel, DARK.panel),
+            (p.field, DARK.field),
+            (p.button, DARK.button),
+            (p.band, DARK.band),
+        ] {
+            assert_eq!(rgb(a), rgb(b));
+        }
+    }
+
+    /// The shade steps rebuild the built-in greys from the built-in panel
+    /// colour (within rounding), so a tinted panel keeps the same contrast.
+    #[test]
+    fn panel_shades_match_the_builtin_steps() {
+        for (light, base) in [(false, DARK), (true, LIGHT)] {
+            let look = Appearance {
+                light,
+                panel: Some(rgb(base.panel)),
+                ..Default::default()
+            };
+            let p = look.palette();
+            for (name, got, want) in [
+                ("field", p.field, base.field),
+                ("border", p.border, base.border),
+                ("band", p.band, base.band),
+                ("button", p.button, base.button),
+                ("button_hover", p.button_hover, base.button_hover),
+                ("button_active", p.button_active, base.button_active),
+            ] {
+                let d = (got.r() as i32 - want.r() as i32).abs();
+                assert!(d <= 2, "{name} (light {light}): {:?} vs {:?}", rgb(got), rgb(want));
+            }
+        }
+    }
+
+    /// A tinted panel tints its fields and buttons; an explicit band wins.
+    #[test]
+    fn panel_colour_tints_surfaces() {
+        let look = Appearance {
+            panel: Some([28, 20, 36]),
+            band: Some([60, 30, 70]),
+            accent: Some([236, 72, 140]),
+            ..Default::default()
+        };
+        let p = look.palette();
+        for c in [p.field, p.button, p.button_hover, p.button_active, p.border] {
+            assert!(c.b() > c.g(), "not tinted like the panel: {:?}", rgb(c));
+        }
+        assert!(p.field.r() < p.button.r() && p.button.r() < p.button_active.r());
+        assert_eq!(rgb(p.band), [60, 30, 70]);
+        // The dim accent is mixed from the user's panel, not the default one.
+        assert_eq!(
+            rgb(p.accent_dim),
+            rgb(Color32::from_rgb(28, 20, 36).lerp_to_gamma(p.accent, 0.28))
+        );
+    }
+
+    /// Panels get the applied palette, user colours included.
+    #[test]
+    fn pal_returns_the_applied_look() {
+        let ctx = egui::Context::default();
+        let look = Appearance {
+            accent: Some([236, 72, 140]),
+            ..Default::default()
+        };
+        apply(&ctx, &look);
+        assert_eq!(rgb(pal_ctx(&ctx).accent), [236, 72, 140]);
+        apply(&ctx, &Appearance::default());
+        assert_eq!(rgb(pal_ctx(&ctx).accent), rgb(DARK.accent));
+    }
 
     /// Symbols the UI uses are drawn by the normal text font, not as boxes.
     #[test]

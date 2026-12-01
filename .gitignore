@@ -20,6 +20,8 @@
 /samples/
 /Compositions/
 *.avc
+# The user's own showcase / test material (clips, themes, screenshots, posts).
+/content/
 
 # ---------------------------------------------------------------- private: personal notes
 /todo.md
