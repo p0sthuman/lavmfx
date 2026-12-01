@@ -526,7 +526,7 @@ impl LavmfxApp {
                         log::info!("{}", app.status);
                     }
                     // Debug: `LAVMFX_SCREENSHOT_PREFS=1` opens Preferences (Defaults page).
-                    // `LAVMFX_SCREENSHOT_PREFS=audio` / `video` opens the Audio / Video page.
+                    // `LAVMFX_SCREENSHOT_PREFS=audio` / `video` / `dmx` / `appearance` opens that page.
                     if let Some(v) = std::env::var_os("LAVMFX_SCREENSHOT_PREFS") {
                         app.prefs_win.open = true;
                         app.prefs_win.page = if v == "audio" {
@@ -535,6 +535,8 @@ impl LavmfxApp {
                             prefs::Page::Video
                         } else if v == "dmx" {
                             prefs::Page::Dmx
+                        } else if v == "appearance" {
+                            prefs::Page::Appearance
                         } else {
                             prefs::Page::Defaults
                         };

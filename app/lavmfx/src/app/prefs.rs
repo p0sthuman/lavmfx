@@ -817,6 +817,10 @@ fn page(
                 ui,
                 "Accent = selection, playing clips, animated params, toggles that are on.",
             );
+            note(
+                ui,
+                "Panels also tints fields, buttons, borders and (unless set) section bands, in shades of it.",
+            );
             heading(ui, "UI Scale");
             ui.add(
                 egui::Slider::new(&mut a.scale, 0.75..=1.5)
