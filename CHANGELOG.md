@@ -3,7 +3,7 @@
 What changed in each LAVMFX release. Downloads are on the
 [Releases](https://github.com/p0sthuman/lavmfx/releases) page.
 
-## Unreleased
+## 0.2.6 (pre-release)
 
 ### Added
 
@@ -24,6 +24,14 @@ What changed in each LAVMFX release. Downloads are on the
   (or the `.AppImage`), settings, compositions, recordings and the log are
   kept in there, so a setup can be copied to another computer.
   `LAVMFX_HOME=<folder>` does the same for any folder.
+
+### Changed
+
+- **Appearance**: the colours set in Preferences › Appearance now apply to
+  every panel (the Appearance header, the sidebar selection, play buttons and
+  fader handles used to stay mint under another accent). Panels also tints
+  fields, borders, the three button states and (unless set) the section bands,
+  in shades of the one colour.
 
 ### Fixed
 
