@@ -53,6 +53,11 @@ shares no code with them.
   Runner, Tiles, Sample and Delay.
 - **DMX / pixel mapping**: Art-Net and sACN output, lumiverses and fixtures,
   fixture library and editor, Art-Net input for control.
+- **Your look and layout**: pick the accent, background, panel and text
+  colours (panels, fields and buttons follow in shades of the panel colour),
+  light or dark, and the UI scale. Five built-in panel layouts, drag any panel
+  to dock it elsewhere or pull it out into its own window, and save your own
+  layouts.
 - **Live control**: keyboard and MIDI learn, OSC and a REST API, an
   Open Stage Control tablet layout (`remote/`), an MCP server for AI
   assistants ([docs/mcp.md](docs/mcp.md)), undo for every change.
@@ -75,6 +80,18 @@ played by the Slice Chase effects.
 of what each fixture outputs.
 
 ![Advanced Output in DMX mode: two universes of channels and an 8 × 8 LED matrix fixture with its output preview](docs/images/dmx-output.png)
+
+**Your colours**: pick an accent, background, panel and text colour in
+Preferences › Appearance. Panels, fields and buttons follow in shades of the
+panel colour.
+
+<img src="docs/images/appearance-pink.png" width="49%" alt="The main window themed pink on dark purple"> <img src="docs/images/appearance-red.png" width="49%" alt="The main window themed neon red on dark brown">
+
+**Your layout**: five built-in layouts under View › Layouts, and any panel can
+be docked somewhere else, pulled out into its own window, or saved in a layout
+of your own.
+
+<img src="docs/images/layout-big-monitor.png" width="49%" alt="The Big Monitor layout: the clip grid and composition panels on the left, a large monitor on the right"> <img src="docs/images/layout-monitor-top-left.png" width="49%" alt="The Monitor Top Left layout: the preview monitor and panels in a column on the left, the clip grid and clip panel on the right">
 
 ## Run a build
 
