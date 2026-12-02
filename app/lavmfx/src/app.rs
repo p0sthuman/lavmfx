@@ -499,6 +499,15 @@ impl LavmfxApp {
                         }
                         app.outputs.setup = a;
                     }
+                    // Debug: `LAVMFX_SCREENSHOT_LAYOUT="Big Monitor"` starts in that built-in
+                    // layout (View › Layouts).
+                    if let Ok(name) = std::env::var("LAVMFX_SCREENSHOT_LAYOUT") {
+                        if dock::PRESETS.contains(&name.as_str()) {
+                            app.dock = dock::preset(&name);
+                        } else {
+                            log::warn!("LAVMFX_SCREENSHOT_LAYOUT: unknown layout {name}");
+                        }
+                    }
                     // Debug: `LAVMFX_SCREENSHOT_SOURCES=1` brings the Sources tab to the front.
                     // `=effects` / `=layer` / `=composition`: that tab instead.
                     match std::env::var("LAVMFX_SCREENSHOT_SOURCES").as_deref() {
