@@ -27,6 +27,11 @@ pub fn releases_url() -> String {
 pub fn issues_url() -> String {
     format!("{REPO}/issues/new")
 }
+/// Donations: GitHub Sponsors of the repository's owner.
+pub fn sponsor_url() -> String {
+    let owner = REPO.trim_end_matches('/').rsplit('/').nth(1).unwrap_or("p0sthuman");
+    format!("https://github.com/sponsors/{owner}")
+}
 
 /// Open a web page or a folder with the system's default app.
 pub fn open_external(target: impl AsRef<std::ffi::OsStr>) {
@@ -84,6 +89,12 @@ impl LavmfxApp {
             "Report a Problem…",
             "Open a new issue (use Copy System Info first)",
             issues_url(),
+        );
+        link(
+            ui,
+            "Support LAVMFX…",
+            "LAVMFX is free; support its development, once or monthly",
+            sponsor_url(),
         );
         ui.separator();
         if ui
@@ -182,6 +193,10 @@ impl LavmfxApp {
                     if ui.link("Report a Problem").on_hover_text(issues_url()).clicked() {
                         open_external(issues_url());
                     }
+                    ui.label(RichText::new("\u{b7}").weak());
+                    if ui.link("Support LAVMFX").on_hover_text(sponsor_url()).clicked() {
+                        open_external(sponsor_url());
+                    }
                 });
                 ui.add_space(4.0);
                 ui.separator();
@@ -211,6 +226,7 @@ mod tests {
         assert!(REPO.starts_with("https://github.com/"), "{REPO}");
         assert!(changelog_url().ends_with(&format!("/blob/v{VERSION}/CHANGELOG.md")));
         assert!(issues_url().ends_with("/issues/new") && releases_url().ends_with("/releases"));
+        assert_eq!(sponsor_url(), "https://github.com/sponsors/p0sthuman");
         let info = system_info("Test GPU");
         assert!(info.contains(VERSION) && info.contains("GPU: Test GPU"));
         assert!(!platform_info().contains("(M"), "no milestone labels in the UI");

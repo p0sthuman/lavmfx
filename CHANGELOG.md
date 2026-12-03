@@ -3,6 +3,13 @@
 What changed in each LAVMFX release. Downloads are on the
 [Releases](https://github.com/p0sthuman/lavmfx/releases) page.
 
+## Unreleased
+
+### Added
+
+- **Support LAVMFX**: Help › Support LAVMFX… and a link in About open the
+  project's GitHub Sponsors page; the README has a Support section.
+
 ## 0.2.6 (pre-release)
 
 ### Added
