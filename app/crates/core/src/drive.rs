@@ -488,10 +488,18 @@ pub fn ensure_links(dash: &mut ParameterCollection, ids: &mut IdGen) {
     }
 }
 
+/// [`link_key`] without allocating: [`links`] runs for every clip every frame.
+const LINK_KEYS: [&str; LINKS] = [
+    "Link 1", "Link 2", "Link 3", "Link 4", "Link 5", "Link 6", "Link 7", "Link 8",
+];
+
 fn links(dash: &ParameterCollection) -> [f64; LINKS] {
     let mut l = [0.0; LINKS];
-    for (i, v) in l.iter_mut().enumerate() {
-        if let Some(Param::Range(r)) = dash.get(&link_key(i)) {
+    if dash.is_empty() {
+        return l;
+    }
+    for (v, key) in l.iter_mut().zip(LINK_KEYS) {
+        if let Some(Param::Range(r)) = dash.get(key) {
             *v = r.normalized();
         }
     }
@@ -645,6 +653,13 @@ mod tests {
 
     fn opacity() -> RangeParam {
         RangeParam::new(7, 0.0, 1.0, 0.5)
+    }
+
+    #[test]
+    fn link_keys_match_link_key() {
+        for (i, k) in LINK_KEYS.iter().enumerate() {
+            assert_eq!(*k, link_key(i));
+        }
     }
 
     fn run(p: &mut RangeParam, dt: f64, n: usize, beats0: f64) -> Vec<f64> {

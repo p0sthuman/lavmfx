@@ -343,25 +343,35 @@ impl LavmfxApp {
 
     /// Slice Chase effects the Chase tab can pick: (chain, index, label).
     fn chase_effects(&self) -> Vec<(FxTarget, usize, String)> {
-        // Clips: those of the deck on view (the layers hold them).
-        let mut targets = vec![(FxTarget::Composition, "Composition".to_owned())];
-        for (g, x) in self.comp.layergroups.iter().enumerate() {
-            targets.push((FxTarget::Group(g), x.name.value.clone()));
-        }
-        for (l, x) in self.comp.layers.iter().enumerate() {
-            targets.push((FxTarget::Layer(l), x.name.value.clone()));
-        }
-        for (l, x) in self.comp.layers.iter().enumerate() {
-            for (c, k) in x.clips.iter().enumerate().filter(|(_, k)| !k.is_empty()) {
-                targets.push((FxTarget::Clip(l, c), format!("{} › {}", x.name.value, k.name.value)));
-            }
-        }
+        // Clips: those of the deck on view (the layers hold them). Called on
+        // every OSC tick and a big composition has thousands of clips: owner
+        // labels are only built for chains that hold a chase effect.
+        let comp = &self.comp;
+        let groups = (0..comp.layergroups.len()).map(FxTarget::Group);
+        let layers = (0..comp.layers.len()).map(FxTarget::Layer);
+        let clips = comp.layers.iter().enumerate().flat_map(|(l, x)| {
+            x.clips
+                .iter()
+                .enumerate()
+                .filter(|(_, k)| !k.is_empty())
+                .map(move |(c, _)| FxTarget::Clip(l, c))
+        });
+        let owner = |t: FxTarget| match t {
+            FxTarget::Group(g) => comp.layergroups[g].name.value.clone(),
+            FxTarget::Layer(l) => comp.layers[l].name.value.clone(),
+            FxTarget::Clip(l, c) => format!("{} › {}", comp.layers[l].name.value, comp.layers[l].clips[c].name.value),
+            FxTarget::Composition => "Composition".to_owned(),
+        };
         let mut out = Vec::new();
-        for (t, owner) in targets {
-            if let Some(chain) = self.comp.effects(t) {
+        for t in std::iter::once(FxTarget::Composition)
+            .chain(groups)
+            .chain(layers)
+            .chain(clips)
+        {
+            if let Some(chain) = comp.effects(t) {
                 for (i, e) in chain.iter().enumerate() {
                     if lavmfx_core::chase::is_chase(&e.name) {
-                        out.push((t, i, format!("{} · {owner}", e.display_name)));
+                        out.push((t, i, format!("{} · {}", e.display_name, owner(t))));
                     }
                 }
             }
