@@ -94,9 +94,19 @@ pub fn frame() {
         s.last = Some(now);
         if s.since.elapsed().as_secs_f32() >= 2.0 && s.frames.2 > 0 {
             let (t, m, n) = s.frames;
-            let mut v: Vec<_> = s.sections.iter().map(|(k, &(t, m, n))| (*k, t / n as f64, m)).collect();
-            v.sort_by(|a, b| b.2.total_cmp(&a.2));
-            let top: Vec<String> = v.iter().take(8).map(|(k, a, m)| format!("{k} {a:.1}/{m:.1}")).collect();
+            // Cost per frame (sections that run every few frames are averaged
+            // over all frames), most expensive first; max = worst single run.
+            let mut v: Vec<_> = s
+                .sections
+                .iter()
+                .map(|(k, &(st, m, _))| (*k, st / n as f64, m))
+                .collect();
+            v.sort_by(|a, b| b.1.total_cmp(&a.1));
+            let top: Vec<String> = v
+                .iter()
+                .take(12)
+                .map(|(k, a, m)| format!("{k} {a:.1}/{m:.1}"))
+                .collect();
             log::warn!(
                 "profile: frame avg {:.1} max {:.1} ms ({n} frames) | {}",
                 t / n as f64,
