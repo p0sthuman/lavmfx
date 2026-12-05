@@ -36,7 +36,7 @@ hardware). Ask, record the answer under the step, then go.
 - [ ] Add `tga, exr, hdr, psd, sgi, pnm, dds` to `IMAGE_EXTENSIONS` (`crates/media/src/lib.rs`) where FFmpeg decodes them; float formats (EXR / HDR) convert to RGBA8 with clamping in `ffmpeg.rs`. Test: generate each with the ffmpeg CLI (skip when an encoder is missing), probe `is_still`, decode one frame.
 
 ### 3. OSC address wildcards
-- [ ] OSC 1.0 pattern matching (`*`, `?`, `[a-z]`, `[!…]`, `{a,b}`) for incoming messages in `crates/io/src/osc.rs` / the dispatch in `crates/core/src/control.rs`; one message can hit many targets (one undo step). Tests: pattern cases, fan-out to layers 1–4.
+- [x] (2026-12-05, `feat/03-osc-wildcards`; `control/pattern.rs` expands a pattern to concrete addresses, the app sends each through `control()`; list numbers expand from counts, only wildcards below them walk the owner's JSON; queries with a pattern answer for every match; not done: OSC 1.1 `//` path wildcard) OSC 1.0 pattern matching (`*`, `?`, `[a-z]`, `[!…]`, `{a,b}`) for incoming messages in `crates/io/src/osc.rs` / the dispatch in `crates/core/src/control.rs`; one message can hit many targets (one undo step). Tests: pattern cases, fan-out to layers 1–4.
 
 ### 4. Autopilot under SMPTE
 - [ ] Autopilot counts SMPTE-driven clips too (`played` doesn't advance under SMPTE today: `lavmfx/src/playback.rs` `tick`; `app/live.rs` `tick_autopilot`). Test the counter with `smpte_time` steps.
