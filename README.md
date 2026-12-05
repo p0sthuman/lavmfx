@@ -23,7 +23,7 @@ reads other apps' files, such as Resolume Arena's `.avc` compositions, but
 shares no code with them.
 
 > Early days: the app works and is used for testing. The latest pre-release,
-> 0.2.7, is on the [Releases](https://github.com/p0sthuman/lavmfx/releases)
+> 0.2.8, is on the [Releases](https://github.com/p0sthuman/lavmfx/releases)
 > page ([what changed](CHANGELOG.md)). Linux and Windows builds are tested;
 > on macOS, build it from source for now.
 
