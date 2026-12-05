@@ -363,6 +363,125 @@ fn images_open_as_stills() {
     assert!(!lavmfx_media::probe(&v).unwrap().is_still);
 }
 
+/// The other still formats FFmpeg can write open as stills too: listed as
+/// images, one frame, full size, RGBA out.
+#[test]
+fn more_image_formats_open_as_stills() {
+    let one = ["-frames:v", "1", "-update", "1"];
+    let cases: &[(&str, &[&str])] = &[
+        ("still.tga", &[]),
+        ("still.exr", &["-pix_fmt", "gbrpf32le"]),
+        ("still-half.exr", &["-pix_fmt", "gbrpf32le", "-format", "half"]),
+        ("still.hdr", &[]),
+        ("still.sgi", &[]),
+        ("still.ppm", &[]),
+        ("still.pgm", &["-pix_fmt", "gray"]),
+        ("still.pbm", &["-pix_fmt", "monob"]),
+        ("still.pam", &["-pix_fmt", "rgba"]),
+        ("still.pfm", &["-pix_fmt", "gbrpf32le"]),
+        ("still.qoi", &[]),
+    ];
+    for (name, extra) in cases {
+        let args: Vec<&str> = one.iter().chain(extra.iter()).copied().collect();
+        let Some(p) = make(name, &args) else {
+            continue;
+        };
+        assert!(lavmfx_media::is_image_file(&p), "{name}");
+        let info = lavmfx_media::probe(&p).unwrap();
+        assert!(info.is_still, "{name}");
+        assert_eq!((info.width, info.height), (320, 240), "{name}");
+        let mut d = FfmpegDecoder::open(&p, SW).unwrap();
+        let frames = all_frames(&mut d);
+        assert_eq!(frames.len(), 1, "{name}");
+        assert_eq!((frames[0].width, frames[0].height), (320, 240), "{name}");
+        let img = lavmfx_media::thumbnail(&p, 64, 64).unwrap();
+        assert_eq!((img.width, img.height), (64, 48), "{name}");
+    }
+}
+
+fn write_tmp(name: &str, bytes: &[u8]) -> PathBuf {
+    let p = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
+    std::fs::write(&p, bytes).unwrap();
+    p
+}
+
+/// RGBA of pixel `x` in row 0 of a decoded still.
+fn pixel(f: &VideoFrame, x: usize) -> [u8; 4] {
+    assert_eq!(f.format, FrameFormat::Rgba8);
+    f.planes[0].data[x * 4..x * 4 + 4].try_into().unwrap()
+}
+
+fn decode_still(p: &std::path::Path) -> VideoFrame {
+    assert!(lavmfx_media::is_image_file(p), "{}", p.display());
+    assert!(lavmfx_media::probe(p).unwrap().is_still, "{}", p.display());
+    let mut d = FfmpegDecoder::open(p, SW).unwrap();
+    let mut frames = all_frames(&mut d);
+    assert_eq!(frames.len(), 1);
+    frames.remove(0)
+}
+
+/// FFmpeg reads PSD and DDS but can't write them: build the smallest valid
+/// files by hand (2 × 1 px, uncompressed) and check the colours come out.
+#[test]
+fn psd_and_dds_decode() {
+    // PSD: header, empty colour-mode / resource / layer sections, raw planar R G B.
+    let mut psd = b"8BPS".to_vec();
+    psd.extend(1u16.to_be_bytes()); // version
+    psd.extend([0; 6]);
+    psd.extend(3u16.to_be_bytes()); // channels
+    psd.extend(1u32.to_be_bytes()); // height
+    psd.extend(2u32.to_be_bytes()); // width
+    psd.extend(8u16.to_be_bytes()); // bits
+    psd.extend(3u16.to_be_bytes()); // RGB
+    psd.extend([0; 12]); // three empty sections
+    psd.extend(0u16.to_be_bytes()); // raw
+    psd.extend([255, 0, 0, 255, 0, 0]); // R plane, G plane, B plane
+    let f = decode_still(&write_tmp("hand.psd", &psd));
+    assert_eq!((f.width, f.height), (2, 1));
+    assert_eq!(pixel(&f, 0), [255, 0, 0, 255], "red");
+    assert_eq!(pixel(&f, 1), [0, 255, 0, 255], "green");
+
+    // DDS: 128-byte header with an uncompressed 32-bit BGRA pixel format.
+    let mut dds = vec![0u8; 128];
+    let mut put = |at: usize, v: u32| dds[at..at + 4].copy_from_slice(&v.to_le_bytes());
+    put(4, 124); // header size
+    put(8, 0x100F); // CAPS | HEIGHT | WIDTH | PITCH | PIXELFORMAT
+    put(12, 1); // height
+    put(16, 2); // width
+    put(20, 8); // pitch
+    put(76, 32); // pixel format size
+    put(80, 0x41); // RGB | ALPHAPIXELS
+    put(88, 32); // bits
+    put(92, 0x00ff_0000);
+    put(96, 0x0000_ff00);
+    put(100, 0x0000_00ff);
+    put(104, 0xff00_0000);
+    put(108, 0x1000); // TEXTURE
+    dds[..4].copy_from_slice(b"DDS ");
+    dds.extend([255, 0, 0, 255, 0, 0, 255, 255]); // B G R A: blue, red
+    let f = decode_still(&write_tmp("hand.dds", &dds));
+    assert_eq!((f.width, f.height), (2, 1));
+    assert_eq!(pixel(&f, 0), [0, 0, 255, 255], "blue");
+    assert_eq!(pixel(&f, 1), [255, 0, 0, 255], "red");
+}
+
+/// Float images are linear light: above 1 clips to white, below 0 to black,
+/// mid values get the sRGB curve (linear 0.5 → 188, 0.2159 → 128). The
+/// thumbnail tones the same way.
+#[test]
+fn float_images_clamp_and_get_srgb_curve() {
+    let mut pfm = b"PF\n2 1\n-1.0\n".to_vec(); // colour, little-endian
+    for v in [4.0f32, -1.0, 0.5, 0.0, 0.2159, 1.0] {
+        pfm.extend(v.to_le_bytes());
+    }
+    let p = write_tmp("hand.pfm", &pfm);
+    let f = decode_still(&p);
+    assert_eq!(pixel(&f, 0), [255, 0, 188, 255]);
+    assert_eq!(pixel(&f, 1), [0, 128, 255, 255]);
+    let img = lavmfx_media::thumbnail(&p, 64, 64).unwrap();
+    assert_eq!(img.rgba, [255, 0, 188, 255, 0, 128, 255, 255]);
+}
+
 /// An audio file (MP3 with embedded cover art, like many music files) opens as
 /// an audio-only clip: its length, one transparent frame per pass, and a
 /// waveform that follows the sound (silent first half, tone second half).

@@ -33,7 +33,7 @@ hardware). Ask, record the answer under the step, then go.
 - [ ] New `drive::Source::BpmRate` (`crates/core/src/drive.rs`, `Source::ALL`): value = (tempo − Min BPM) / (Max BPM − Min BPM), Min / Max params (defaults 20 / 500, `serde(default)`). Menu entry comes from `Source::ALL`. Tests: mapping, clamping, tempo change.
 
 ### 2. More image formats
-- [ ] Add `tga, exr, hdr, psd, sgi, pnm, dds` to `IMAGE_EXTENSIONS` (`crates/media/src/lib.rs`) where FFmpeg decodes them; float formats (EXR / HDR) convert to RGBA8 with clamping in `ffmpeg.rs`. Test: generate each with the ffmpeg CLI (skip when an encoder is missing), probe `is_still`, decode one frame.
+- [x] (2026-12-05, `feat/02-image-formats`; also `qoi`, `ppm / pgm / pbm / pam / pfm`; float images get the sRGB curve after clamping, since they hold linear light; PSD / DDS have no FFmpeg encoder, so their tests build tiny files by hand) Add `tga, exr, hdr, psd, sgi, pnm, dds` to `IMAGE_EXTENSIONS` (`crates/media/src/lib.rs`) where FFmpeg decodes them; float formats (EXR / HDR) convert to RGBA8 with clamping in `ffmpeg.rs`. Test: generate each with the ffmpeg CLI (skip when an encoder is missing), probe `is_still`, decode one frame.
 
 ### 3. OSC address wildcards
 - [ ] OSC 1.0 pattern matching (`*`, `?`, `[a-z]`, `[!…]`, `{a,b}`) for incoming messages in `crates/io/src/osc.rs` / the dispatch in `crates/core/src/control.rs`; one message can hit many targets (one undo step). Tests: pattern cases, fan-out to layers 1–4.
