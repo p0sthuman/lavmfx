@@ -618,11 +618,16 @@ impl LavmfxApp {
                         for name in list.split(',') {
                             app.comp.add_effect(FxTarget::Clip(0, 0), name.trim(), None);
                         }
-                        // …and drives the clip's Transform › Scale by Timeline (shows the drive UI).
+                        // …and drives the clip's Transform › Scale by Timeline (shows the drive UI);
+                        // `LAVMFX_SCREENSHOT_DRIVE="BPM Rate"` picks another source by its menu name.
                         if let Some(t) = app.comp.effects_mut(FxTarget::Clip(0, 0)).and_then(|c| c.get_mut(0))
                             && let Some(lavmfx_core::Param::Range(p)) = t.params.get_mut("Scale")
                         {
-                            p.set_source(lavmfx_core::drive::Source::Timeline);
+                            let source = std::env::var("LAVMFX_SCREENSHOT_DRIVE")
+                                .ok()
+                                .and_then(|n| lavmfx_core::drive::Source::ALL.iter().find(|(_, m)| *m == n))
+                                .map_or(lavmfx_core::drive::Source::Timeline, |(s, _)| *s);
+                            p.set_source(source);
                             if let Some(d) = p.drive.as_mut() {
                                 (d.from, d.to) = (50.0, 150.0);
                                 let mut e = lavmfx_core::drive::Envelope::default();

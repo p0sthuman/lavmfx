@@ -1501,6 +1501,20 @@ fn drive_controls(ui: &mut egui::Ui, p: &mut lavmfx_core::RangeParam) {
             Source::CrossFaderPhase => {
                 ui.label(RichText::new("follows the crossfader (A → B)").weak().small());
             }
+            Source::BpmRate => {
+                // The tempo range mapped onto the param's from … to.
+                for (label, v, hover) in [
+                    ("min", &mut d.min_bpm, "Tempo that gives the From value"),
+                    ("max", &mut d.max_bpm, "Tempo that gives the To value"),
+                ] {
+                    ui.label(RichText::new(label).weak().small());
+                    ui.add_sized(
+                        [64.0, 18.0],
+                        egui::DragValue::new(v).range(1.0..=999.0).speed(0.5).suffix(" BPM"),
+                    )
+                    .on_hover_text(hover);
+                }
+            }
             Source::ExternalFft | Source::CompositionFft | Source::LayerFft => fft_controls(ui, d, id),
             Source::Basic => {}
         }
