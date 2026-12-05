@@ -3,6 +3,17 @@
 What changed in each LAVMFX release. Downloads are on the
 [Releases](https://github.com/p0sthuman/lavmfx/releases) page.
 
+## Unreleased
+
+### Changed
+
+- **Faster with big compositions**: a 400-column, 8-layer show with four
+  1080p layers, NDI and PipeWire output and OSC feedback went from about
+  20 fps to 60 fps. The clip grid only builds the slots on screen, frames
+  for NDI / shared video / recording are copied out off the UI thread (they
+  arrive one frame later), and OSC feedback and parameter animation no
+  longer do work for every clip on each frame.
+
 ## 0.2.7 (pre-release)
 
 ### Added

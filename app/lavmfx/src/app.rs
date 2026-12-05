@@ -3101,6 +3101,11 @@ impl LavmfxApp {
                     }
                 });
                 for (ci, col) in self.comp.columns.iter().enumerate() {
+                    let next = egui::Rect::from_min_size(ui.cursor().min, vec2(CLIP_W, 18.0));
+                    if !ui.is_rect_visible(next) {
+                        ui.allocate_space(vec2(CLIP_W, 18.0));
+                        continue;
+                    }
                     let lit = self.launched_column == Some((active, ci));
                     let mut b = egui::Button::new(RichText::new(&col.name.value).small());
                     if lit {
@@ -3198,11 +3203,21 @@ impl LavmfxApp {
                         skip = Some((li, f));
                     }
                     for (ci, clip) in layer.clips.iter().enumerate() {
-                        // Thumbnails only for slots on screen (big compositions) with a file.
                         let next = egui::Rect::from_min_size(ui.cursor().min, vec2(CLIP_W, CLIP_H));
-                        let path = clip
-                            .video_path()
-                            .filter(|_| !clip.is_missing() && ui.is_rect_visible(next));
+                        // Off screen (most slots of a big composition): keep the place
+                        // and the rect (drops, box selection, tablet paging use it), but
+                        // no widgets, menus or painting. Building every slot cost
+                        // ~17 ms a frame on 8 × 400 slots.
+                        if !ui.is_rect_visible(next)
+                            && self.reveal != Some((li, ci))
+                            && self.clip_drag != Some((li, ci))
+                        {
+                            let (_, whole) = ui.allocate_space(vec2(CLIP_W, CLIP_H));
+                            self.slot_rects.push((whole, (li, ci)));
+                            continue;
+                        }
+                        // Thumbnails only for slots with a file.
+                        let path = clip.video_path().filter(|_| !clip.is_missing());
                         let audio_only = path.is_some_and(|p| lavmfx_media::is_audio_file(Path::new(p)));
                         let thumb = path
                             .filter(|_| !audio_only)
@@ -4350,6 +4365,7 @@ impl eframe::App for LavmfxApp {
         self.outputs.render_all = self.screens_editor.is_some();
         prof::mark("dialogs");
         self.outputs.render(&self.gpu, &self.compositor);
+        prof::mark("output windows render");
         self.live_out.configure(
             self.prefs.ndi.output.then_some(self.prefs.ndi.name.as_str()),
             self.prefs.share.output.then_some(self.prefs.share.name.as_str()),
@@ -4358,13 +4374,14 @@ impl eframe::App for LavmfxApp {
         self.tick_recording();
         self.tick_render();
         self.tick_dmx();
+        prof::mark("recording/render/dmx");
         self.live_out
             .tick(&self.gpu.device, &self.gpu.queue, self.compositor.texture());
         if self.prefs_win.open {
             self.prefs_win.ndi_status = self.live_out.status(crate::live_out::Kind::Ndi);
             self.prefs_win.share_status = self.live_out.status(crate::live_out::Kind::Share);
         }
-        prof::mark("outputs render");
+        prof::mark("live out (NDI/shared/rec/DMX)");
         if let Some(st) = self.outputs.status.take() {
             self.status = st;
         }

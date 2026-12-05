@@ -238,32 +238,99 @@ pub fn fx_target(address: &str, sel: &Selection) -> Option<crate::effects::FxTar
 /// [`read`] for many addresses at once: each owner (composition, layer,
 /// clip…) is serialised once. `None` where an address isn't a readable param.
 pub fn read_many(comp: &mut Composition, sel: &Selection, addresses: &[String]) -> Vec<Option<Value>> {
-    let mut cache: std::collections::HashMap<Vec<String>, Option<J>> = std::collections::HashMap::new();
+    let mut cache = OwnerCache::new();
     addresses
         .iter()
         .map(|a| {
             let segs = segments(a, sel)?;
             let refs: Vec<&str> = segs.iter().map(String::as_str).collect();
-            let n = owner_len(&refs);
-            let key: Vec<String> = segs[..n].to_vec();
-            let owner = cache
-                .entry(key)
-                .or_insert_with(|| owner_light_json(comp, &refs[..n]))
-                .as_ref()?;
-            let mut steps = Vec::new();
-            if !locate(owner, &refs[n..], &mut steps) {
-                return None;
-            }
-            let mut p = owner;
-            for s in &steps {
-                p = match s {
-                    Step::Key(k) => p.get(k.as_str())?,
-                    Step::Idx(i) => p.get(*i)?,
-                };
-            }
-            read_param(&mut p.as_object()?.clone())
+            read_fast(comp, &refs).or_else(|| read_json(comp, &mut cache, &refs))
         })
         .collect()
+}
+
+/// Owner JSON by owner path, built once per [`read_many`].
+type OwnerCache = std::collections::HashMap<Vec<String>, Option<J>>;
+
+/// Read a param through its owner's JSON (any address).
+fn read_json(comp: &mut Composition, cache: &mut OwnerCache, refs: &[&str]) -> Option<Value> {
+    let n = owner_len(refs);
+    let key: Vec<String> = refs[..n].iter().map(|s| (*s).to_owned()).collect();
+    let owner = cache
+        .entry(key)
+        .or_insert_with(|| owner_light_json(comp, &refs[..n]))
+        .as_ref()?;
+    let mut steps = Vec::new();
+    if !locate(owner, &refs[n..], &mut steps) {
+        return None;
+    }
+    let mut p = owner;
+    for s in &steps {
+        p = match s {
+            Step::Key(k) => p.get(k.as_str())?,
+            Step::Idx(i) => p.get(*i)?,
+        };
+    }
+    read_param(&mut p.as_object()?.clone())
+}
+
+/// The params OSC feedback reads on every tick (faders, bypass / solo,
+/// crossfader, tempo, dashboard links), read straight from the model: the
+/// JSON path serialises the whole owner (a layer with its effects) for each
+/// tick. `None` = not one of these (or an unusual value type): use the JSON
+/// path. Test `fast_reads_match_the_json_path` keeps the two equal.
+fn read_fast(comp: &Composition, segs: &[&str]) -> Option<Value> {
+    use crate::param::{BoolParam, Param, ParameterCollection, RangeParam};
+    fn range(p: &RangeParam) -> Option<Value> {
+        match p.valuetype.as_str() {
+            "ParamRange" => Some(Value::Float(p.normalized())),
+            _ => None,
+        }
+    }
+    fn boolean(p: &BoolParam) -> Option<Value> {
+        (p.valuetype == "ParamBoolean").then_some(Value::Bool(p.value))
+    }
+    fn link(d: &ParameterCollection, seg: &str) -> Option<Value> {
+        match d.iter().find(|(k, _)| norm(k) == seg)?.1 {
+            Param::Range(r) => range(r),
+            Param::Bool(b) => boolean(b),
+            _ => None,
+        }
+    }
+    match segs {
+        ["master"] => range(&comp.master),
+        ["speed"] => range(&comp.speed),
+        ["bypassed"] => boolean(&comp.bypassed),
+        ["crossfader", "phase"] => range(&comp.crossfader.phase),
+        ["tempocontroller", "tempo"] => range(&comp.tempo_controller.tempo),
+        ["dashboard", s] => link(&comp.dashboard, s),
+        ["layers", l, "clips", c, "dashboard", s] => {
+            link(&comp.layers.get(index(l)?)?.clips.get(index(c)?)?.dashboard, s)
+        }
+        ["layers", l, rest @ ..] => {
+            let layer = comp.layers.get(index(l)?)?;
+            match rest {
+                ["master"] => range(&layer.master),
+                ["bypassed"] => boolean(&layer.bypassed),
+                ["solo"] => boolean(&layer.solo),
+                ["video", "opacity"] => range(&layer.video.as_ref()?.track.opacity),
+                ["audio", "volume"] => range(&layer.audio.as_ref()?.volume),
+                ["dashboard", s] => link(&layer.dashboard, s),
+                _ => None,
+            }
+        }
+        ["groups" | "layergroups", g, rest @ ..] => {
+            let group = comp.layergroups.get(index(g)?)?;
+            match rest {
+                ["master"] => range(&group.master),
+                ["bypassed"] => boolean(&group.bypassed),
+                ["solo"] => boolean(&group.solo),
+                ["dashboard", s] => link(&group.dashboard, s),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
 }
 
 /// Segments naming the owner object at the start of a param path.
@@ -835,6 +902,86 @@ mod tests {
             layer: Some(1),
             clip: Some((0, 2)),
         }
+    }
+
+    #[test]
+    fn fast_reads_match_the_json_path() {
+        use crate::param::Param;
+        let mut c = Composition::new("T", 3, 4);
+        c.new_group(&[0, 1], "G");
+        crate::drive::ensure_links(&mut c.dashboard, &mut c.ids);
+        crate::drive::ensure_links(&mut c.layers[1].dashboard, &mut c.ids);
+        crate::drive::ensure_links(&mut c.layers[1].clips[2].dashboard, &mut c.ids);
+        crate::drive::ensure_links(&mut c.layergroups[0].dashboard, &mut c.ids);
+        // Values other than the defaults, so a wrong field can't match by chance.
+        c.master.set(0.3);
+        c.speed.set(0.7);
+        c.bypassed.value = true;
+        c.crossfader.phase.set(0.25);
+        c.tempo_controller.tempo.set(133.0);
+        c.layers[1].master.set(0.4);
+        c.layers[1].solo.value = true;
+        c.layergroups[0].master.set(0.6);
+        c.layergroups[0].bypassed.value = true;
+        let set_link = |d: &mut crate::param::ParameterCollection, v: f64| {
+            if let Some(Param::Range(r)) = d.get_mut("Link 3") {
+                r.set(v);
+            }
+        };
+        set_link(&mut c.dashboard, 0.2);
+        set_link(&mut c.layers[1].dashboard, 0.3);
+        set_link(&mut c.layers[1].clips[2].dashboard, 0.4);
+        set_link(&mut c.layergroups[0].dashboard, 0.5);
+        if let Some(v) = &mut c.layers[1].video {
+            v.track.opacity.set(0.55);
+        }
+        if let Some(a) = &mut c.layers[1].audio {
+            a.volume.set(0.45);
+        }
+        let mut addrs: Vec<String> = [
+            "/composition/master",
+            "/composition/speed",
+            "/composition/bypassed",
+            "/composition/crossfader/phase",
+            "/composition/tempocontroller/tempo",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        for l in 1..=3 {
+            for p in ["master", "video/opacity", "audio/volume", "bypassed", "solo"] {
+                addrs.push(format!("/composition/layers/{l}/{p}"));
+            }
+        }
+        for p in ["master", "bypassed", "solo"] {
+            addrs.push(format!("/composition/layergroups/1/{p}"));
+        }
+        for owner in [
+            "/composition",
+            "/composition/selectedlayer",
+            "/composition/selectedclip",
+            "/composition/layergroups/1",
+        ] {
+            for i in 1..=8 {
+                addrs.push(format!("{owner}/dashboard/link{i}"));
+            }
+        }
+        let sel = sel(); // layer 2, clip (1, 3) → the links set above
+        let sel = Selection {
+            layer: sel.layer,
+            clip: Some((1, 2)),
+        };
+        let mut cache = OwnerCache::new();
+        for a in &addrs {
+            let segs = segments(a, &sel).unwrap();
+            let refs: Vec<&str> = segs.iter().map(String::as_str).collect();
+            let fast = read_fast(&c, &refs);
+            assert!(fast.is_some(), "{a}: no fast read");
+            assert_eq!(fast, read_json(&mut c, &mut cache, &refs), "{a}");
+        }
+        // Anything else still reads through the JSON path.
+        let other = ["/composition/layers/1/transition/duration".to_string()];
+        assert!(read_many(&mut c, &sel, &other)[0].is_some());
     }
 
     #[test]

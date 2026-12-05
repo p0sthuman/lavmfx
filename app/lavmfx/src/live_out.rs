@@ -3,8 +3,8 @@
 //! GPU once (a small ring of mapped buffers, never waiting on the GPU) and
 //! handed to every sink that's on; a sink still busy drops the frame.
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use eframe::wgpu;
@@ -13,7 +13,62 @@ use lavmfx_media::live::{FrameSink, OutFrame};
 const FREE: u8 = 0;
 const PENDING: u8 = 1;
 const MAPPED: u8 = 2;
+/// Mapped and being copied out by the copier thread (it unmaps and frees it).
+const COPYING: u8 = 3;
 const RING: usize = 3;
+/// Sink slots: NDI, shared video, recording, DMX (see [`LiveOut::sink`]).
+const SINKS: usize = 4;
+
+/// A mapped readback to copy into the sinks' buffers off the UI thread:
+/// two or more 1080p copies out of mapped memory took ~4 ms a frame there.
+struct CopyJob {
+    buf: wgpu::Buffer,
+    state: Arc<AtomicU8>,
+    size: (u32, u32),
+    /// (sink slot, its buffer to fill).
+    bufs: Vec<(usize, Vec<u8>)>,
+}
+
+/// Filled buffers, sent to their sinks on the next tick.
+struct CopyDone {
+    size: (u32, u32),
+    bufs: Vec<(usize, Vec<u8>)>,
+}
+
+struct Copier {
+    jobs: mpsc::Sender<CopyJob>,
+    done: mpsc::Receiver<CopyDone>,
+}
+
+impl Copier {
+    /// The thread ends when the [`LiveOut`] (the job sender) is dropped.
+    fn start() -> Self {
+        let (jobs, rx) = mpsc::channel::<CopyJob>();
+        let (tx, done) = mpsc::channel();
+        let _ = std::thread::Builder::new().name("live out copy".into()).spawn(move || {
+            for mut job in rx {
+                if let Ok(view) = job.buf.slice(..).get_mapped_range() {
+                    for (_, b) in &mut job.bufs {
+                        b.resize(view.len(), 0);
+                        b.copy_from_slice(&view);
+                    }
+                }
+                job.buf.unmap();
+                job.state.store(FREE, Ordering::Release);
+                if tx
+                    .send(CopyDone {
+                        size: job.size,
+                        bufs: job.bufs,
+                    })
+                    .is_err()
+                {
+                    return;
+                }
+            }
+        });
+        Self { jobs, done }
+    }
+}
 
 struct Slot {
     buf: wgpu::Buffer,
@@ -101,6 +156,7 @@ pub struct LiveOut {
     ring: Vec<Slot>,
     size: (u32, u32),
     frame: u64,
+    copier: Copier,
 }
 
 /// Bytes per row of a readback (wgpu wants multiples of 256).
@@ -117,11 +173,22 @@ impl LiveOut {
             ring: Vec::new(),
             size: (0, 0),
             frame: 0,
+            copier: Copier::start(),
         }
     }
 
     fn out(&self, k: Kind) -> &Out {
         &self.outs[k as usize]
+    }
+
+    /// Sink slot `k` (0..[`SINKS`]) when it's on.
+    fn sink(&self, k: usize) -> Option<&dyn FrameSink> {
+        match k {
+            0 | 1 => self.outs[k].sink.as_deref(),
+            2 => self.record.as_ref().map(|r| r as &dyn FrameSink),
+            3 => self.dmx.as_ref().map(|d| d as &dyn FrameSink),
+            _ => None,
+        }
     }
 
     /// Wanted outputs (None = off). Sinks are (re)made on name / size changes;
@@ -146,7 +213,24 @@ impl LiveOut {
         let _ = device.poll(wgpu::PollType::Poll);
         let (w, h) = (tex.width(), tex.height());
         let row = padded_row(w);
-        // Send the newest mapped frame; release the others.
+        // Frames the copier filled since the last tick go to their sinks.
+        while let Ok(done) = self.copier.done.try_recv() {
+            if done.size != (w, h) {
+                continue; // the composition was resized meanwhile
+            }
+            for (k, data) in done.bufs {
+                if let Some(sink) = self.sink(k) {
+                    sink.send(OutFrame {
+                        data,
+                        width: w,
+                        height: h,
+                        stride: row,
+                        rate: (60, 1),
+                    });
+                }
+            }
+        }
+        // Hand the newest mapped frame to the copier; release the others.
         let newest = self
             .ring
             .iter()
@@ -158,30 +242,35 @@ impl LiveOut {
             if s.state.load(Ordering::Acquire) != MAPPED {
                 continue;
             }
-            if Some(i) == newest
-                && self.size == (w, h)
-                && let Ok(view) = s.buf.slice(..).get_mapped_range()
-            {
-                let rec = self.record.as_ref().map(|r| r as &dyn FrameSink);
-                let dmx = self.dmx.as_ref().map(|d| d as &dyn FrameSink);
-                for sink in self.outs.iter().filter_map(|o| o.sink.as_deref()).chain(rec).chain(dmx) {
-                    let mut data = sink.buffer(view.len());
-                    data.copy_from_slice(&view);
-                    sink.send(OutFrame {
-                        data,
-                        width: w,
-                        height: h,
-                        stride: row,
-                        rate: (60, 1),
-                    });
+            if Some(i) == newest && self.size == (w, h) {
+                let len = s.buf.size() as usize;
+                let bufs: Vec<_> = (0..SINKS)
+                    .filter_map(|k| Some((k, self.sink(k)?.buffer(len))))
+                    .collect();
+                if !bufs.is_empty() {
+                    s.state.store(COPYING, Ordering::Release);
+                    let job = CopyJob {
+                        buf: s.buf.clone(),
+                        state: s.state.clone(),
+                        size: (w, h),
+                        bufs,
+                    };
+                    if self.copier.jobs.send(job).is_ok() {
+                        continue;
+                    }
                 }
             }
             s.buf.unmap();
             s.state.store(FREE, Ordering::Release);
         }
+        crate::app::prof::mark("live out: hand to copier");
         // (Re)build the ring for this size.
         if self.size != (w, h) || self.ring.is_empty() {
-            if self.ring.iter().any(|s| s.state.load(Ordering::Acquire) == PENDING) {
+            if self
+                .ring
+                .iter()
+                .any(|s| matches!(s.state.load(Ordering::Acquire), PENDING | COPYING))
+            {
                 return; // wait for the old buffers
             }
             self.size = (w, h);

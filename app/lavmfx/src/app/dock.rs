@@ -526,6 +526,7 @@ impl TabViewer for Viewer<'_> {
 
     fn ui(&mut self, ui: &mut Ui, tab: &mut Tab) {
         let rect = ui.clip_rect();
+        super::prof::mark("dock: tabs/frames");
         match tab {
             Tab::Clips => self.app.clip_grid(ui),
             Tab::Monitor => self.app.preview(ui),
@@ -545,6 +546,21 @@ impl TabViewer for Viewer<'_> {
         if let Some(t) = self.app.panel_fx_target(*tab) {
             super::effects_ui::panel_drop(ui, &mut self.app.comp, t, rect);
         }
+        super::prof::mark(match tab {
+            Tab::Clips => "tab: clip grid",
+            Tab::Monitor => "tab: monitor",
+            Tab::Preview => "tab: preview",
+            Tab::Composition => "tab: composition",
+            Tab::Layer => "tab: layer",
+            Tab::Group => "tab: group",
+            Tab::Effects => "tab: effects browser",
+            Tab::ExternalFft => "tab: external fft",
+            Tab::Sources => "tab: sources",
+            Tab::Slices => "tab: slices",
+            Tab::Smpte => "tab: smpte",
+            Tab::Render => "tab: render",
+            Tab::Clip => "tab: clip",
+        });
     }
 
     /// The tab-bar button: every tab of this panel (the ones that don't fit
