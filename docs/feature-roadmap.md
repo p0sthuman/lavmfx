@@ -39,7 +39,7 @@ hardware). Ask, record the answer under the step, then go.
 - [x] (2026-12-05, `feat/03-osc-wildcards`; `control/pattern.rs` expands a pattern to concrete addresses, the app sends each through `control()`; list numbers expand from counts, only wildcards below them walk the owner's JSON; queries with a pattern answer for every match; not done: OSC 1.1 `//` path wildcard) OSC 1.0 pattern matching (`*`, `?`, `[a-z]`, `[!…]`, `{a,b}`) for incoming messages in `crates/io/src/osc.rs` / the dispatch in `crates/core/src/control.rs`; one message can hit many targets (one undo step). Tests: pattern cases, fan-out to layers 1–4.
 
 ### 4. Autopilot under SMPTE
-- [ ] Autopilot counts SMPTE-driven clips too (`played` doesn't advance under SMPTE today: `lavmfx/src/playback.rs` `tick`; `app/live.rs` `tick_autopilot`). Test the counter with `smpte_time` steps.
+- [x] (2026-12-05, `feat/04-autopilot-smpte`; `Playback::count_played`: under SMPTE `played` grows by how far the timecode moved per tick, either direction; steps over 1 s are relocates and don't count; dropouts count nothing) Autopilot counts SMPTE-driven clips too (`played` doesn't advance under SMPTE today: `lavmfx/src/playback.rs` `tick`; `app/live.rs` `tick_autopilot`). Test the counter with `smpte_time` steps.
 
 ## Phase 2 — medium (1–2 sessions each)
 
