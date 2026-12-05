@@ -26,11 +26,13 @@ pub enum Source {
     ExternalFft,
     CompositionFft,
     LayerFft,
+    /// The composition tempo itself: Min BPM → 0, Max BPM → 1.
+    BpmRate,
 }
 
 impl Source {
     /// Menu order and names.
-    pub const ALL: [(Source, &'static str); 9] = [
+    pub const ALL: [(Source, &'static str); 10] = [
         (Source::Basic, "Basic"),
         (Source::Timeline, "Timeline"),
         (Source::BpmSync, "BPM Sync"),
@@ -40,6 +42,7 @@ impl Source {
         (Source::ExternalFft, "External FFT"),
         (Source::CompositionFft, "Composition FFT"),
         (Source::LayerFft, "Layer FFT"),
+        (Source::BpmRate, "BPM Rate"),
     ];
     pub fn is_fft(self) -> bool {
         matches!(self, Source::ExternalFft | Source::CompositionFft | Source::LayerFft)
@@ -75,6 +78,16 @@ impl PlayMode {
     ];
 }
 
+/// BPM Rate phase: where `tempo` sits between `min` and `max` BPM, 0..1
+/// (a reversed range counts down; an empty range gives 0).
+pub fn bpm_rate_phase(tempo: f64, min: f64, max: f64) -> f64 {
+    let span = max - min;
+    if span.abs() < 1e-9 || !tempo.is_finite() {
+        return 0.0;
+    }
+    ((tempo - min) / span).clamp(0.0, 1.0)
+}
+
 /// Number of dashboard link knobs per owner.
 pub const LINKS: usize = 8;
 
@@ -83,6 +96,12 @@ fn default_seconds() -> f64 {
 }
 fn default_beats() -> f64 {
     4.0
+}
+fn default_min_bpm() -> f64 {
+    20.0
+}
+fn default_max_bpm() -> f64 {
+    500.0
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -107,6 +126,12 @@ pub struct Drive {
     /// Dashboard link 0..LINKS.
     #[serde(default)]
     pub link: usize,
+    /// BPM Rate: tempo giving phase 0.
+    #[serde(default = "default_min_bpm")]
+    pub min_bpm: f64,
+    /// BPM Rate: tempo giving phase 1.
+    #[serde(default = "default_max_bpm")]
+    pub max_bpm: f64,
     /// Optional curve from phase to output (P › Envelope).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub envelope: Option<Envelope>,
@@ -139,6 +164,8 @@ pub struct Inputs {
     pub dt: f64,
     /// Composition beats (clock).
     pub beats: f64,
+    /// Composition tempo (BPM).
+    pub tempo: f64,
     /// Dashboard links of the param's owner, 0..1.
     pub links: [f64; LINKS],
     /// Transition progress of the param's layer (0 when idle).
@@ -172,6 +199,8 @@ impl Drive {
             direction: Direction::Forward,
             mode: PlayMode::Loop,
             link: 0,
+            min_bpm: default_min_bpm(),
+            max_bpm: default_max_bpm(),
             envelope: None,
             fft: FftBand::default(),
             phase: 0.0,
@@ -270,6 +299,7 @@ impl Drive {
             Source::Dashboard => self.phase = i.links[self.link.min(LINKS - 1)],
             Source::TransitionPhase => self.phase = i.transition,
             Source::CrossFaderPhase => self.phase = i.crossfader,
+            Source::BpmRate => self.phase = bpm_rate_phase(i.tempo, self.min_bpm, self.max_bpm),
             Source::ExternalFft | Source::CompositionFft | Source::LayerFft => {
                 self.seen = match self.source {
                     Source::ExternalFft => i.external,
@@ -566,6 +596,7 @@ impl Composition {
         let base = Inputs {
             dt: f.dt,
             beats: f.beats,
+            tempo: self.tempo_controller.tempo.value,
             crossfader: (self.crossfader.phase.value + 1.0) * 0.5,
             external: f.external,
             composition: f.composition,
@@ -859,6 +890,49 @@ mod tests {
         let json = serde_json::to_string(&c).unwrap();
         let back: Composition = serde_json::from_str(&json).unwrap();
         assert_eq!(back.master.drive.unwrap().fft.preset(), Some(fft::Preset::High));
+    }
+
+    #[test]
+    fn bpm_rate_follows_the_tempo() {
+        assert_eq!(bpm_rate_phase(20.0, 20.0, 500.0), 0.0);
+        assert_eq!(bpm_rate_phase(500.0, 20.0, 500.0), 1.0);
+        assert!((bpm_rate_phase(260.0, 20.0, 500.0) - 0.5).abs() < 1e-12);
+        assert_eq!(bpm_rate_phase(10.0, 20.0, 500.0), 0.0, "below the range clamps");
+        assert_eq!(bpm_rate_phase(900.0, 20.0, 500.0), 1.0, "above the range clamps");
+        assert!(
+            (bpm_rate_phase(140.0, 180.0, 100.0) - 0.5).abs() < 1e-12,
+            "reversed range"
+        );
+        assert_eq!(bpm_rate_phase(120.0, 120.0, 120.0), 0.0, "empty range");
+
+        // A layer master on BPM Rate (60..180) follows tempo changes, with no time passing.
+        let mut c = Composition::new("T", 1, 1);
+        c.layers[0].master.set_source(Source::BpmRate);
+        let d = c.layers[0].master.drive.as_mut().unwrap();
+        (d.min_bpm, d.max_bpm) = (60.0, 180.0);
+        for (bpm, want) in [(60.0, 0.0), (120.0, 0.5), (180.0, 1.0)] {
+            c.tempo_controller.tempo.set(bpm);
+            c.drive(&DriveFrame::default());
+            let m = &c.layers[0].master;
+            assert!(
+                (m.value - (m.min + want * (m.max - m.min))).abs() < 1e-9,
+                "{bpm} BPM: {}",
+                m.value
+            );
+        }
+    }
+
+    #[test]
+    fn bpm_rate_range_defaults_for_old_files() {
+        let mut p = opacity();
+        p.set_source(Source::Timeline);
+        let mut v = serde_json::to_value(&p).unwrap();
+        let d = v["drive"].as_object_mut().unwrap();
+        d.remove("min_bpm");
+        d.remove("max_bpm");
+        let back: RangeParam = serde_json::from_value(v).unwrap();
+        let d = back.drive.unwrap();
+        assert_eq!((d.min_bpm, d.max_bpm), (20.0, 500.0));
     }
 
     #[test]

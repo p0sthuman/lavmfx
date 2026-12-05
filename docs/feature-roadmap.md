@@ -25,12 +25,12 @@ left as a new sub-step here, and stop.
 hardware). Ask, record the answer under the step, then go.
 
 ## Step 0 — land the notes round
-- [ ] User runs the 4 checks in STATUS.md (stills, autopilot, FFT panel, Dot Screen); commit + merge branch `notes-round`.
+- [ ] User runs the 4 checks in STATUS.md (deferred by the user 2026-12-05: committed locally as `75b39e9`, later steps branch from it) (stills, autopilot, FFT panel, Dot Screen); commit + merge branch `notes-round`.
 
 ## Phase 1 — small, self-contained (1 session each)
 
 ### 1. BPM Rate drive
-- [ ] New `drive::Source::BpmRate` (`crates/core/src/drive.rs`, `Source::ALL`): value = (tempo − Min BPM) / (Max BPM − Min BPM), Min / Max params (defaults 20 / 500, `serde(default)`). Menu entry comes from `Source::ALL`. Tests: mapping, clamping, tempo change.
+- [x] (2026-12-05, `feat/01-bpm-rate-drive`) New `drive::Source::BpmRate` (`crates/core/src/drive.rs`, `Source::ALL`): value = (tempo − Min BPM) / (Max BPM − Min BPM), Min / Max params (defaults 20 / 500, `serde(default)`). Menu entry comes from `Source::ALL`. Tests: mapping, clamping, tempo change.
 
 ### 2. More image formats
 - [ ] Add `tga, exr, hdr, psd, sgi, pnm, dds` to `IMAGE_EXTENSIONS` (`crates/media/src/lib.rs`) where FFmpeg decodes them; float formats (EXR / HDR) convert to RGBA8 with clamping in `ffmpeg.rs`. Test: generate each with the ffmpeg CLI (skip when an encoder is missing), probe `is_still`, decode one frame.
