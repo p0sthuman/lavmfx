@@ -80,9 +80,7 @@ fn kind_of(path: &str) -> &'static str {
     let p = Path::new(path);
     if lavmfx_media::is_audio_file(p) {
         "Audio"
-    } else if p.extension().and_then(|e| e.to_str()).is_some_and(|e| {
-        ["png", "jpg", "jpeg", "bmp", "gif", "tif", "tiff", "webp"].contains(&e.to_ascii_lowercase().as_str())
-    }) {
+    } else if lavmfx_media::is_image_file(p) {
         "Image"
     } else {
         "Video"

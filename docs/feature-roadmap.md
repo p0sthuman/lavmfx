@@ -1,0 +1,134 @@
+# Feature roadmap (from docs/feature-ideas.md, 2026-12-05)
+
+Every idea in `feature-ideas.md`, cut into **steps that fit one agent
+session** each (about one context window: read the step, the files it
+names, build, test, check). Steps run in order; a step only starts when the
+ones it depends on are merged.
+
+## Session protocol (every step)
+
+1. Read this file's step and only the files it names; grep for the rest.
+2. Branch `feat/<step-id>-<name>` off `main`.
+3. Build it with tests for the logic (model, parsing, DSP, undo). New
+   fields `#[serde(default)]`; every composition change goes through history;
+   REST / OSC follow the existing address shape.
+4. `tools/check.sh`; report its summary as is.
+5. UI: `LAVMFX_SCREENSHOT` shot (scratch `LAVMFX_HOME`, null sink).
+6. Add the user's manual checks to STATUS.md › Manual checks; tick the step
+   here (`[x]` + date + branch); note anything left over under the step.
+7. Stop. Commit / merge only when the user says so.
+
+If a step grows past one session: finish a working, tested part, write what's
+left as a new sub-step here, and stop.
+
+**Gate** = a decision the user makes before the step starts (licence, SDK,
+hardware). Ask, record the answer under the step, then go.
+
+## Step 0 — land the notes round
+- [ ] User runs the 4 checks in STATUS.md (stills, autopilot, FFT panel, Dot Screen); commit + merge branch `notes-round`.
+
+## Phase 1 — small, self-contained (1 session each)
+
+### 1. BPM Rate drive
+- [ ] New `drive::Source::BpmRate` (`crates/core/src/drive.rs`, `Source::ALL`): value = (tempo − Min BPM) / (Max BPM − Min BPM), Min / Max params (defaults 20 / 500, `serde(default)`). Menu entry comes from `Source::ALL`. Tests: mapping, clamping, tempo change.
+
+### 2. More image formats
+- [ ] Add `tga, exr, hdr, psd, sgi, pnm, dds` to `IMAGE_EXTENSIONS` (`crates/media/src/lib.rs`) where FFmpeg decodes them; float formats (EXR / HDR) convert to RGBA8 with clamping in `ffmpeg.rs`. Test: generate each with the ffmpeg CLI (skip when an encoder is missing), probe `is_still`, decode one frame.
+
+### 3. OSC address wildcards
+- [ ] OSC 1.0 pattern matching (`*`, `?`, `[a-z]`, `[!…]`, `{a,b}`) for incoming messages in `crates/io/src/osc.rs` / the dispatch in `crates/core/src/control.rs`; one message can hit many targets (one undo step). Tests: pattern cases, fan-out to layers 1–4.
+
+### 4. Autopilot under SMPTE
+- [ ] Autopilot counts SMPTE-driven clips too (`played` doesn't advance under SMPTE today: `lavmfx/src/playback.rs` `tick`; `app/live.rs` `tick_autopilot`). Test the counter with `smpte_time` steps.
+
+## Phase 2 — medium (1–2 sessions each)
+
+### 5. Seamless loop play mode
+- [ ] 5a Core: new play mode "Loop Crossfade" + `crossfade` length param (`crates/core/src/transport.rs` `PlayMode`, `defaults.rs` play-mode list, `serde(default)`); playhead math for the overlap window. Tests.
+- [ ] 5b Playback: a second `Player` on the same file decodes the clip start during the tail (`lavmfx/src/playback.rs`); mix the two frames by the overlap phase in the layer upload path; UI in the Clip panel's Transport section.
+
+### 6. Folder clip
+- [ ] 6a Model + scan: new clip source "Folder" (`crates/core/src/sources.rs`): folder path, order (name / random / date), step every N beats (images) or at each file's end (videos); scan with the media extension lists. Tests: ordering, filtering.
+- [ ] 6b Playback: swap the player per item (`playback.rs`), reuse still / video timing; *watch folder* by polling every 2 s (no new crate); drop a folder on a slot → Folder clip (`app.rs` `put_file`).
+
+### 7. Per-channel FFT
+- [ ] 7a Audio: analyse each input channel separately (`crates/audio/src/analyzer.rs`), keep the mixed spectrum as today. Tests with a two-channel synthetic signal.
+- [ ] 7b Drive + UI: External FFT drive gets a Channel param (All / 1 / 2 / …) (`crates/core/src/fft.rs`, `drive.rs`); External FFT panel shows one strip per channel (`app/toolbar.rs`).
+
+### 8. Beat detection
+- [ ] 8a DSP: onset detection (spectral flux + adaptive threshold) on the FFT input (`crates/audio/src/analyzer.rs`), beat pulses + an estimated tempo. Tests with a synthetic click track at 90 / 128 / 174 BPM.
+- [ ] 8b Use: `drive::Source::Beat` (pulse / decay), layer autopilot option "On beat" (`crates/core/src/autopilot.rs`, `app/live.rs`), optional "follow detected tempo" in the BPM toolbar.
+
+### 9. Cue points
+- [ ] 9a Model + UI: per-clip cue list (time, name; `serde(default)`) on `Clip`; markers on the Clip panel's transport bar; set / jump buttons; history. Tests.
+- [ ] 9b Control: MIDI learn / OSC / REST set and jump (`crates/core/src/control.rs`, `app/agent_api.rs` + MCP tool); optional crossfade when jumping (reuses 5b's mixer if merged).
+
+### 10. SVG import as slices / masks
+- [ ] Gate: confirm `usvg` (Apache-2.0 / MIT) as the parser.
+- [ ] Parse SVG paths, flatten curves, make polygon slices or input masks (`crates/project/src/screens.rs`, `app/screens_ui.rs` import button). Tests: square / circle / compound path → polygon points.
+
+### 11. Bezier masks and mesh warp
+- [ ] 11a Bezier masks per slice (several, feather) (`crates/render/src/slices.rs`, `screens_ui`). Render test via `test_gpu::gpu()`.
+- [ ] 11b Bezier mesh warp (any grid size, curved handles) on output slices.
+
+### 12. Stackable clips
+- [ ] Several media in one slot played in turn (a playlist clip; can share 6's playback code). Model + autopilot pass rules + UI.
+
+### 13. Scheduled playback
+- [ ] 13a Schedule list (time / weekday → open composition, trigger column, stop) in Preferences; checked once a second; log what fired. Tests: next-due computation, DST.
+- [ ] 13b Import an `.ics` calendar (small own parser for VEVENT / RRULE basics). Tests with sample files we write.
+
+### 14. OSC Query
+- [ ] Gate: mDNS crate (licence) or HTTP only.
+- [ ] Serve the OSC Query JSON tree (from the control addresses in `crates/core/src/control.rs`) on the REST server (`crates/io/src/web.rs`); `HOST_INFO`; optional mDNS `_oscjson._tcp`. Test: JSON shape for a small composition.
+
+### 15. Game controller input
+- [ ] Gate: `gilrs` (MIT / Apache-2.0).
+- [ ] Gamepad axes / buttons as learn targets, like MIDI (`crates/io/src/` new `gamepad.rs`, mapping table in control). Tests: mapping logic without hardware.
+
+### 16. Stream Deck
+- [ ] Gate: HID crate + licence (e.g. `hidapi` MIT / BSD; Stream Deck protocol crates vary).
+- [ ] Buttons trigger columns / clips; show clip thumbnails on the keys. Logic tests without hardware.
+
+## Phase 3 — large (several sessions each)
+
+### 17. Cues / macros
+- [ ] 17a Model: `Cue { name, values: [(control address, value)], transition s, curve }` in the composition; apply with interpolation through history. Tests.
+- [ ] 17b Record: arm a slot, every parameter change (from the history diff) is captured; "base look" cue. Cues panel (`app/` new `cues_ui.rs`, docked).
+- [ ] 17c Control: MIDI / OSC / REST / MCP recall; cue list stepping (GO / back).
+
+### 18. Show timeline
+- [ ] 18a Design doc `docs/timeline.md` (model, engine, UI sketch) for the user to read; model types + serde (`crates/core/src/` new `timeline.rs`): tracks → clips (start, length, source = file / grid clip / source, in point, speed, fade in / out). Tests.
+- [ ] 18b Engine: timeline time drives layers (reuse `Playback` with external time like `smpte_time`); transport (play / stop / loop region); SMPTE / Link as time source.
+- [ ] 18c Timeline panel (egui painter in `widgets.rs` style): tracks, zoom / scroll, drag, trim, snapping to beats.
+- [ ] 18d Parameter-animation clips: keyframes + curves bound to control addresses (reuses 17a's addressing). Tests: curve evaluation.
+- [ ] 18e Render / record the whole show (`media/record.rs`, `app/render_ui.rs`), proxies (low-res transcode for heavy files), REST + MCP tools to build a timeline.
+
+### 19. Laser output
+- [ ] 19a ILDA file export of slice outlines / line sources (no hardware, no dependency). Tests: ILDA format bytes.
+- [ ] 19b Gate: Helios DAC (SDK licence; USB via `rusb` MIT + libusb LGPL-2.1). Live output with point-rate / blanking settings.
+
+### 20. Audio plugin hosting
+- [ ] Gate: format(s) and crates (CLAP; LV2 via lilv ISC; VST3 SDK licence as of today).
+- [ ] 20a Scan + load one format; plugins as audio effects in `crates/audio/src/fx.rs`'s chain; parameters as normal params.
+- [ ] 20b Plugin editor windows (only when the user opens them), presets, other formats.
+
+### 21. NDI HX
+- [ ] Gate: NDI Advanced SDK terms (needed to *send* HX; it can't be bundled freely).
+- [ ] 21a Check what the standard NDI 6 runtime already *receives* (HX2 / HX3 sources) through `media/ndi.rs`; fix gaps.
+- [ ] 21b Sending HX, only if the gate allows.
+
+### 22. Capture cards
+- [ ] Gate: AJA NTV2 SDK (MIT) first; Blackmagic DeckLink SDK terms.
+- [ ] 22a AJA input as a live source (`media/capture.rs` pattern); 22b output; 22c DeckLink if allowed. Hardware tests by the user only; logic tests skip without a card.
+
+### 23. 3D object mapping
+- [ ] 23a Load OBJ (`tobj`, MIT), render the mesh with the composition as its texture in a slice (`crates/render`).
+- [ ] 23b Camera calibration: pick 6+ mesh points ↔ projector pixels, solve the projection (nalgebra). Tests with synthetic cameras.
+- [ ] 23c UI for point picking and live adjust on the projector.
+
+## Order at a glance
+
+0 → 1, 2, 3, 4 (any order) → 5, 6, 7, 9 → 8 (after 7) → 10, 11, 12 (after 6), 13, 14 (after 3), 15, 16 → 17 → 18 (after 17a) → 19–23 (gated, any order).
+
+About 50 sessions in all; Phase 1 is four.

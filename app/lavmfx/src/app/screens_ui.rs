@@ -2641,7 +2641,7 @@ fn screen_props(ui: &mut egui::Ui, s: &mut Screen, monitors: &[crate::output::Mo
                 .on_hover_text("An image to line slices up with (shown on Input Selection only)")
                 .clicked()
                 && let Some(p) = rfd::FileDialog::new()
-                    .add_filter("Image", &["png", "jpg", "jpeg", "bmp", "tif", "tiff", "webp"])
+                    .add_filter("Image", lavmfx_media::IMAGE_EXTENSIONS)
                     .pick_file()
             {
                 s.input_guide = Some(p.to_string_lossy().into());

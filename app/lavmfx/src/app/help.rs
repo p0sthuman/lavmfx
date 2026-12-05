@@ -60,10 +60,11 @@ pub fn system_info(gpu: &str) -> String {
 pub fn platform_info() -> String {
     use lavmfx_io::platform;
     format!(
-        "Texture sharing: {}\nPlugins: FFGL .{}\nVideo: {}\nAudio: {}",
+        "Texture sharing: {}\nPlugins: FFGL .{}\nVideo: {}\nImages: {}\nAudio: {}",
         platform::TEXTURE_SHARE_NAME,
         platform::PLUGIN_EXTENSION,
         lavmfx_media::VIDEO_EXTENSIONS.join(", "),
+        lavmfx_media::IMAGE_EXTENSIONS.join(", "),
         lavmfx_media::AUDIO_EXTENSIONS.join(", "),
     )
 }

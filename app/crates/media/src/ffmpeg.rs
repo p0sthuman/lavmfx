@@ -113,6 +113,17 @@ impl FfmpegDecoder {
             Duration::ZERO
         };
         let has_audio = input.streams().best(ff::media::Type::Audio).is_some();
+        // JPEG / PNG / WebP … open through the image demuxers ("image2",
+        // "png_pipe", …); any other file with a single frame counts too.
+        let demuxer = input.format().name().to_owned();
+        let is_still = demuxer == "image2" || demuxer.ends_with("_pipe") || stream.frames() == 1;
+        // An image often reports no length: give it one frame, so it plays,
+        // loops and syncs to the beat like any clip.
+        let duration = if is_still && duration.is_zero() {
+            Duration::from_secs_f64(f64::from(rate.denominator()) / f64::from(rate.numerator()))
+        } else {
+            duration
+        };
 
         let mut ctx = ff::codec::context::Context::from_parameters(params).map_err(ff_err(path))?;
         let codec = ff::decoder::find(codec_id).ok_or_else(|| MediaError::NoDecoder(path.into()))?;
@@ -170,6 +181,7 @@ impl FfmpegDecoder {
             codec: codec.name().to_string(),
             has_audio,
             decode_path,
+            is_still,
         };
         log::info!(
             "opened {} ({}x{} {} via {})",
