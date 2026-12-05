@@ -218,8 +218,13 @@ pub fn open(path: &Path, opts: OpenOptions) -> Result<Box<dyn VideoDecoder>> {
 /// File extensions the clip browser offers.
 pub const VIDEO_EXTENSIONS: &[&str] = &["mov", "mp4", "avi", "mkv", "webm", "m4v", "dxv"];
 
-/// Still images: they load as clips that hold their one frame.
-pub const IMAGE_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "bmp", "gif", "tif", "tiff", "webp"];
+/// Still images: they load as clips that hold their one frame. All decode
+/// through FFmpeg; the float ones (EXR, HDR, PFM) are scene-linear and get
+/// clamped and sRGB-encoded on the way to 8 bit.
+pub const IMAGE_EXTENSIONS: &[&str] = &[
+    "png", "jpg", "jpeg", "bmp", "gif", "tif", "tiff", "webp", "tga", "exr", "hdr", "psd", "sgi", "dds", "qoi", "pnm",
+    "ppm", "pgm", "pbm", "pam", "pfm",
+];
 
 /// Audio files that load as audio-only clips.
 pub const AUDIO_EXTENSIONS: &[&str] = &[

@@ -328,6 +328,7 @@ impl FfmpegDecoder {
             Pixel::YUV420P | Pixel::YUVJ420P => (FrameFormat::Yuv420p, copy(src, 3)),
             Pixel::NV12 => (FrameFormat::Nv12, copy(src, 2)),
             Pixel::RGBA => (FrameFormat::Rgba8, copy(src, 1)),
+            other if is_float(other) => (FrameFormat::Rgba8, copy(&linear_float_to_rgba(src)?, 1)),
             other => {
                 // Everything else (10-bit, 4:2:2, 4:4:4, RGB, DXV …) → RGBA on the CPU.
                 let stale = !matches!(&self.scaler, Some((f, sw, sh, _)) if (*f, *sw, *sh) == (other, w, h));
@@ -472,7 +473,11 @@ pub fn thumbnail(path: &Path, max_w: u32, max_h: u32) -> Result<Image> {
     let ycgco = (d.frame.color_space() == ff::color::Space::YCGCO
         && matches!(d.frame.format(), Pixel::YUV420P | Pixel::YUVJ420P))
     .then(|| ycgco_to_rgba(&d.frame));
-    let src = ycgco.as_ref().unwrap_or(&d.frame);
+    // Float images (EXR, HDR, PFM) hold linear light: tone them like the clip does.
+    let float = is_float(d.frame.format())
+        .then(|| linear_float_to_rgba(&d.frame))
+        .transpose()?;
+    let src = ycgco.as_ref().or(float.as_ref()).unwrap_or(&d.frame);
     let (w, h) = (src.width().max(1), src.height().max(1));
     let scale = (max_w as f64 / w as f64).min(max_h as f64 / h as f64).min(1.0);
     let (tw, th) = (
@@ -592,6 +597,79 @@ unsafe extern "C" fn get_hw_format(
         log::warn!("hw decode not available for this stream; using software");
         ffi::avcodec_default_get_format(ctx, fmts)
     }
+}
+
+/// A floating-point pixel format (EXR, Radiance HDR, PFM decode to these).
+fn is_float(format: Pixel) -> bool {
+    // AV_PIX_FMT_FLAG_FLOAT in libavutil/pixdesc.h.
+    const FLAG_FLOAT: u64 = 1 << 9;
+    format
+        .descriptor()
+        .is_some_and(|d| unsafe { (*d.as_ptr()).flags } & FLAG_FLOAT != 0)
+}
+
+/// Linear light → sRGB-encoded 0..1 (IEC 61966-2-1), clamped first: HDR
+/// values above 1 clip to white, negative ones to black.
+fn linear_to_srgb(v: f32) -> f32 {
+    let v = if v.is_nan() { 0.0 } else { v.clamp(0.0, 1.0) };
+    if v <= 0.003_130_8 {
+        v * 12.92
+    } else {
+        1.055 * v.powf(1.0 / 2.4) - 0.055
+    }
+}
+
+/// A float frame (scene-linear, as EXR / HDR / PFM store it) → RGBA8 with
+/// the sRGB curve, so it looks as it does in an image viewer. EXR, HDR and
+/// PFM decode to planar f32 G B R (A), read as is; other float layouts (half,
+/// packed) go through swscale to that first (its float path works in 16 bit
+/// inside, so it's not used when it isn't needed).
+fn linear_float_to_rgba(src: &ff::frame::Video) -> Result<ff::frame::Video> {
+    let (w, h) = (src.width(), src.height());
+    let converted;
+    let planar = if matches!(src.format(), Pixel::GBRPF32LE | Pixel::GBRAPF32LE) {
+        src
+    } else {
+        let mut f = ff::frame::Video::empty();
+        ff::software::scaling::Context::get(
+            src.format(),
+            w,
+            h,
+            Pixel::GBRAPF32LE,
+            w,
+            h,
+            ff::software::scaling::Flags::POINT,
+        )
+        .and_then(|mut sws| sws.run(src, &mut f))
+        .map_err(|e| MediaError::Decode(format!("swscale {:?} → float: {e}", src.format())))?;
+        converted = f;
+        &converted
+    };
+    let alpha = planar.format() == Pixel::GBRAPF32LE;
+    let mut out = ff::frame::Video::new(Pixel::RGBA, w, h);
+    let os = out.stride(0);
+    let dst = out.data_mut(0);
+    // Raw access: decoders may hand out negative line sizes (PFM stores rows
+    // bottom-up), which `Video::data` can't express as a slice.
+    let raw = unsafe { &*planar.as_ptr() };
+    let sample = |plane: usize, row: usize, x: usize| unsafe {
+        let at = raw.data[plane].offset(row as isize * raw.linesize[plane] as isize + x as isize * 4);
+        f32::from_le_bytes(ptr::read_unaligned(at as *const [u8; 4]))
+    };
+    for row in 0..h as usize {
+        for x in 0..w as usize {
+            // Plane order of GBR(A)P: G, B, R, A. Alpha is coverage, not light: no curve.
+            let px = [
+                linear_to_srgb(sample(2, row, x)),
+                linear_to_srgb(sample(0, row, x)),
+                linear_to_srgb(sample(1, row, x)),
+                if alpha { sample(3, row, x).clamp(0.0, 1.0) } else { 1.0 },
+            ]
+            .map(|c| (c * 255.0).round() as u8);
+            dst[row * os + x * 4..][..4].copy_from_slice(&px);
+        }
+    }
+    Ok(out)
 }
 
 /// Full-range YCgCo 4:2:0 (U = Cg, V = Co) → RGBA frame, same size.
