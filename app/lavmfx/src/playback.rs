@@ -35,6 +35,9 @@ pub struct Playback {
     /// Clip seconds played since the trigger, in any direction (autopilot:
     /// moves on after loops × duration).
     pub played: f64,
+    /// SMPTE: the clip time `played` last counted from (None while no
+    /// timecode comes in).
+    smpte_seen: Option<f64>,
     shown: RateCounter,
     /// Live clip (NDI / shared video): what it reads, its receiver (None
     /// until connected; retried every 2 s) and the last frame number shown.
@@ -43,6 +46,10 @@ pub struct Playback {
     pub live_tried: Option<Instant>,
     live_seen: u64,
 }
+
+/// Largest timecode step in one tick that still counts as playing (SMPTE
+/// at 24 fps steps 0.04 s; a few dropped frames stay well under this).
+const SMPTE_JUMP: f64 = 1.0;
 
 pub enum Tick {
     Frame(Arc<VideoFrame>),
@@ -64,6 +71,7 @@ impl Playback {
             scrubbing: false,
             smpte_time: None,
             played: 0.0,
+            smpte_seen: None,
             shown: RateCounter::default(),
             live_src: None,
             live: None,
@@ -92,6 +100,7 @@ impl Playback {
             scrubbing: false,
             smpte_time: None,
             played: 0.0,
+            smpte_seen: None,
             shown: RateCounter::default(),
             live_src: None,
             live: None,
@@ -126,9 +135,7 @@ impl Playback {
         // slow (long-GOP) decoder never finishes one.
         let waiting = self.settings.mode == PlayMode::Random && self.player.as_ref().is_some_and(Player::seek_pending);
         if !self.scrubbing && !waiting {
-            if self.settings.smpte.is_none() && self.settings.direction != lavmfx_core::transport::Direction::Pause {
-                self.played += dt * self.settings.speed.max(0.0);
-            }
+            self.count_played(dt);
             let frame = self.frame_secs();
             let motion = match (self.settings.smpte, self.smpte_time) {
                 (None, _) => self.head.advance(dt, dur, &self.settings, frame),
@@ -166,6 +173,31 @@ impl Playback {
                 Tick::Frame(Arc::new(f))
             }
             None => Tick::Nothing,
+        }
+    }
+
+    /// Advance [`Self::played`]: by composition time × speed, or under SMPTE
+    /// by how far the timecode moved since the last tick (either way). A
+    /// move over [`SMPTE_JUMP`] is a relocate, not play, and doesn't count.
+    fn count_played(&mut self, dt: f64) {
+        match (self.settings.smpte, self.smpte_time) {
+            (None, _) => {
+                self.smpte_seen = None;
+                if self.settings.direction != lavmfx_core::transport::Direction::Pause {
+                    self.played += dt * self.settings.speed.max(0.0);
+                }
+            }
+            (Some(_), Some(t)) => {
+                if let Some(d) = self
+                    .smpte_seen
+                    .map(|prev| (t - prev).abs())
+                    .filter(|d| *d <= SMPTE_JUMP)
+                {
+                    self.played += d;
+                }
+                self.smpte_seen = Some(t);
+            }
+            (Some(_), None) => self.smpte_seen = None,
         }
     }
 
@@ -552,5 +584,84 @@ mod sim {
         pb.smpte_time = Some(7.5); // loops at 5 s
         pb.tick(0.0);
         assert!((pb.offset() - 2.5).abs() < 1e-9, "{}", pb.offset());
+    }
+
+    /// The autopilot's play counter follows the timecode under SMPTE: steps
+    /// count (also backwards), wall time without timecode and jumps don't.
+    #[test]
+    fn smpte_clip_counts_played_from_timecode() {
+        use lavmfx_core::transport::SmpteFollow;
+        let slot = Slot {
+            deck: 0,
+            layer: 0,
+            col: 0,
+            clip: 1,
+        };
+        // A real 5 s, 25 fps sample video, so the decoder runs as in the app.
+        let path = std::env::temp_dir().join(format!("lavmfx-smpte-{}.mp4", std::process::id()));
+        let made = std::process::Command::new("ffmpeg")
+            .args([
+                "-v",
+                "error",
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc2=size=64x48:rate=25:duration=5",
+            ])
+            .args(["-c:v", "mpeg4", "-g", "25"])
+            .arg(&path)
+            .status()
+            .is_ok_and(|s| s.success());
+        if !made {
+            eprintln!("ffmpeg CLI missing; skipping");
+            return;
+        }
+        let opts = lavmfx_media::OpenOptions {
+            hwaccel: lavmfx_media::HwAccel::None,
+            native_bc: false,
+        };
+        let player = Player::open(&path, opts).unwrap();
+        let mut pb = Playback::new(player, slot, 0.0);
+        assert!((pb.duration() - 5.0).abs() < 0.05, "{}", pb.duration());
+        pb.settings.mode = PlayMode::Loop;
+        pb.settings.smpte = Some(SmpteFollow { input: 0, offset: 0.0 });
+        let close = |a: f64, b: f64| (a - b).abs() < 1e-9;
+        pb.tick(1.0); // no timecode yet
+        assert_eq!(pb.played, 0.0);
+        // 25 fps timecode for 2 s: 2 s played, whatever dt says; the picture follows.
+        let mut frames = 0;
+        for f in 0..=50 {
+            pb.smpte_time = Some(10.0 + f as f64 * 0.04);
+            frames += usize::from(matches!(pb.tick(0.5), Tick::Frame(_)));
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(close(pb.played, 2.0), "{}", pb.played);
+        assert!(frames > 10, "{frames} frames shown while the timecode ran");
+        // Timecode stops (dropout), resumes where it was: nothing counted meanwhile.
+        pb.smpte_time = None;
+        pb.tick(3.0);
+        pb.smpte_time = Some(12.0);
+        pb.tick(0.0);
+        assert!(close(pb.played, 2.0), "{}", pb.played);
+        // A relocate (jump of a minute) isn't play; stepping on from there is.
+        pb.smpte_time = Some(72.0);
+        pb.tick(0.04);
+        assert!(close(pb.played, 2.0), "{}", pb.played);
+        pb.smpte_time = Some(72.5);
+        pb.tick(0.04);
+        assert!(close(pb.played, 2.5), "{}", pb.played);
+        // Rewinding slowly counts too ("in any direction").
+        pb.smpte_time = Some(72.0);
+        pb.tick(0.04);
+        assert!(close(pb.played, 3.0), "{}", pb.played);
+        // Enough for an autopilot pass of a 5 s clip, 1 loop, after 2 s more.
+        let due = lavmfx_core::autopilot::due_secs(1.0, pb.duration(), false, 120.0).unwrap();
+        for f in 1..=50 {
+            pb.smpte_time = Some(72.0 + f as f64 * 0.04);
+            pb.tick(0.0);
+        }
+        assert!(pb.played >= due, "{} / {due}", pb.played);
+        let _ = std::fs::remove_file(&path);
     }
 }
