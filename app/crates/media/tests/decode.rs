@@ -338,6 +338,31 @@ fn thumbnail_of_a_still_jpeg() {
     assert_eq!((img.width, img.height), (320, 240));
 }
 
+/// JPEG and PNG files go on clip slots and open as stills (decoded once and
+/// held); a video doesn't.
+#[test]
+fn images_open_as_stills() {
+    for name in ["still.jpg", "still.png"] {
+        let Some(p) = make(name, &["-frames:v", "1", "-update", "1"]) else {
+            return;
+        };
+        assert!(
+            lavmfx_media::is_media_file(&p) && lavmfx_media::is_image_file(&p),
+            "{name}"
+        );
+        let info = lavmfx_media::probe(&p).unwrap();
+        assert!(info.is_still, "{name}");
+        assert_eq!((info.width, info.height), (320, 240));
+        assert!(info.duration > Duration::ZERO, "{name}: a still lasts one frame");
+        let mut d = FfmpegDecoder::open(&p, SW).unwrap();
+        assert_eq!(all_frames(&mut d).len(), 1, "{name}");
+    }
+    let Some(v) = make("h264.mp4", &["-c:v", "libx264", "-pix_fmt", "yuv420p", "-g", "16"]) else {
+        return;
+    };
+    assert!(!lavmfx_media::probe(&v).unwrap().is_still);
+}
+
 /// An audio file (MP3 with embedded cover art, like many music files) opens as
 /// an audio-only clip: its length, one transparent frame per pass, and a
 /// waveform that follows the sound (silent first half, tone second half).

@@ -509,9 +509,21 @@ impl LavmfxApp {
                         }
                     }
                     // Debug: `LAVMFX_SCREENSHOT_SOURCES=1` brings the Sources tab to the front.
-                    // `=effects` / `=layer` / `=composition`: that tab instead.
+                    // `=effects` / `=layer` / `=composition`: that tab instead; `=fft`: the
+                    // External FFT panel (added next to the Effects browser).
                     match std::env::var("LAVMFX_SCREENSHOT_SOURCES").as_deref() {
                         Ok("effects") => dock::focus_tab(&mut app.dock, dock::Tab::Effects),
+                        Ok("fft") => {
+                            dock::add_external_fft_tab(&mut app.dock);
+                            dock::focus_tab(&mut app.dock, dock::Tab::ExternalFft);
+                        }
+                        // `=fft-side`: the External FFT panel in the Clip panel's (tall) column.
+                        Ok("fft-side") => {
+                            if let Some(p) = app.dock.find_tab(&dock::Tab::Clip) {
+                                app.dock[p.surface][p.node].append_tab(dock::Tab::ExternalFft);
+                            }
+                            dock::focus_tab(&mut app.dock, dock::Tab::ExternalFft);
+                        }
                         Ok("layer") => dock::focus_tab(&mut app.dock, dock::Tab::Layer),
                         Ok("composition") => dock::focus_tab(&mut app.dock, dock::Tab::Composition),
                         Ok(_) => dock::focus_tab(&mut app.dock, dock::Tab::Sources),
@@ -1566,7 +1578,7 @@ impl LavmfxApp {
     /// adding columns as needed. Returns false if it can't be opened.
     fn put_file(&mut self, path: &Path, (li, ci): (usize, usize)) -> bool {
         if !lavmfx_media::is_media_file(path) && path.extension().is_some() {
-            self.status = format!("Not a video or audio file: {}", path.display());
+            self.status = format!("Not a video, image or audio file: {}", path.display());
             return false;
         }
         let info = match lavmfx_media::probe(path) {
@@ -1590,6 +1602,9 @@ impl LavmfxApp {
         // Preferences › Defaults (transport, play mode, direction).
         self.prefs
             .apply_clip_defaults(&mut layer.clips[ci], &mut self.comp.ids, self.clock.bpm);
+        if info.is_still {
+            layer.clips[ci].set_still_transport(&mut self.comp.ids, self.clock.bpm);
+        }
         true
     }
 
@@ -1624,12 +1639,18 @@ impl LavmfxApp {
         let (tx, rx) = mpsc::channel();
         std::thread::spawn(move || {
             let files = rfd::FileDialog::new()
-                .set_title("Open video or audio")
+                .set_title("Open video, image or audio")
                 .add_filter(
-                    "Video and audio",
-                    &[lavmfx_media::VIDEO_EXTENSIONS, lavmfx_media::AUDIO_EXTENSIONS].concat(),
+                    "Video, image and audio",
+                    &[
+                        lavmfx_media::VIDEO_EXTENSIONS,
+                        lavmfx_media::IMAGE_EXTENSIONS,
+                        lavmfx_media::AUDIO_EXTENSIONS,
+                    ]
+                    .concat(),
                 )
                 .add_filter("Video", lavmfx_media::VIDEO_EXTENSIONS)
+                .add_filter("Image", lavmfx_media::IMAGE_EXTENSIONS)
                 .add_filter("Audio", lavmfx_media::AUDIO_EXTENSIONS)
                 .pick_files()
                 .unwrap_or_default();
@@ -2470,7 +2491,8 @@ impl LavmfxApp {
                     "Loops",
                     &mut ap.loops,
                     RowOpts {
-                        hover: "How many times the clip plays before the layer's autopilot moves on",
+                        hover: "How many times the clip plays before the layer's autopilot moves on \
+                                (a still image plays 4 beats each time). The change waits for the next bar.",
                         ..Default::default()
                     },
                 );
@@ -2638,6 +2660,9 @@ impl LavmfxApp {
             let preview = if live { "" } else { "preview · " };
             let text = match pb.info() {
                 Some(i) if lavmfx_media::is_audio_file(&i.path) => format!("{preview}audio only · {}", i.codec),
+                Some(i) if i.is_still => {
+                    format!("{preview}{}x{} · {} · still image", i.width, i.height, i.codec)
+                }
                 Some(i) => format!(
                     "{preview}{}x{} · {} · {:.2} fps · {} · showing {:.0} fps",
                     i.width,

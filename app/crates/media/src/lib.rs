@@ -86,6 +86,8 @@ pub struct MediaInfo {
     pub has_audio: bool,
     /// How frames are decoded, e.g. "cuda", "vaapi", "software", "HAP native BC".
     pub decode_path: String,
+    /// A still image (or any one-frame file): decoded once and held.
+    pub is_still: bool,
 }
 
 impl MediaInfo {
@@ -216,6 +218,9 @@ pub fn open(path: &Path, opts: OpenOptions) -> Result<Box<dyn VideoDecoder>> {
 /// File extensions the clip browser offers.
 pub const VIDEO_EXTENSIONS: &[&str] = &["mov", "mp4", "avi", "mkv", "webm", "m4v", "dxv"];
 
+/// Still images: they load as clips that hold their one frame.
+pub const IMAGE_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "bmp", "gif", "tif", "tiff", "webp"];
+
 /// Audio files that load as audio-only clips.
 pub const AUDIO_EXTENSIONS: &[&str] = &[
     "wav", "mp3", "aif", "aiff", "flac", "ogg", "oga", "opus", "m4a", "aac", "wma",
@@ -235,9 +240,13 @@ pub fn is_audio_file(path: &Path) -> bool {
     has_extension(path, AUDIO_EXTENSIONS)
 }
 
-/// A file that can go on a clip slot (video or audio).
+pub fn is_image_file(path: &Path) -> bool {
+    has_extension(path, IMAGE_EXTENSIONS)
+}
+
+/// A file that can go on a clip slot (video, still image or audio).
 pub fn is_media_file(path: &Path) -> bool {
-    is_video_file(path) || is_audio_file(path)
+    is_video_file(path) || is_image_file(path) || is_audio_file(path)
 }
 
 /// Read a file's [`MediaInfo`] without setting up hardware decoding.

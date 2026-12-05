@@ -13,6 +13,9 @@ const H: f32 = 26.0;
 /// FFT gain range (log knob).
 const GAIN_MIN: f64 = 0.1;
 const GAIN_MAX: f64 = 40.0;
+/// External FFT panel: frequency axis height, and the least room between two of its labels.
+const AXIS_H: f32 = 14.0;
+const AXIS_LABEL_GAP: f32 = 26.0;
 
 fn gain_to_knob(g: f64) -> f64 {
     ((g.max(GAIN_MIN) / GAIN_MIN).ln() / (GAIN_MAX / GAIN_MIN).ln()).clamp(0.0, 1.0)
@@ -290,6 +293,7 @@ impl LavmfxApp {
     }
 
     /// External FFT panel: input choice, gain, big spectrum, L/M/H levels.
+    /// Fits a tall, narrow dock as well as a wide one.
     pub(super) fn external_fft_panel(&mut self, ui: &mut egui::Ui) {
         if self.prefs_win.audio.devices.is_none() {
             self.prefs_win.audio.devices = Some(lavmfx_audio::list());
@@ -303,15 +307,20 @@ impl LavmfxApp {
             .spacing([8.0, 4.0])
             .show(ui, |ui| {
                 ui.label(RichText::new("Input").weak());
+                // The menu leaves room for Refresh, so a narrow panel cuts the device name, not the button.
                 ui.horizontal(|ui| {
-                    prefs::device_combo(
-                        ui,
-                        "xfft-dev",
-                        &devs.inputs,
-                        devs.default_input.as_deref(),
-                        &mut a.input_device,
-                    );
-                    if ui.small_button("⟳").on_hover_text("List devices again").clicked() {
+                    let refresh_w = 64.0;
+                    let w = (ui.available_width() - refresh_w).max(40.0);
+                    ui.allocate_ui(vec2(w, ui.spacing().interact_size.y), |ui| {
+                        prefs::device_combo(
+                            ui,
+                            "xfft-dev",
+                            &devs.inputs,
+                            devs.default_input.as_deref(),
+                            &mut a.input_device,
+                        );
+                    });
+                    if ui.small_button("Refresh").on_hover_text("List devices again").clicked() {
                         self.prefs_win.audio.devices = None;
                         self.prefs_win.audio.retry = true;
                     }
@@ -321,6 +330,8 @@ impl LavmfxApp {
                 prefs::fft_input_combo(ui, "panel", &devs, a);
                 ui.end_row();
                 ui.label(RichText::new("Gain").weak());
+                // Slider + its value fit what's left of a narrow panel.
+                ui.spacing_mut().slider_width = (ui.available_width() - 60.0).clamp(40.0, 200.0);
                 ui.add(
                     egui::Slider::new(&mut a.fft_gain, GAIN_MIN..=GAIN_MAX)
                         .logarithmic(true)
@@ -334,13 +345,20 @@ impl LavmfxApp {
         if self.prefs.audio != before {
             self.prefs_dirty = Some(Instant::now());
         }
-        ui.label(RichText::new(self.audio.status()).small().weak());
+        let status = self.audio.status();
+        ui.add(egui::Label::new(RichText::new(&status).small().weak()).truncate())
+            .on_hover_text(&status);
         ui.add_space(4.0);
 
-        // Big spectrum with the L/M/H zones and a frequency axis.
+        // Big spectrum with the L/M/H zones and a frequency axis. It takes the
+        // height the axis and the three level rows below leave, so a tall
+        // (docked beside the Effects browser) panel gets a tall spectrum.
         let s = self.audio.external();
         let w = ui.available_width();
-        let h = (ui.available_height() - 90.0).clamp(60.0, 220.0);
+        let gap = ui.spacing().item_spacing.y;
+        let row = ui.spacing().interact_size.y.max(12.0);
+        let below = AXIS_H + 4.0 + 3.0 * (row + gap) + 2.0 * gap;
+        let h = (ui.available_height() - below).max(60.0);
         let (rect, _) = ui.allocate_exact_size(vec2(w, h), egui::Sense::hover());
         spectrum(ui, rect, &s, None, self.prefs.audio.fft_threshold);
         let pal = theme::cur();
@@ -363,7 +381,9 @@ impl LavmfxApp {
                 pal.text_weak,
             );
         }
-        let (axis, _) = ui.allocate_exact_size(vec2(w, 14.0), egui::Sense::hover());
+        let (axis, _) = ui.allocate_exact_size(vec2(w, AXIS_H), egui::Sense::hover());
+        // Narrow panel: a label that would touch the one before it is left out.
+        let mut last_x = f32::NEG_INFINITY;
         for (f, label) in [
             (50.0, "50"),
             (100.0, "100"),
@@ -375,6 +395,10 @@ impl LavmfxApp {
             (10_000.0, "10k"),
         ] {
             let x = axis.left() + fft::pos_of(f) as f32 * axis.width();
+            if x - last_x < AXIS_LABEL_GAP || x > axis.right() - AXIS_LABEL_GAP / 2.0 {
+                continue;
+            }
+            last_x = x;
             ui.painter().text(
                 egui::pos2(x, axis.center().y),
                 egui::Align2::CENTER_CENTER,
@@ -391,7 +415,8 @@ impl LavmfxApp {
             let v = b.level(&s) as f32;
             ui.horizontal(|ui| {
                 ui.label(RichText::new(name).strong()).on_hover_text(hover);
-                let (r, _) = ui.allocate_exact_size(vec2(ui.available_width() - 44.0, 12.0), egui::Sense::hover());
+                let (r, _) =
+                    ui.allocate_exact_size(vec2((ui.available_width() - 44.0).max(8.0), 12.0), egui::Sense::hover());
                 ui.painter().rect_filled(r, 2.0, pal.field);
                 ui.painter().rect_filled(
                     egui::Rect::from_min_size(r.min, vec2(r.width() * v, r.height())),

@@ -103,6 +103,10 @@ impl Player {
     }
 
     fn send_seek(&mut self, pos: f64) {
+        // A still's one frame is decoded once and stays: seeking can't change it.
+        if self.info.is_still {
+            return;
+        }
         self.generation += 1;
         self.next = None;
         if let Some(tx) = &self.cmd {
@@ -163,6 +167,7 @@ impl Drop for Player {
 
 fn decode_loop(mut dec: Box<dyn VideoDecoder>, cmds: Receiver<Cmd>, frames: SyncSender<Tagged>) {
     let dur = dec.info().duration.as_secs_f64();
+    let still = dec.info().is_still;
     let (mut generation, mut lap) = (0u64, 0i64);
     let mut pending: Option<Tagged> = None;
     let mut empty_laps = 0;
@@ -204,6 +209,10 @@ fn decode_loop(mut dec: Box<dyn VideoDecoder>, cmds: Receiver<Cmd>, frames: Sync
                 Ok(Some(frame)) => {
                     empty_laps = 0;
                     pending = Some(Tagged { generation, lap, frame });
+                }
+                Ok(None) if still => {
+                    // A still image: its frame was sent; nothing more to decode.
+                    empty_laps = 2;
                 }
                 Ok(None) => {
                     // End of file: loop.
@@ -281,6 +290,7 @@ mod tests {
                 codec: "fake".into(),
                 has_audio: false,
                 decode_path: "test".into(),
+                is_still: false,
             },
             i: 0,
         }))
@@ -322,6 +332,75 @@ mod tests {
         p.seek(3.5); // scrub into lap 3
         assert_eq!(frame_at(&mut p, 3.5), 5);
         assert_eq!(frame_at(&mut p, 4.05), 0);
+    }
+
+    /// One-frame decoder that counts how often it decodes.
+    struct Still {
+        info: MediaInfo,
+        sent: bool,
+        decodes: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl VideoDecoder for Still {
+        fn info(&self) -> &MediaInfo {
+            &self.info
+        }
+        fn seek(&mut self, _t: Duration) -> Result<()> {
+            self.sent = false;
+            Ok(())
+        }
+        fn next_frame(&mut self) -> Result<Option<VideoFrame>> {
+            if std::mem::replace(&mut self.sent, true) {
+                return Ok(None);
+            }
+            self.decodes.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            Ok(Some(VideoFrame {
+                pts: Duration::ZERO,
+                width: 1,
+                height: 1,
+                format: FrameFormat::Rgba8,
+                color: ColorInfo::default(),
+                planes: vec![Plane {
+                    data: vec![42; 4],
+                    stride: 4,
+                }],
+            }))
+        }
+    }
+
+    /// A still image is decoded once and shown once, however long it plays
+    /// and wherever the playhead jumps (it used to loop its 0.04 s frame,
+    /// decoding the image again 25 times a second).
+    #[test]
+    fn still_decodes_once() {
+        let decodes = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mut p = Player::new(Box::new(Still {
+            info: MediaInfo {
+                path: "still.png".into(),
+                width: 1,
+                height: 1,
+                frame_rate: (25, 1),
+                duration: Duration::from_millis(40),
+                codec: "png".into(),
+                has_audio: false,
+                decode_path: "test".into(),
+                is_still: true,
+            },
+            sent: false,
+            decodes: decodes.clone(),
+        }));
+        assert_eq!(frame_at(&mut p, 0.0), 42);
+        let mut shown = 0;
+        for i in 0..200 {
+            if i % 50 == 0 {
+                p.seek(i as f64 * 0.013);
+            }
+            shown += usize::from(p.update(i as f64 * 0.013).is_some());
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(shown, 0, "no new frames after the first");
+        assert!(!p.seek_pending());
+        assert_eq!(decodes.load(std::sync::atomic::Ordering::Relaxed), 1);
     }
 
     #[test]

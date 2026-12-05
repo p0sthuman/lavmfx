@@ -458,6 +458,57 @@ mod sim {
         }
     }
 
+    /// A still image on its 4-beat BPM Sync transport (120 BPM: the 0.04 s
+    /// file at speed 0.02) shows its frame once and counts one pass in 2 s.
+    /// Skips when the ffmpeg CLI is missing.
+    #[test]
+    fn still_image_shows_once_and_lasts_a_bar() {
+        let path = std::env::temp_dir().join(format!("lavmfx-still-{}.jpg", std::process::id()));
+        let made = std::process::Command::new("ffmpeg")
+            .args([
+                "-v",
+                "error",
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc2=size=64x48:duration=1",
+            ])
+            .args(["-frames:v", "1", "-update", "1"])
+            .arg(&path)
+            .status()
+            .is_ok_and(|s| s.success());
+        if !made {
+            eprintln!("ffmpeg CLI missing; skipping");
+            return;
+        }
+        let opts = lavmfx_media::OpenOptions {
+            hwaccel: lavmfx_media::HwAccel::None,
+            native_bc: false,
+        };
+        let player = Player::open(&path, opts).unwrap();
+        let _ = std::fs::remove_file(&path);
+        assert!(player.info().is_still);
+        let slot = Slot {
+            deck: 0,
+            layer: 0,
+            col: 0,
+            clip: 1,
+        };
+        let mut pb = Playback::new(player, slot, 0.0);
+        pb.settings.mode = PlayMode::Loop;
+        pb.settings.speed = 0.04 / 2.0;
+        let mut frames = 0;
+        for _ in 0..150 {
+            frames += usize::from(matches!(pb.tick(1.0 / 60.0), Tick::Frame(_)));
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert_eq!(frames, 1);
+        // 2.5 s in: one pass (4 beats) is done.
+        let pass = lavmfx_core::autopilot::due_secs(1.0, pb.duration(), false, 120.0).unwrap();
+        assert!(pb.played >= pass && pb.played < 2.0 * pass, "{} / {pass}", pb.played);
+    }
+
     #[test]
     fn clip_without_file_runs_its_playhead() {
         let slot = Slot {

@@ -539,15 +539,24 @@ impl LavmfxApp {
         true
     }
 
-    /// Autopilot: a layer whose clip has played its Loops (× its length)
-    /// moves to the next / previous / a random filled clip (clip Action can
-    /// override). Only the deck on view; not while a clip is opening.
+    /// Autopilot: a layer whose clip has played its Loops (× its length; a
+    /// still image: × 4 beats) moves to the next / previous / a random filled
+    /// clip on the next bar (clip Action can override). Only the deck on
+    /// view; not while a clip is opening or a launch waits on the layer.
     pub(super) fn tick_autopilot(&mut self) {
-        use lavmfx_core::autopilot::{after, pick};
+        use lavmfx_core::autopilot::{after, due_secs, pick};
         let deck = self.comp.active_deck();
+        let bpm = self.clock.bpm;
         for li in 0..self.playing.len() {
             let Some(pb) = &self.playing[li] else { continue };
             if pb.slot.deck != deck || self.opening.get(li).is_some_and(Option::is_some) {
+                continue;
+            }
+            if self
+                .launch_queue
+                .iter()
+                .any(|(_, l)| matches!(l, Launch::Clip { layer, .. } if *layer == li))
+            {
                 continue;
             }
             let Some(layer) = self.comp.layers.get(li) else {
@@ -557,8 +566,12 @@ impl LavmfxApp {
                 continue;
             };
             let Some(step) = after(layer, clip) else { continue };
-            let dur = pb.duration();
-            if dur <= 0.0 || pb.played < clip.autopilot_loops() * dur {
+            let still = pb.info().is_some_and(|i| i.is_still);
+            let bpm_sync = matches!(clip.transport, Some(lavmfx_core::Transport::BpmSync(_)));
+            let Some(due) = due_secs(clip.autopilot_loops(), pb.duration(), still && !bpm_sync, bpm) else {
+                continue;
+            };
+            if pb.played < due {
                 continue;
             }
             let filled: Vec<usize> = layer
@@ -577,9 +590,25 @@ impl LavmfxApp {
             if let Some(pb) = &mut self.playing[li] {
                 pb.played = 0.0;
             }
-            if let Some(col) = pick(&filled, from, step, rnd) {
-                log::debug!("autopilot: layer {} column {} → {}", li + 1, from + 1, col + 1);
+            let Some(col) = pick(&filled, from, step, rnd) else {
+                continue;
+            };
+            log::debug!("autopilot: layer {} column {} → {}", li + 1, from + 1, col + 1);
+            // Change on the bar (at once when the clock is stopped).
+            let now = self.clock.beats();
+            let at = next_snap(now, snap_beats("1 Bar"));
+            if self.clock.paused() || at <= now {
                 self.trigger_now(li, col);
+            } else if let Some(c) = self.comp.layers.get(li).and_then(|l| l.clips.get(col)) {
+                self.launch_queue.push((
+                    at,
+                    Launch::Clip {
+                        layer: li,
+                        column: col,
+                        clip: c.id,
+                    },
+                ));
+                self.launch_deck = Some(deck);
             }
         }
     }

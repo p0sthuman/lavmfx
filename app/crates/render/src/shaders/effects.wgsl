@@ -673,7 +673,8 @@ fn e_dither(uv: vec2<f32>, c: vec4<f32>) -> vec4<f32> {
 }
 
 fn e_dot_screen(uv: vec2<f32>, c: vec4<f32>) -> vec4<f32> {
-    // 0 Saturation (colour back in), 1 Angle (×360°), 2 Scale (dot size); halftone like three.js DotScreen
+    // 0 Saturation (colour back in), 1 Angle (×360°), 2 Scale (dot size, 0-2: 0.5 = 2π px apart,
+    // each +0.25 doubles it); halftone like three.js DotScreen
     let p = rot(px_coord(uv) - fx.resolution * 0.5, P(1u) * TAU) * exp2((0.5 - P(2u)) * 4.0);
     let pattern = sin(p.x) * sin(p.y) * 4.0;
     let g = clamp(luma(c.rgb) * 10.0 - 5.0 + pattern, 0.0, 1.0);

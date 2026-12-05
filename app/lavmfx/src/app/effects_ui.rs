@@ -643,7 +643,7 @@ pub fn param_widget(
             labelled(ui, k, |ui| {
                 if ui.button("Load…").on_hover_text("Image used as the mask").clicked()
                     && let Some(p) = rfd::FileDialog::new()
-                        .add_filter("Image", &["png", "jpg", "jpeg", "bmp", "tif", "tiff", "webp", "gif"])
+                        .add_filter("Image", lavmfx_media::IMAGE_EXTENSIONS)
                         .pick_file()
                 {
                     t.value = p.to_string_lossy().into();

@@ -615,6 +615,15 @@ impl Clip {
         true
     }
 
+    /// A still image: BPM Sync over [`crate::autopilot::STILL_BEATS`] beats,
+    /// so it lasts a bar at any tempo (its file is one 0.04 s frame).
+    pub fn set_still_transport(&mut self, ids: &mut IdGen, bpm: f64) {
+        self.set_transport_type(ids, 1, bpm);
+        if let Some(Transport::BpmSync(t)) = &mut self.transport {
+            t.controls.duration.set(crate::autopilot::STILL_BEATS);
+        }
+    }
+
     /// Path of the clip's video file, if any.
     pub fn video_path(&self) -> Option<&str> {
         self.video.as_ref()?.fileinfo.as_ref().map(|f| f.path.as_str())

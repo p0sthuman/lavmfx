@@ -1286,16 +1286,20 @@ pub fn device_combo(
         None => format!("System default ({default_name})"),
         Some(id) => name_of(id).unwrap_or_else(|| format!("{id} (not connected)")),
     };
+    // Long device names end in "…" (full name on hover) when the panel is narrow.
     egui::ComboBox::from_id_salt(salt)
         .width(ui.available_width().min(420.0))
-        .selected_text(shown)
+        .selected_text(shown.clone())
+        .truncate()
         .show_ui(ui, |ui| {
             ui.selectable_value(v, None, format!("System default ({default_name})"));
             for d in list {
                 ui.selectable_value(v, Some(d.id.clone()), &d.name)
                     .on_hover_text(format!("{} ch · {} Hz", d.channels, d.sample_rate));
             }
-        });
+        })
+        .response
+        .on_hover_text(shown);
 }
 
 /// Audio page: devices, sample rate, buffer, FFT input + gain.
@@ -1464,6 +1468,8 @@ pub fn fft_input_combo(ui: &mut egui::Ui, salt: &str, devs: &lavmfx_audio::Devic
     };
     egui::ComboBox::from_id_salt(("fft-in", salt))
         .selected_text(label(a.fft_input))
+        .width(ui.available_width().min(ui.spacing().combo_width))
+        .truncate()
         .show_ui(ui, |ui| {
             for n in 0..2 + input_ch {
                 ui.selectable_value(&mut a.fft_input, n, label(n));

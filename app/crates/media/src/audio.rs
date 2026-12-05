@@ -204,6 +204,7 @@ impl AudioOnlyDecoder {
                 codec,
                 has_audio: true,
                 decode_path: "audio only".into(),
+                is_still: false,
             },
             sent: false,
         })

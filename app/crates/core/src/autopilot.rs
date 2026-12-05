@@ -1,7 +1,12 @@
 //! Autopilot: a layer plays its clips on its own. When the playing
 //! clip has run its **Loops** (clip setting, default 1 pass), the layer moves
-//! to the next / previous / a random filled clip. A clip's **Action** can
-//! override the layer's direction (or jump to the first / last clip, or stay).
+//! to the next / previous / a random filled clip on the next bar. A clip's
+//! **Action** can override the layer's direction (or jump to the first / last
+//! clip, or stay).
+//!
+//! A pass is the clip's length: a video's file (BPM Sync clips last their
+//! beats), a still image's [`STILL_BEATS`] beats. So Loops 1 holds a still
+//! for 4 beats, Loops 2 for 8.
 
 use crate::defaults::choice;
 use crate::id::IdGen;
@@ -21,6 +26,20 @@ pub const CLIP_ACTIONS: &[&str] = &[
     "Play Last Clip",
     "Off",
 ];
+
+/// Beats a still image lasts per pass (one bar).
+pub const STILL_BEATS: f64 = 4.0;
+
+/// Clip seconds (as counted by the playhead) after which autopilot moves on:
+/// `loops` passes of `dur`. A still on a non-BPM-Sync transport (older saves,
+/// imports) has a one-frame `dur`; it gets `loops` × [`STILL_BEATS`] at `bpm`
+/// instead. `None` = no length (never moves on by itself).
+pub fn due_secs(loops: f64, dur: f64, still_on_timeline: bool, bpm: f64) -> Option<f64> {
+    if still_on_timeline {
+        return Some(loops * STILL_BEATS * 60.0 / bpm.max(1.0));
+    }
+    (dur > 0.0).then_some(loops * dur)
+}
 
 /// Where autopilot goes after a clip.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -147,6 +166,44 @@ pub fn pick(filled: &[usize], cur: usize, step: Step, rnd: u64) -> Option<usize>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn due_after_loops() {
+        // Video: loops × its length.
+        assert_eq!(due_secs(2.0, 3.0, false, 120.0), Some(6.0));
+        assert_eq!(due_secs(1.0, 0.0, false, 120.0), None);
+        // Still on Timeline: loops × 4 beats (120 BPM: 2 s a bar).
+        assert_eq!(due_secs(1.0, 0.04, true, 120.0), Some(2.0));
+        assert_eq!(due_secs(2.0, 0.04, true, 120.0), Some(4.0));
+    }
+
+    #[test]
+    fn still_transport_lasts_a_bar() {
+        let mut c = Composition::new("T", 1, 1);
+        let ids = &mut c.ids;
+        let mut clip = Clip::empty(ids);
+        clip.load_video(
+            ids,
+            "still",
+            crate::VideoFileInfo {
+                path: "still.png".into(),
+                exists: true,
+                duration: "00:00.04".into(),
+                duration_ms: 40.0,
+                framerate: crate::FrameRate { num: 25, denom: 1 },
+                width: 320,
+                height: 240,
+            },
+        );
+        clip.set_still_transport(ids, 120.0);
+        let Some(crate::Transport::BpmSync(t)) = &clip.transport else {
+            panic!("not BPM Sync");
+        };
+        assert_eq!(t.controls.duration.value, STILL_BEATS);
+        // The 0.04 s file plays at the speed that stretches it over 4 beats (2 s at 120).
+        let s = crate::transport::TransportSettings::for_clip(&clip, 120.0);
+        assert!((0.04 / s.speed - 2.0).abs() < 1e-9, "{}", s.speed);
+    }
     use crate::model::Composition;
 
     #[test]
