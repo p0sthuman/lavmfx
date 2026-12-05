@@ -89,31 +89,21 @@ impl LavmfxApp {
                 self.tablet_osc(&m);
                 continue;
             }
-            if m.query {
+            // OSC address patterns (`/composition/layers/*/video/opacity`) hit
+            // every match; all of them settle into one undo step together. An
+            // address that only looks like a pattern (an effect named "[x]")
+            // and matches nothing is tried as written.
+            let mut targets = Vec::new();
+            if control::is_pattern(&m.address) {
                 let sel = self.control_selection();
-                if let Some(v) = control::read(&mut self.comp, &sel, &m.address)
-                    && let Some(out) = self.remote.osc_out.as_mut()
-                {
-                    out.send(&m.address, &v);
-                }
-                continue;
+                targets = control::expand(&mut self.comp, &sel, &m.address);
+                log::debug!("osc: {} → {} addresses", m.address, targets.len());
             }
-            let out = self.control(&m.address, m.value);
-            match out {
-                Outcome::Changed | Outcome::Ignored if !m.address.ends_with("/connect") => {
-                    self.remote.watched.insert(m.address.clone());
-                }
-                Outcome::Unknown => log::debug!("osc: unknown address {}", m.address),
-                _ => {}
+            if targets.is_empty() {
+                targets.push(m.address.clone());
             }
-            if let Outcome::Action(control::Action::ConnectClip {
-                layer,
-                column,
-                on: true,
-            }) = out
-                && self.prefs.general.follow_external_triggers
-            {
-                self.select_only((layer, column));
+            for address in &targets {
+                self.osc_message(address, &m.value, m.query);
             }
         }
         let reqs = self.remote.web.as_ref().map(WebServer::poll).unwrap_or_default();
@@ -123,6 +113,37 @@ impl LavmfxApp {
         self.osc_feedback();
         self.prefs_win.osc_status = self.remote.osc_status.clone();
         self.prefs_win.web_status = self.remote.web_status.clone();
+    }
+
+    /// One incoming OSC message to a concrete address: a query answers with
+    /// the current value, anything else goes to [`Self::control`].
+    fn osc_message(&mut self, address: &str, value: &Value, query: bool) {
+        if query {
+            let sel = self.control_selection();
+            if let Some(v) = control::read(&mut self.comp, &sel, address)
+                && let Some(out) = self.remote.osc_out.as_mut()
+            {
+                out.send(address, &v);
+            }
+            return;
+        }
+        let out = self.control(address, value.clone());
+        match out {
+            Outcome::Changed | Outcome::Ignored if !address.ends_with("/connect") => {
+                self.remote.watched.insert(address.to_owned());
+            }
+            Outcome::Unknown => log::debug!("osc: unknown address {address}"),
+            _ => {}
+        }
+        if let Outcome::Action(control::Action::ConnectClip {
+            layer,
+            column,
+            on: true,
+        }) = out
+            && self.prefs.general.follow_external_triggers
+        {
+            self.select_only((layer, column));
+        }
     }
 
     fn sync_remote(&mut self) {

@@ -19,6 +19,9 @@ use serde_json::{Map, Value as J};
 
 use crate::model::Composition;
 
+mod pattern;
+pub use pattern::{expand, is_pattern};
+
 /// A value sent to an address.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Value {

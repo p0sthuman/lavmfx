@@ -191,18 +191,21 @@ mod tests {
         out.send("/composition/master", &Value::Float(0.5));
         out.send("/composition/columns/1/connect", &Value::Trigger);
         out.send("/composition/master", &Value::Str("?".into()));
+        // OSC address patterns arrive as written (expanded by the app).
+        out.send("/composition/layers/{1,3}/clips/[1-4]/connect", &Value::Int(1));
         out.flush();
         let mut got = Vec::new();
         for _ in 0..50 {
             got.extend(input.poll());
-            if got.len() >= 3 {
+            if got.len() >= 4 {
                 break;
             }
             std::thread::sleep(Duration::from_millis(10));
         }
-        assert_eq!(got.len(), 3);
+        assert_eq!(got.len(), 4);
         assert_eq!(got[0].value, Value::Float(0.5));
         assert_eq!(got[1].value, Value::Trigger);
         assert!(got[2].query);
+        assert_eq!(got[3].address, "/composition/layers/{1,3}/clips/[1-4]/connect");
     }
 }
