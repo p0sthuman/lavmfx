@@ -44,8 +44,9 @@ hardware). Ask, record the answer under the step, then go.
 ## Phase 2 — medium (1–2 sessions each)
 
 ### 5. Seamless loop play mode
-- [ ] 5a Core: new play mode "Loop Crossfade" + `crossfade` length param (`crates/core/src/transport.rs` `PlayMode`, `defaults.rs` play-mode list, `serde(default)`); playhead math for the overlap window. Tests.
+- [x] (2026-12-05, `feat/05a-loop-crossfade`; mode is option 6 of `PLAY_MODES`, so REST indices stay put; `crossfade` (seconds of file time, default 1, max 60, capped at half the file) is an optional param added by `Transport::ensure_crossfade` when the mode is chosen; the first lap plays `0..dur`, later laps `xf..dur`; `Playhead::crossfade_head` gives the second decoder's position + mix while in the overlap (backward: the first `xf` s fade into the end); the wrap returns `Motion::Seek` until 5b swaps decoders; SMPTE follows the same laps; `follow` now takes `&TransportSettings`) 5a Core: new play mode "Loop Crossfade" + `crossfade` length param (`crates/core/src/transport.rs` `PlayMode`, `defaults.rs` play-mode list, `serde(default)`); playhead math for the overlap window. Tests.
 - [ ] 5b Playback: a second `Player` on the same file decodes the clip start during the tail (`lavmfx/src/playback.rs`); mix the two frames by the overlap phase in the layer upload path; UI in the Clip panel's Transport section.
+  - From 5a: pre-seek the second player to the overlap start (`crossfade_head`) before the playhead reaches it; at the wrap (playhead `lap` grows) swap it in as the main player instead of seeking. Crossfade length slider (`crossfade` param, Seconds) under Play mode, only for Loop Crossfade. Autopilot `due_secs` counts Loops × file length; in this mode a lap after the first is `dur − xf`.
 
 ### 6. Folder clip
 - [ ] 6a Model + scan: new clip source "Folder" (`crates/core/src/sources.rs`): folder path, order (name / random / date), step every N beats (images) or at each file's end (videos); scan with the media extension lists. Tests: ordering, filtering.

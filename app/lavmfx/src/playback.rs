@@ -139,7 +139,7 @@ impl Playback {
             let frame = self.frame_secs();
             let motion = match (self.settings.smpte, self.smpte_time) {
                 (None, _) => self.head.advance(dt, dur, &self.settings, frame),
-                (Some(_), Some(t)) => self.head.follow(t, dur, self.settings.mode, frame),
+                (Some(_), Some(t)) => self.head.follow(t, dur, &self.settings, frame),
                 (Some(_), None) => Motion::Hold,
             };
             let at = self.head.unwrapped(dur);
@@ -387,6 +387,7 @@ mod sim {
                 speed: 3.0,
                 continue_away: false,
                 smpte: None,
+                ..Default::default()
             };
             let fd = 1.0 / pb.info().unwrap().fps();
             let t0 = std::time::Instant::now();
@@ -461,6 +462,7 @@ mod sim {
                 speed: 4.0,
                 continue_away: false,
                 smpte: None,
+                ..Default::default()
             };
             let t0 = std::time::Instant::now();
             let mut last = t0;
