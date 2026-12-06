@@ -77,6 +77,18 @@ pub struct Entry {
     /// Monday first; no day ticked = never.
     pub days: [bool; 7],
     pub action: Action,
+    /// A label (an imported calendar event's title).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub name: String,
+    /// Only on this date ("YYYY-MM-DD", local); the weekdays don't count then.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub date: Option<String>,
+    /// Not before this date ("YYYY-MM-DD", local, inclusive).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
+    /// Not after this date ("YYYY-MM-DD", local, inclusive).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub until: Option<String>,
 }
 
 impl Default for Entry {
@@ -87,6 +99,10 @@ impl Default for Entry {
             minute: 0,
             days: [true; 7],
             action: Action::Stop,
+            name: String::new(),
+            date: None,
+            from: None,
+            until: None,
         }
     }
 }
@@ -94,6 +110,9 @@ impl Default for Entry {
 impl Entry {
     /// "20:00 Mon–Fri" style summary of when it fires.
     pub fn when(&self) -> String {
+        if let Some(d) = &self.date {
+            return format!("{:02}:{:02} on {d}", self.hour.min(23), self.minute.min(59));
+        }
         let days = match self.days {
             [true, true, true, true, true, true, true] => "every day".to_owned(),
             [true, true, true, true, true, false, false] => "Mon–Fri".to_owned(),
@@ -113,21 +132,38 @@ impl Entry {
 
 /// When `e` next fires after `after` (strictly later), in time zone `tz`.
 pub fn next_due(e: &Entry, after: Timestamp, tz: &TimeZone) -> Option<Timestamp> {
-    if !e.enabled || !e.days.contains(&true) {
+    if !e.enabled {
         return None;
     }
+    // Gap: shifted past the jump; fold: the first of the two.
+    let at = |date: Date| {
+        let dt = date.at(e.hour.min(23) as i8, e.minute.min(59) as i8, 0, 0);
+        tz.to_ambiguous_timestamp(dt).compatible().ok().filter(|ts| *ts > after)
+    };
+    if let Some(d) = &e.date {
+        return at(d.parse().ok()?);
+    }
+    if !e.days.contains(&true) {
+        return None;
+    }
+    let parse = |d: &Option<String>| -> Result<Option<Date>, ()> {
+        d.as_deref().map(|s| s.parse::<Date>().map_err(|_| ())).transpose()
+    };
+    let (from, until) = (parse(&e.from).ok()?, parse(&e.until).ok()?);
     let mut date: Date = after.to_zoned_datetime(tz.clone()).date();
     // From the day before (a jumped time may land after midnight) to 8 days on.
     date = date.yesterday().ok()?;
+    if let Some(f) = from {
+        date = date.max(f);
+    }
     for _ in 0..10 {
-        if e.days[date.weekday().to_monday_zero_offset() as usize] {
-            let dt = date.at(e.hour.min(23) as i8, e.minute.min(59) as i8, 0, 0);
-            // Gap: shifted past the jump; fold: the first of the two.
-            if let Ok(ts) = tz.to_ambiguous_timestamp(dt).compatible()
-                && ts > after
-            {
-                return Some(ts);
-            }
+        if until.is_some_and(|u| date > u) {
+            return None;
+        }
+        if e.days[date.weekday().to_monday_zero_offset() as usize]
+            && let Some(ts) = at(date)
+        {
+            return Some(ts);
         }
         date = date.tomorrow().ok()?;
     }
@@ -330,6 +366,49 @@ mod tests {
         // A second late (a slow frame): still fires.
         let late = Timestamp::from_second(t.as_second() + 2).unwrap();
         assert_eq!(due(&list, before, late, &tz), [0, 1]);
+    }
+
+    #[test]
+    fn one_date_and_until() {
+        let tz = cet();
+        let mon_noon = at(&tz, 2026, 12, 7, 12, 0);
+        let once = Entry {
+            date: Some("2026-12-24".into()),
+            ..entry(18, 0, [false; 7])
+        };
+        let t = next_due(&once, mon_noon, &tz).unwrap();
+        assert_eq!(
+            local(&tz, t),
+            "Thu 2026-12-24 18:00 CET",
+            "weeks ahead, weekdays ignored"
+        );
+        assert_eq!(next_due(&once, t, &tz), None, "only once");
+        assert_eq!(once.when(), "18:00 on 2026-12-24");
+        let until = Entry {
+            until: Some("2026-12-09".into()),
+            ..entry(20, 0, [true; 7])
+        };
+        let wed = at(&tz, 2026, 12, 9, 12, 0);
+        assert_eq!(
+            local(&tz, next_due(&until, wed, &tz).unwrap()),
+            "Wed 2026-12-09 20:00 CET"
+        );
+        let wed_late = at(&tz, 2026, 12, 9, 21, 0);
+        assert_eq!(next_due(&until, wed_late, &tz), None, "past the last day");
+        let from = Entry {
+            from: Some("2027-01-04".into()),
+            ..entry(20, 0, [true, false, false, false, false, false, false])
+        };
+        assert_eq!(
+            local(&tz, next_due(&from, mon_noon, &tz).unwrap()),
+            "Mon 2027-01-04 20:00 CET",
+            "starts weeks later"
+        );
+        let bad = Entry {
+            date: Some("soon".into()),
+            ..entry(20, 0, [true; 7])
+        };
+        assert_eq!(next_due(&bad, mon_noon, &tz), None);
     }
 
     #[test]

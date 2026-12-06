@@ -579,6 +579,15 @@ impl LavmfxApp {
                         } else if v == "appearance" {
                             prefs::Page::Appearance
                         } else if v == "schedule" {
+                            // `LAVMFX_SCREENSHOT_ICS=file.ics` imports that calendar first.
+                            if let Some(text) =
+                                std::env::var_os("LAVMFX_SCREENSHOT_ICS").and_then(|f| std::fs::read_to_string(f).ok())
+                            {
+                                let r = lavmfx_core::ics::import_local(&text);
+                                app.prefs_win.schedule_msg =
+                                    format!("Imported {}, skipped: {}", r.entries.len(), r.skipped.join("; "));
+                                app.prefs.schedule.extend(r.entries);
+                            }
                             prefs::Page::Schedule
                         } else {
                             prefs::Page::Defaults
