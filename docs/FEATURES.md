@@ -101,6 +101,9 @@ Status words used below:
   other parts are hidden. Place the projector by hand, or calibrate it from
   6+ mesh points paired with where they show on the real object. How-to:
   [object-mapping.md](object-mapping.md). *new*
+- **ILDA laser export**: a screen's slice outlines (and output masks) as an
+  `.ild` laser file, with colour, point spacing and corner / blanking dwell.
+  *new*
 - A test card, and a mouse-pointer cross shown on the projector. *stable*
 - **Slice Chase**: a built-in step sequencer for slices. Sequences come from
   a rule (left to right, centre out, clockwise, rows, shuffle and others) or
