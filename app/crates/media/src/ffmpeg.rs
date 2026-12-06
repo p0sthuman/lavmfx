@@ -287,6 +287,16 @@ impl FfmpegDecoder {
         let Mode::Decode { hw_format, .. } = &self.mode else {
             unreachable!()
         };
+        // The hw device opened but the codec fell back to software (e.g. the
+        // GPU went to sleep: CUDA_ERROR_NO_DEVICE): say so in the decode path.
+        if hw_format.is_some_and(|f| f != self.frame.format()) && !self.info.decode_path.starts_with("software") {
+            log::warn!(
+                "{}: {} decoding unavailable, decoding in software",
+                self.info.path.display(),
+                self.info.decode_path
+            );
+            self.info.decode_path = format!("software ({} unavailable)", self.info.decode_path);
+        }
         let src = if Some(self.frame.format()) == *hw_format {
             let r = unsafe { ffi::av_hwframe_transfer_data(self.sw_frame.as_mut_ptr(), self.frame.as_ptr(), 0) };
             if r < 0 {
