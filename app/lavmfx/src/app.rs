@@ -37,6 +37,7 @@ mod smpte;
 mod tablet;
 pub(crate) use dock::config_dir;
 mod ffgl_host;
+mod gpu_check;
 mod help;
 mod isf_host;
 mod preview;
@@ -83,6 +84,8 @@ pub struct LavmfxApp {
     screens_editor: Option<screens_ui::Editor>,
     monitors_polled: Option<Instant>,
     gpu_summary: String,
+    /// Rendering on an integrated GPU while a faster one exists: (short, details).
+    gpu_warning: Option<(String, String)>,
     /// Focused slot (layer, column) in the active deck: the clip panel shows
     /// it and it anchors Shift-selection.
     selected_clip: Option<(usize, usize)>,
@@ -294,6 +297,10 @@ impl LavmfxApp {
         let gpu_summary = lavmfx_render::adapter_summary(&gpu.adapter);
         let native_bc = gpu.device.features().contains(lavmfx_render::WANTED_FEATURES);
         log::info!("GPU: {gpu_summary}");
+        let gpu_warning = gpu_check::check(&gpu);
+        if let Some((_, details)) = &gpu_warning {
+            log::warn!("{details}");
+        }
 
         let mut app = Self {
             comp: Composition::new("New Composition", 3, 8),
@@ -311,6 +318,7 @@ impl LavmfxApp {
             screens_editor: None,
             monitors_polled: None,
             gpu_summary,
+            gpu_warning,
             selected_clip: None,
             selection: BTreeSet::new(),
             clip_drag: None,
@@ -3280,6 +3288,10 @@ impl LavmfxApp {
             ui.label(format!("{:.0} fps", self.fps.fps));
             ui.separator();
             ui.label(&self.gpu_summary);
+            if let Some((short, details)) = &self.gpu_warning {
+                ui.label(RichText::new(short).strong().color(theme::cur().pending))
+                    .on_hover_text(details);
+            }
             ui.separator();
             ui.label(format!("{:.1} BPM", self.clock.bpm));
             let n = self.playing.iter().flatten().count();
