@@ -12,6 +12,12 @@ pub const DB_FLOOR: f64 = -60.0;
 
 pub type Spectrum = [f32; BANDS];
 
+/// Most input channels that get their own spectrum.
+pub const MAX_CHANNELS: usize = 8;
+
+/// Spectrum per input channel (missing channels are silent).
+pub type ChannelSpectra = [Spectrum; MAX_CHANNELS];
+
 /// The global FFT threshold (Preferences › Audio, the toolbar / External FFT
 /// Thresh knob): every band below `t` (0..1 of the meter) is silence, the
 /// rest stretched back to 0..1. Applied to all FFT sources before each
@@ -101,6 +107,14 @@ pub struct FftBand {
     /// what's above is stretched back to 0..1.
     #[serde(default)]
     pub threshold: f64,
+    /// External FFT only: which input channel to read, 0 = all mixed,
+    /// n = channel n (1-based).
+    #[serde(default, skip_serializing_if = "is_all")]
+    pub channel: u8,
+}
+
+fn is_all(c: &u8) -> bool {
+    *c == 0
 }
 
 impl Default for FftBand {
@@ -111,6 +125,7 @@ impl Default for FftBand {
             gain: default_gain(),
             fall: default_fall(),
             threshold: 0.0,
+            channel: 0,
         }
     }
 }
@@ -151,6 +166,14 @@ impl FftBand {
         (self.gate(peak) * self.gain).clamp(0.0, 1.0)
     }
 
+    /// The spectrum this band reads: the mixed input, or its channel.
+    pub fn pick<'a>(&self, mixed: &'a Spectrum, channels: &'a ChannelSpectra) -> &'a Spectrum {
+        match self.channel as usize {
+            0 => mixed,
+            n => channels.get(n - 1).unwrap_or(&SILENT),
+        }
+    }
+
     /// Seconds to fall over the full range (0 = instant).
     pub fn fall_time(&self) -> f64 {
         FALL_MAX_S * self.fall.clamp(0.0, 1.0).powi(2)
@@ -183,6 +206,26 @@ mod tests {
         b.lo = 0.5;
         b.hi = 0.5;
         assert_eq!(b.bands().len(), 1, "empty range still reads one band");
+    }
+
+    #[test]
+    fn channel_picks_its_spectrum() {
+        let mut mixed = SILENT;
+        mixed[0] = 0.3;
+        let mut ch = [SILENT; MAX_CHANNELS];
+        ch[1][0] = 0.8;
+        let mut b = FftBand::default();
+        assert_eq!(b.level(b.pick(&mixed, &ch)), mixed[0] as f64, "All reads the mix");
+        b.channel = 2;
+        assert_eq!(b.level(b.pick(&mixed, &ch)), ch[1][0] as f64, "channel 2");
+        b.channel = 1;
+        assert_eq!(b.level(b.pick(&mixed, &ch)), 0.0, "silent channel");
+        b.channel = 200;
+        assert_eq!(b.pick(&mixed, &ch), &SILENT, "out of range is silent");
+        let json = serde_json::to_string(&FftBand::default()).unwrap();
+        assert!(!json.contains("channel"), "All isn't written: {json}");
+        let back: FftBand = serde_json::from_str(r#"{"channel":3}"#).unwrap();
+        assert_eq!(back.channel, 3);
     }
 
     #[test]

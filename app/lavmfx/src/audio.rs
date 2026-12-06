@@ -290,6 +290,19 @@ impl Audio {
         self.tap.as_ref().map_or(fft::SILENT, |t| t.spectrum.load())
     }
 
+    /// External FFT of input channel `ch` (0-based; silent when there's no such channel).
+    pub fn external_channel(&self, ch: usize) -> Spectrum {
+        self.tap
+            .as_ref()
+            .and_then(|t| t.channel_spectra.get(ch))
+            .map_or(fft::SILENT, |s| s.load())
+    }
+
+    /// Input channels with their own External FFT.
+    pub fn external_channels(&self) -> usize {
+        self.tap.as_ref().map_or(0, |t| t.channel_spectra.len())
+    }
+
     /// Status line for Preferences.
     pub fn status(&self) -> String {
         match (&self.tap, &self.error) {

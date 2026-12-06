@@ -1590,6 +1590,9 @@ fn fft_controls(ui: &mut egui::Ui, d: &mut lavmfx_core::drive::Drive, pid: lavmf
                     d.fft.set_preset(p);
                 }
             }
+            if d.source == lavmfx_core::drive::Source::ExternalFft {
+                fft_channel_combo(ui, &mut d.fft.channel, pid);
+            }
         });
         // Spectrum strip.
         let w = (ui.available_width() - 4.0).clamp(80.0, 200.0);
@@ -1707,6 +1710,36 @@ fn fft_controls(ui: &mut egui::Ui, d: &mut lavmfx_core::drive::Drive, pid: lavmf
         "Threshold {:.0} dB: quieter sound (ambient noise) is ignored (dashed line on the meter)",
         lavmfx_core::fft::DB_FLOOR * (1.0 - d.fft.threshold)
     ));
+}
+
+/// Input channels with their own spectrum (set by the app each frame), for
+/// the External FFT drive's Channel menu.
+static FFT_CHANNELS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+pub fn set_fft_channels(n: usize) {
+    FFT_CHANNELS.store(
+        n.min(lavmfx_core::fft::MAX_CHANNELS),
+        std::sync::atomic::Ordering::Relaxed,
+    );
+}
+
+fn channel_name(c: u8) -> String {
+    if c == 0 { "All".into() } else { format!("Ch {c}") }
+}
+
+/// External FFT drive: which input channel it reads (All = the mix).
+fn fft_channel_combo(ui: &mut egui::Ui, c: &mut u8, pid: lavmfx_core::Id) {
+    let n = FFT_CHANNELS.load(std::sync::atomic::Ordering::Relaxed).max(*c as usize);
+    egui::ComboBox::from_id_salt(("fft-channel", pid))
+        .width(48.0)
+        .selected_text(RichText::new(channel_name(*c)).small())
+        .show_ui(ui, |ui| {
+            for i in 0..=n as u8 {
+                ui.selectable_value(c, i, channel_name(i));
+            }
+        })
+        .response
+        .on_hover_text("Input channel this parameter follows (All: every channel mixed)");
 }
 
 /// The global FFT threshold: the same Thresh knob as the FFT controls.

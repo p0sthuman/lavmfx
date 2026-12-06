@@ -13,6 +13,8 @@ const H: f32 = 26.0;
 /// FFT gain range (log knob).
 const GAIN_MIN: f64 = 0.1;
 const GAIN_MAX: f64 = 40.0;
+/// External FFT panel: height of each input channel's spectrum strip.
+const CHANNEL_STRIP_H: f32 = 18.0;
 /// External FFT panel: frequency axis height, and the least room between two of its labels.
 const AXIS_H: f32 = 14.0;
 const AXIS_LABEL_GAP: f32 = 26.0;
@@ -357,7 +359,15 @@ impl LavmfxApp {
         let w = ui.available_width();
         let gap = ui.spacing().item_spacing.y;
         let row = ui.spacing().interact_size.y.max(12.0);
-        let below = AXIS_H + 4.0 + 3.0 * (row + gap) + 2.0 * gap;
+        // One small strip per input channel when the input has more than one.
+        let chans = self.audio.external_channels();
+        let chans = if chans > 1 { chans } else { 0 };
+        let strips = if chans > 0 {
+            4.0 + chans as f32 * (CHANNEL_STRIP_H + gap)
+        } else {
+            0.0
+        };
+        let below = AXIS_H + 4.0 + 3.0 * (row + gap) + 2.0 * gap + strips;
         let h = (ui.available_height() - below).max(60.0);
         let (rect, _) = ui.allocate_exact_size(vec2(w, h), egui::Sense::hover());
         spectrum(ui, rect, &s, None, self.prefs.audio.fft_threshold);
@@ -425,6 +435,28 @@ impl LavmfxApp {
                 );
                 ui.label(RichText::new(format!("{:.0} %", v * 100.0)).small().monospace());
             });
+        }
+        if chans > 0 {
+            ui.add_space(4.0);
+            let thr = self.prefs.audio.fft_threshold;
+            for ch in 0..chans {
+                let cs = self.audio.external_channel(ch);
+                ui.horizontal(|ui| {
+                    ui.add_sized(
+                        vec2(22.0, CHANNEL_STRIP_H),
+                        egui::Label::new(RichText::new(format!("{}", ch + 1)).small().strong()),
+                    )
+                    .on_hover_text(format!(
+                        "Input channel {} (an External FFT drive can follow it: Channel)",
+                        ch + 1
+                    ));
+                    let (r, _) = ui.allocate_exact_size(
+                        vec2(ui.available_width().max(8.0), CHANNEL_STRIP_H),
+                        egui::Sense::hover(),
+                    );
+                    spectrum(ui, r, &cs, None, thr);
+                });
+            }
         }
         ui.ctx().request_repaint();
     }

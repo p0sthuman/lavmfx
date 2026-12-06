@@ -56,7 +56,7 @@ hardware). Ask, record the answer under the step, then go.
 
 ### 7. Per-channel FFT
 - [x] (2026-12-06, `feat/07a-per-channel-fft`; `analyzer::ChannelAnalyzers`: the mixed analyser as before plus one per input channel (up to 8), same gain / noise reduction; the input tap publishes them as `InputTap::channel_spectra`) 7a Audio: analyse each input channel separately (`crates/audio/src/analyzer.rs`), keep the mixed spectrum as today. Tests with a two-channel synthetic signal.
-- [ ] 7b Drive + UI: External FFT drive gets a Channel param (All / 1 / 2 / …) (`crates/core/src/fft.rs`, `drive.rs`); External FFT panel shows one strip per channel (`app/toolbar.rs`).
+- [x] (2026-12-06, `feat/07b-fft-channel-drive`; `FftBand::channel` (0 = All, serde default, not written when All), `DriveFrame` / `Inputs::external_channels`; Channel menu beside L · M · H on External FFT drives; numbered channel strips in the External FFT panel when the input has 2+ channels) 7b Drive + UI: External FFT drive gets a Channel param (All / 1 / 2 / …) (`crates/core/src/fft.rs`, `drive.rs`); External FFT panel shows one strip per channel (`app/toolbar.rs`).
 
 ### 8. Beat detection
 - [ ] 8a DSP: onset detection (spectral flux + adaptive threshold) on the FFT input (`crates/audio/src/analyzer.rs`), beat pulses + an estimated tempo. Tests with a synthetic click track at 90 / 128 / 174 BPM.

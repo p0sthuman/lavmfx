@@ -576,6 +576,9 @@ impl LavmfxApp {
                         app.comp.master.set_source(c);
                         if let Some(d) = app.comp.master.drive.as_mut() {
                             d.fft.threshold = 0.6; // shows the threshold line
+                            if v != "clip" {
+                                d.fft.channel = 2; // follows input channel 2
+                            }
                         }
                         dock::focus_tab(&mut app.dock, dock::Tab::ExternalFft);
                     }
@@ -4417,12 +4420,14 @@ impl eframe::App for LavmfxApp {
         }
         // Global FFT threshold first; each drive's own Thresh comes after.
         let thr = self.prefs.audio.fft_threshold;
+        widgets::set_fft_channels(self.audio.external_channels());
         let gate = |s: &lavmfx_core::fft::Spectrum| lavmfx_core::fft::gate_spectrum(s, thr);
         self.comp.drive(&lavmfx_core::drive::DriveFrame {
             dt: self.last_dt,
             beats: self.clock.beats(),
             transitions,
             external: gate(&self.audio.external()),
+            external_channels: std::array::from_fn(|ch| gate(&self.audio.external_channel(ch))),
             composition: gate(&self.audio.composition()),
             layers: self.audio.layers(self.comp.layers.len()).iter().map(gate).collect(),
         });
