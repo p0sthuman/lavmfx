@@ -24,3 +24,11 @@ egui_dock = { version = "0.22", features = ["serde"] }
 serde.workspace = true
 serde_json.workspace = true
 ab_glyph = "0.2"
+libloading = "0.8" # GPU usage via the NVIDIA driver's NVML (ISC)
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [ # CPU / RAM usage for the status bar (MIT / Apache-2.0)
+    "Win32_Foundation",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+] }
