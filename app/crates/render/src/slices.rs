@@ -126,6 +126,11 @@ pub enum ScreenOp {
     Key { indices: Range<u32>, tex: u32 },
     /// Output mask: black inside the fan (outside when `invert`).
     Black { fan: Range<u32>, invert: bool },
+    /// Bezier masks of the next slice into the key texture as coverage
+    /// (vertex `local.x`): each part's triangles added (max) or, when
+    /// `true`, cut out (min with 1 − coverage). Starts empty, or full when
+    /// the first part cuts. The slice after it reads the key (`rgb.w` = 1).
+    MaskKey { parts: Vec<(Range<u32>, bool)> },
 }
 
 /// Fan triangles (0, i, i+1) over `n` outline vertices starting at `base`.
@@ -210,6 +215,8 @@ pub struct SlicePass {
     stencil: wgpu::RenderPipeline,
     black: wgpu::RenderPipeline,
     key: wgpu::RenderPipeline,
+    cover_add: wgpu::RenderPipeline,
+    cover_cut: wgpu::RenderPipeline,
     bgl: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     /// Bound as the key texture while rendering into the real one.
@@ -367,6 +374,28 @@ impl SlicePass {
             Some(stencil_state(C::Equal, S::Keep, 0)),
         );
         let key = pipeline("slice key", "fs_key", None, W::ALL, None);
+        let extreme = |op| {
+            let c = wgpu::BlendComponent {
+                src_factor: wgpu::BlendFactor::One,
+                dst_factor: wgpu::BlendFactor::One,
+                operation: op,
+            };
+            wgpu::BlendState { color: c, alpha: c }
+        };
+        let cover_add = pipeline(
+            "mask cover",
+            "fs_cover",
+            Some(extreme(wgpu::BlendOperation::Max)),
+            W::ALL,
+            None,
+        );
+        let cover_cut = pipeline(
+            "mask cut",
+            "fs_uncover",
+            Some(extreme(wgpu::BlendOperation::Min)),
+            W::COLOR,
+            None,
+        );
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("slices"),
             mag_filter: wgpu::FilterMode::Linear,
@@ -386,6 +415,8 @@ impl SlicePass {
             stencil,
             black,
             key,
+            cover_add,
+            cover_cut,
             bgl,
             sampler,
             dummy_key,
@@ -524,7 +555,7 @@ impl SlicePass {
                 pass.set_bind_group(0, &groups[0].0, &[]);
                 pass.set_vertex_buffer(0, vbuf.slice(..));
                 pass.set_index_buffer(ibuf.slice(..), wgpu::IndexFormat::Uint32);
-                while i < ops.len() && !matches!(ops[i], ScreenOp::Key { .. }) {
+                while i < ops.len() && !matches!(ops[i], ScreenOp::Key { .. } | ScreenOp::MaskKey { .. }) {
                     match &ops[i] {
                         ScreenOp::Slice {
                             indices,
@@ -555,21 +586,33 @@ impl SlicePass {
                             pass.set_pipeline(&self.stencil);
                             pass.draw_indexed(fan.clone(), 0, 0..1);
                         }
-                        ScreenOp::Key { .. } => {}
+                        ScreenOp::Key { .. } | ScreenOp::MaskKey { .. } => {}
                     }
                     i += 1;
                 }
             }
-            let Some(ScreenOp::Key { indices, tex }) = ops.get(i) else {
-                break;
-            };
-            {
-                let mut pass = crate::clear_pass(&mut enc, &target.key, wgpu::Color::TRANSPARENT);
-                pass.set_pipeline(&self.key);
-                pass.set_bind_group(0, &group(tex).1, &[]);
-                pass.set_vertex_buffer(0, vbuf.slice(..));
-                pass.set_index_buffer(ibuf.slice(..), wgpu::IndexFormat::Uint32);
-                pass.draw_indexed(indices.clone(), 0, 0..1);
+            match ops.get(i) {
+                Some(ScreenOp::Key { indices, tex }) => {
+                    let mut pass = crate::clear_pass(&mut enc, &target.key, wgpu::Color::TRANSPARENT);
+                    pass.set_pipeline(&self.key);
+                    pass.set_bind_group(0, &group(tex).1, &[]);
+                    pass.set_vertex_buffer(0, vbuf.slice(..));
+                    pass.set_index_buffer(ibuf.slice(..), wgpu::IndexFormat::Uint32);
+                    pass.draw_indexed(indices.clone(), 0, 0..1);
+                }
+                Some(ScreenOp::MaskKey { parts }) => {
+                    let full = parts.first().is_some_and(|p| p.1);
+                    let start = if full { wgpu::Color::WHITE } else { wgpu::Color::BLACK };
+                    let mut pass = crate::clear_pass(&mut enc, &target.key, start);
+                    pass.set_bind_group(0, &groups[0].1, &[]);
+                    pass.set_vertex_buffer(0, vbuf.slice(..));
+                    pass.set_index_buffer(ibuf.slice(..), wgpu::IndexFormat::Uint32);
+                    for (range, cut) in parts {
+                        pass.set_pipeline(if *cut { &self.cover_cut } else { &self.cover_add });
+                        pass.draw_indexed(range.clone(), 0, 0..1);
+                    }
+                }
+                _ => break,
             }
             i += 1;
         }
@@ -813,6 +856,77 @@ mod tests {
         assert_eq!(draw(out)[(10 * 64 + 10) * 4..][..3], [0, 0, 0]);
         out.b[2] = 2.0;
         assert_eq!(draw(out)[(10 * 64 + 10) * 4..][..3], [255, 0, 0]);
+    }
+
+    #[test]
+    fn bezier_masks_cover_cut_and_feather() {
+        use lavmfx_core::bezier_mask::feather_mesh;
+        let Some((device, queue)) = gpu() else { return };
+        let src = source(&device, &queue); // red | green
+        let pass = SlicePass::new(&device);
+        let target = ScreenTarget::new(&device, 64, 64);
+        let render = |mask_x: f32, feather: f32, cut: bool| {
+            let (mut v, mut i) = quad(
+                [[0.0, 0.0], [64.0, 0.0], [64.0, 64.0], [0.0, 64.0]],
+                [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
+            );
+            let (mv, mi) = feather_mesh(&[[0.0, -20.0], [mask_x, -20.0], [mask_x, 84.0], [0.0, 84.0]], feather);
+            let base = v.len() as u32;
+            v.extend(mv.iter().map(|(p, c)| SliceVertex {
+                pos: *p,
+                local: [*c, 0.0],
+                ..Default::default()
+            }));
+            let start = i.len() as u32;
+            i.extend(mi.iter().map(|k| k + base));
+            let part = start..i.len() as u32;
+            let params = [SliceParams {
+                rgb: [0.0, 0.0, 0.0, 1.0],
+                ..Default::default()
+            }];
+            let ops = [
+                ScreenOp::MaskKey {
+                    parts: vec![(part, cut)],
+                },
+                ScreenOp::Slice {
+                    indices: 0..6,
+                    mask: None,
+                    invert: false,
+                    tex: 0,
+                },
+            ];
+            pass.render(
+                &device,
+                &queue,
+                &[&src],
+                &target,
+                ScreenLook::default(),
+                &v,
+                &i,
+                &params,
+                &ops,
+            );
+            let px = read(&device, &queue, &target);
+            move |x: usize| px[(30 * 64 + x) * 4..(30 * 64 + x) * 4 + 3].to_vec()
+        };
+        let at = render(32.0, 0.0, false);
+        assert_eq!(
+            (at(10), at(50)),
+            (vec![255, 0, 0], vec![0, 0, 0]),
+            "added: only the left half"
+        );
+        let at = render(32.0, 0.0, true);
+        assert_eq!(
+            (at(10), at(50)),
+            (vec![0, 0, 0], vec![0, 255, 0]),
+            "cut first: all but the left half"
+        );
+        // Feather 16 px from x = 24: x = 30 is about 6 px into the ring.
+        let at = render(24.0, 16.0, false);
+        assert_eq!(at(10), vec![255, 0, 0], "inside: full");
+        let r = at(30)[0];
+        assert!(r > 100 && r < 220, "half-way in the soft edge: {r}");
+        assert_eq!(at(50)[1], 0, "past the feather: nothing");
     }
 
     #[test]

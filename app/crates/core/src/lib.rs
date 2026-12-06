@@ -6,6 +6,7 @@
 pub mod align;
 pub mod audiofx;
 pub mod autopilot;
+pub mod bezier_mask;
 pub mod chase;
 pub mod clipboard;
 pub mod clock;

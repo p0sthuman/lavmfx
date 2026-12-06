@@ -186,6 +186,20 @@ fn fs_key(i: VsOut) -> @location(0) vec4<f32> {
     return vec4<f32>(l, l, l, 1.0);
 }
 
+// Bezier mask coverage (vertex local.x) into the key texture: added with
+// max blending, or cut (1 − coverage) with min blending.
+@fragment
+fn fs_cover(i: VsOut) -> @location(0) vec4<f32> {
+    let c = clamp(i.local.x, 0.0, 1.0);
+    return vec4<f32>(c, c, c, 1.0);
+}
+
+@fragment
+fn fs_uncover(i: VsOut) -> @location(0) vec4<f32> {
+    let c = 1.0 - clamp(i.local.x, 0.0, 1.0);
+    return vec4<f32>(c, c, c, 1.0);
+}
+
 // Output masks (and the stencil-only mask passes).
 @fragment
 fn fs_black(i: VsOut) -> @location(0) vec4<f32> {

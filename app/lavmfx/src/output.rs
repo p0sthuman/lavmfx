@@ -825,6 +825,32 @@ fn screen_mesh(
         let start = idx.len() as u32;
         idx.extend(m.indices.iter().map(|i| i + base));
         let indices = start..idx.len() as u32;
+        // Bezier masks: coverage into the key texture, read by this slice
+        // (they take the place of a key slice below).
+        let bezier = if sl.is_key {
+            Vec::new()
+        } else {
+            sl.bezier_masks_on_screen()
+        };
+        let cover_parts: Vec<(std::ops::Range<u32>, bool)> = bezier
+            .iter()
+            .map(|(outline, mode, feather)| {
+                let (mv, mi) = lavmfx_core::bezier_mask::feather_mesh(outline, *feather);
+                let vb = v.len() as u32;
+                v.extend(mv.iter().map(|(p, c)| SliceVertex {
+                    pos: *p,
+                    local: [*c, 0.0],
+                    ..Default::default()
+                }));
+                let s0 = idx.len() as u32;
+                idx.extend(mi.iter().map(|k| k + vb));
+                (
+                    s0..idx.len() as u32,
+                    *mode == lavmfx_core::bezier_mask::MaskMode::Subtract,
+                )
+            })
+            .collect();
+        let masked = !cover_parts.is_empty();
         let e = &sl.soft_edge;
         let soft = e.enabled && sl.polygon.is_none();
         params.push(SliceParams {
@@ -838,7 +864,7 @@ fn screen_mesh(
                 sl.color.red,
                 sl.color.green,
                 sl.color.blue,
-                if keyed && !sl.is_key { 1.0 } else { 0.0 },
+                if (keyed || masked) && !sl.is_key { 1.0 } else { 0.0 },
             ],
             edge: [e.left, e.right, e.top, e.bottom],
             curve: [e.luminance, e.power, e.gamma, 0.0],
@@ -877,6 +903,9 @@ fn screen_mesh(
             continue;
         }
         keyed = false;
+        if masked {
+            ops.push(ScreenOp::MaskKey { parts: cover_parts });
+        }
         let mask = sl.input_mask_on_screen().map(|pts| fan(&mut v, &mut idx, &pts));
         let invert = sl.input_mask.as_ref().is_some_and(|m| m.invert);
         ops.push(ScreenOp::Slice {
