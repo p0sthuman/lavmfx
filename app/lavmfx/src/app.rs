@@ -86,6 +86,8 @@ pub struct LavmfxApp {
     gpu_summary: String,
     /// Rendering on an integrated GPU while a faster one exists: (short, details).
     gpu_warning: Option<(String, String)>,
+    /// CPU / GPU / RAM usage for the status bar.
+    sysload: crate::sysload::SysLoad,
     /// Focused slot (layer, column) in the active deck: the clip panel shows
     /// it and it anchors Shift-selection.
     selected_clip: Option<(usize, usize)>,
@@ -298,6 +300,10 @@ impl LavmfxApp {
         let native_bc = gpu.device.features().contains(lavmfx_render::WANTED_FEATURES);
         log::info!("GPU: {gpu_summary}");
         let gpu_warning = gpu_check::check(&gpu);
+        let sysload = {
+            let i = gpu.adapter.get_info();
+            crate::sysload::SysLoad::start(i.vendor, i.name)
+        };
         if let Some((_, details)) = &gpu_warning {
             log::warn!("{details}");
         }
@@ -319,6 +325,7 @@ impl LavmfxApp {
             monitors_polled: None,
             gpu_summary,
             gpu_warning,
+            sysload,
             selected_clip: None,
             selection: BTreeSet::new(),
             clip_drag: None,
@@ -848,7 +855,7 @@ impl LavmfxApp {
         let ok = res.is_ok();
         self.status = match res {
             Ok(()) => {
-                let s = format!("Saved {}", path.display());
+                let s = format!("Saved {}", file_name(&path));
                 self.prefs.add_recent(&path);
                 self.path = Some(path);
                 self.mark_saved();
@@ -914,7 +921,7 @@ impl LavmfxApp {
                         self.import_report = Some((file_name(path), r));
                         s
                     }
-                    None => format!("Opened {}", path.display()),
+                    None => format!("Opened {}", file_name(path)),
                 };
                 if missing > 0 {
                     format!("{opened} · {missing} missing file(s): Composition › Media Manager")
@@ -3287,6 +3294,7 @@ impl LavmfxApp {
             }
             ui.label(format!("{:.0} fps", self.fps.fps));
             ui.separator();
+            self.load_meters(ui);
             ui.label(&self.gpu_summary);
             if let Some((short, details)) = &self.gpu_warning {
                 ui.label(RichText::new(short).strong().color(theme::cur().pending))
@@ -3300,17 +3308,54 @@ impl LavmfxApp {
                 ui.label(format!("{n} layer{} playing", if n == 1 { "" } else { "s" }));
             }
             ui.separator();
-            let file = self
-                .path
-                .as_ref()
-                .map(|p| p.display().to_string())
-                .unwrap_or_else(|| "unsaved".into());
-            ui.label(file);
+            // File name only; the full path on hover.
+            match &self.path {
+                Some(p) => {
+                    let name = p
+                        .file_name()
+                        .map_or_else(|| p.display().to_string(), |n| n.to_string_lossy().into());
+                    ui.add(egui::Label::new(name).truncate())
+                        .on_hover_text(p.display().to_string());
+                }
+                None => {
+                    ui.label("unsaved");
+                }
+            }
             if !self.status.is_empty() {
                 ui.separator();
-                ui.label(RichText::new(&self.status).weak());
+                ui.add(egui::Label::new(RichText::new(&self.status).weak()).truncate())
+                    .on_hover_text(&self.status);
             }
         });
+    }
+
+    /// CPU, GPU and RAM meters (each left out where it can't be read).
+    fn load_meters(&self, ui: &mut egui::Ui) {
+        use widgets::MeterIcon;
+        let gb = |b: u64| b as f64 / (1u64 << 30) as f64;
+        let l = self.sysload.get();
+        let mut any = false;
+        if let Some(cpu) = l.cpu {
+            widgets::status_meter(ui, MeterIcon::Cpu, cpu, "CPU: all cores, whole system");
+            any = true;
+        }
+        if let Some(gpu) = l.gpu {
+            let mut hover = format!("GPU: {}", self.gpu_summary);
+            if let Some((used, total)) = l.vram {
+                hover += &format!("\nVideo memory: {:.1} of {:.1} GB", gb(used), gb(total));
+            }
+            widgets::status_meter(ui, MeterIcon::Gpu, gpu, &hover);
+            any = true;
+        }
+        if let Some((used, total)) = l.ram.filter(|r| r.1 > 0) {
+            let pct = 100.0 * used as f32 / total as f32;
+            let hover = format!("RAM: {:.1} of {:.1} GB in use, whole system", gb(used), gb(total));
+            widgets::status_meter(ui, MeterIcon::Ram, pct, &hover);
+            any = true;
+        }
+        if any {
+            ui.separator();
+        }
     }
 
     fn clip_grid(&mut self, ui: &mut egui::Ui) {

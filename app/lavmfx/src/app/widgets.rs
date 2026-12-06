@@ -2400,3 +2400,111 @@ pub fn category<R>(
     st.store(ui.ctx());
     open.then(|| add(ui))
 }
+
+/// Status bar meters (drawn icons: the fonts have no such symbols).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MeterIcon {
+    Cpu,
+    Gpu,
+    Ram,
+}
+
+/// Icon + percentage for the status bar; turns amber from 75 %, red from
+/// 90 %. `hover` gives the details.
+pub fn status_meter(ui: &mut egui::Ui, icon: MeterIcon, percent: f32, hover: &str) -> egui::Response {
+    let pal = super::theme::pal(ui);
+    let color = if percent >= 90.0 {
+        pal.danger
+    } else if percent >= 75.0 {
+        pal.pending
+    } else {
+        pal.text
+    };
+    let r = ui
+        .horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 3.0;
+            let h = ui.text_style_height(&egui::TextStyle::Body);
+            let (rect, _) = ui.allocate_exact_size(vec2(h * 1.15, h), egui::Sense::hover());
+            paint_meter_icon(ui.painter(), rect, icon, color);
+            // Fixed width so the bar doesn't shift as the numbers change.
+            let (t, _) = ui.allocate_exact_size(vec2(h * 1.9, h), egui::Sense::hover());
+            ui.painter().text(
+                t.left_center(),
+                egui::Align2::LEFT_CENTER,
+                format!("{percent:.0}%"),
+                egui::TextStyle::Body.resolve(ui.style()),
+                color,
+            );
+        })
+        .response;
+    r.on_hover_text(hover)
+}
+
+fn paint_meter_icon(p: &egui::Painter, rect: egui::Rect, icon: MeterIcon, fg: Color32) {
+    let c = rect.center();
+    let k = rect.height() / 16.0;
+    let st = egui::Stroke::new(1.3 * k.max(0.8), fg);
+    let r = |cx: f32, cy: f32, w: f32, h: f32| egui::Rect::from_center_size(egui::pos2(cx, cy), vec2(w * k, h * k));
+    match icon {
+        MeterIcon::Cpu => {
+            // Chip: body with a die in the middle and three pins per side.
+            p.rect_stroke(r(c.x, c.y, 9.0, 9.0), 1.0, st, egui::StrokeKind::Middle);
+            p.rect_filled(r(c.x, c.y, 4.0, 4.0), 0.0, fg);
+            for i in [-3.0, 0.0, 3.0] {
+                let o = i * k;
+                p.line_segment(
+                    [egui::pos2(c.x + o, c.y - 4.5 * k), egui::pos2(c.x + o, c.y - 7.0 * k)],
+                    st,
+                );
+                p.line_segment(
+                    [egui::pos2(c.x + o, c.y + 4.5 * k), egui::pos2(c.x + o, c.y + 7.0 * k)],
+                    st,
+                );
+                p.line_segment(
+                    [egui::pos2(c.x - 4.5 * k, c.y + o), egui::pos2(c.x - 7.0 * k, c.y + o)],
+                    st,
+                );
+                p.line_segment(
+                    [egui::pos2(c.x + 4.5 * k, c.y + o), egui::pos2(c.x + 7.0 * k, c.y + o)],
+                    st,
+                );
+            }
+        }
+        MeterIcon::Gpu => {
+            // Graphics card: board with a fan, bracket on the left, contacts below.
+            let board = r(c.x + 1.0 * k, c.y - 1.0 * k, 14.0, 9.0);
+            p.rect_stroke(board, 1.5, st, egui::StrokeKind::Middle);
+            p.circle_stroke(egui::pos2(board.center().x + 1.5 * k, board.center().y), 2.6 * k, st);
+            p.line_segment(
+                [
+                    egui::pos2(board.left() - 1.5 * k, board.top()),
+                    egui::pos2(board.left() - 1.5 * k, c.y + 6.5 * k),
+                ],
+                st,
+            );
+            p.rect_filled(
+                egui::Rect::from_min_max(
+                    egui::pos2(board.left() + 2.0 * k, board.bottom()),
+                    egui::pos2(board.right() - 4.0 * k, board.bottom() + 2.5 * k),
+                ),
+                0.0,
+                fg,
+            );
+        }
+        MeterIcon::Ram => {
+            // Memory stick: board with three chips and a row of contacts.
+            let board = r(c.x, c.y - 0.5 * k, 16.0, 8.0);
+            p.rect_stroke(board, 1.0, st, egui::StrokeKind::Middle);
+            for i in [-4.5, 0.0, 4.5] {
+                p.rect_filled(r(c.x + i * k, c.y - 1.0 * k, 3.0, 4.0), 0.0, fg);
+            }
+            for i in 0..6 {
+                let x = board.left() + (2.0 + i as f32 * 2.4) * k;
+                p.line_segment(
+                    [egui::pos2(x, board.bottom()), egui::pos2(x, board.bottom() + 2.5 * k)],
+                    st,
+                );
+            }
+        }
+    }
+}

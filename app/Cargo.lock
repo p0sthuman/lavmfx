@@ -1913,10 +1913,12 @@ dependencies = [
  "lavmfx-media",
  "lavmfx-project",
  "lavmfx-render",
+ "libloading 0.8.9",
  "log",
  "rfd",
  "serde",
  "serde_json",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

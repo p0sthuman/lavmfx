@@ -8,6 +8,7 @@ mod dmx;
 mod live_out;
 mod output;
 mod playback;
+mod sysload;
 mod thumbs;
 mod waves;
 
