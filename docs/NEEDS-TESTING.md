@@ -26,8 +26,8 @@ When a check needs sound, start at a low volume.
   - Mappings survive a restart.
   - Please try different pads, on Linux and Windows.
 - **MIDI controllers:**
-  - Learn on clip slots, column headers, cue buttons and the Cues panel's GO
-    and Back.
+  - Learn on clip slots, column headers, cue buttons and the Parameter Cues
+    panel's GO and Back.
   - Learn with Ableton Link running next to another Link app.
 - **DMX / Art-Net:**
   - Real nodes and LED fixtures on a lumiverse.
@@ -85,7 +85,7 @@ When a check needs sound, start at a low volume.
   - Add, jump to, rename and move cue points.
   - Jump while the clip plays backward or is paused.
   - On a clip that isn't playing, a jump starts it at that cue.
-- **Show cues:**
+- **Parameter cues:**
   - Record with REC, then press GO with a fade. On a big composition (1000+
     clips) the frame rate should hold while REC is armed and during the fade.
   - Ctrl+Z undoes a whole recall in one step.

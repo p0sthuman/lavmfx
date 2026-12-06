@@ -1,4 +1,4 @@
-//! Cues panel (docked): the composition's show cues ([`lavmfx_core::showcues`]).
+//! Parameter Cues panel (docked): the composition's parameter cues ([`lavmfx_core::showcues`]).
 //! GO recalls a cue with its fade; REC arms one, and from then on every
 //! parameter edit (any source: mouse, MIDI, OSC…) is stored in it until it's
 //! disarmed. "Base look" stores the whole look as a new cue.
@@ -127,7 +127,12 @@ impl LavmfxApp {
     pub(super) fn set_cue_auto(&mut self, on: bool) {
         self.cue_state.auto = on;
         self.cue_state.auto_at = None;
-        self.status = if on { "Cues: Auto on" } else { "Cues: Auto off" }.into();
+        self.status = if on {
+            "Parameter cues: Auto on"
+        } else {
+            "Parameter cues: Auto off"
+        }
+        .into();
     }
 
     /// Bars until Auto's next recall (for the panel).
@@ -199,7 +204,7 @@ impl LavmfxApp {
         let sel = self.control_selection();
         self.cue_state.fade = Some(Fade::start(&mut self.comp, &sel, &cue));
         self.cue_state.current = Some(cue.id);
-        self.status = format!("Cue: {}", cue.name);
+        self.status = format!("Parameter cue: {}", cue.name);
     }
 
     /// Recall cue n, or the next / previous after the last one recalled
@@ -217,7 +222,7 @@ impl LavmfxApp {
         };
         match i.filter(|&i| i < n) {
             Some(i) => self.recall_cue(i),
-            None if n == 0 => self.status = "The cue list is empty".into(),
+            None if n == 0 => self.status = "No parameter cues yet".into(),
             None => self.status = "No cue there (end of the cue list)".into(),
         }
     }
@@ -335,7 +340,7 @@ impl LavmfxApp {
             ui.add(
                 egui::Label::new(
                     RichText::new(
-                        "A cue stores a look: values of parameters, recalled with a fade. \
+                        "A parameter cue stores a look: values of parameters, recalled with a fade. \
                          + Cue starts one and records your edits (REC); GO recalls it.",
                     )
                     .weak(),

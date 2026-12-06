@@ -1,4 +1,5 @@
-//! Show cues (macros): stored looks. A cue holds values for control
+//! Parameter cues (shown as "Parameter Cues"; called show cues in the code):
+//! stored looks. A cue holds values for control
 //! addresses; recalling it fades the composition there over its transition
 //! time along a curve. Range parameters glide (in their 0..1 position);
 //! switches, choices and text change at the start.

@@ -95,7 +95,7 @@ pub enum Action {
         column: Option<usize>,
         cue: CueTarget,
     },
-    /// Recall a show cue (`/composition/cuelist/…`): cue n, or GO / back
+    /// Recall a parameter cue (`/composition/cuelist/…`): cue n, or GO / back
     /// through the list.
     RecallCue(CueTarget),
     /// Show cues' Auto on / off (`/composition/cuelist/auto`).

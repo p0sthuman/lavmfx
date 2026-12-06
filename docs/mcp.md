@@ -77,7 +77,7 @@ says so.
 | `trigger` | A button press on any control address (`…/connect`, `…/clear`, `tempotap`…) |
 | `connect_clip`, `connect_column`, `disconnect_all` | Play a clip / a column, stop everything |
 | `cue` | Jump to a clip's cue point (n, next, prev) or set one at the playhead |
-| `show_cue` | List the show cues, or recall one (n, GO = next, back) with its fade |
+| `show_cue` | List the parameter cues, or recall one (n, GO = next, back) with its fade |
 | `list_effects`, `add_effect`, `remove_effect` | Video effects: built-in, ISF, FFGL |
 | `list_sources`, `load_clip` | Put a media file or a generated source into a slot |
 | `add_layer`, `remove_layer`, `add_column`, `remove_column` | Grid structure |
