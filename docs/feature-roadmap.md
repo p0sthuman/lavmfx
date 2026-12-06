@@ -1,6 +1,6 @@
-# Feature roadmap (from docs/feature-ideas.md, 2026-12-05)
+# Feature roadmap (2026-12-05)
 
-Every idea in `feature-ideas.md`, cut into **steps that fit one agent
+Every idea from the feature-ideas notes (kept private), cut into **steps that fit one agent
 session** each (about one context window: read the step, the files it
 names, build, test, check). Steps run in order; a step only starts when the
 ones it depends on are merged.

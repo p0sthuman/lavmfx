@@ -31,6 +31,9 @@
 /PLAN.md
 /STATUS.md
 /docs/history/
+# Feature ideas: compares with commercial apps by name; the public lists
+# are docs/FEATURES.md, docs/KNOWN-ISSUES.md and docs/NEEDS-TESTING.md.
+/docs/feature-ideas.md
 
 # ---------------------------------------------------------------- editors / OS / tools
 .obsidian/
