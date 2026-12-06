@@ -814,16 +814,35 @@ fn screen_mesh(
         };
         let tex = delayed.get(&sl.id).copied().unwrap_or(tex);
         let k = params.len() as u32;
-        let m = sl.mesh(comp, 8);
         let base = v.len() as u32;
-        v.extend(m.vertices.iter().map(|mv| SliceVertex {
-            pos: mv.pos,
-            uv: mv.uv,
-            local: mv.local,
-            slice: k,
-        }));
         let start = idx.len() as u32;
-        idx.extend(m.indices.iter().map(|i| i + base));
+        // A 3D object slice draws its projected mesh (nothing while the file
+        // can't be read: the editor shows why).
+        let object = sl.object.as_ref().filter(|_| sl.polygon.is_none());
+        if let Some(map) = object {
+            let Ok(mesh) = crate::objects::mesh(&map.path) else {
+                continue;
+            };
+            let (ov, oi) = sl.object_mesh(map, &mesh, comp);
+            v.extend(ov.iter().map(|o| SliceVertex {
+                pos: o.pos,
+                uv: o.uv,
+                local: o.local,
+                slice: k,
+                depth: o.depth,
+            }));
+            idx.extend(oi.iter().map(|i| i + base));
+        } else {
+            let m = sl.mesh(comp, 8);
+            v.extend(m.vertices.iter().map(|mv| SliceVertex {
+                pos: mv.pos,
+                uv: mv.uv,
+                local: mv.local,
+                slice: k,
+                depth: [0.0; 2],
+            }));
+            idx.extend(m.indices.iter().map(|i| i + base));
+        }
         let indices = start..idx.len() as u32;
         // Bezier masks: coverage into the key texture, read by this slice
         // (they take the place of a key slice below).
@@ -852,7 +871,7 @@ fn screen_mesh(
             .collect();
         let masked = !cover_parts.is_empty();
         let e = &sl.soft_edge;
-        let soft = e.enabled && sl.polygon.is_none();
+        let soft = e.enabled && sl.polygon.is_none() && object.is_none();
         params.push(SliceParams {
             adjust: [
                 sl.color.brightness,
@@ -908,11 +927,20 @@ fn screen_mesh(
         }
         let mask = sl.input_mask_on_screen().map(|pts| fan(&mut v, &mut idx, &pts));
         let invert = sl.input_mask.as_ref().is_some_and(|m| m.invert);
-        ops.push(ScreenOp::Slice {
-            indices,
-            mask,
-            invert,
-            tex,
+        ops.push(if object.is_some() {
+            ScreenOp::Object {
+                indices,
+                mask,
+                invert,
+                tex,
+            }
+        } else {
+            ScreenOp::Slice {
+                indices,
+                mask,
+                invert,
+                tex,
+            }
         });
     }
     // Slice Outline: its layer's picture over the whole screen, under the masks.
@@ -935,6 +963,7 @@ fn screen_mesh(
                 uv,
                 local: uv,
                 slice: k,
+                depth: [0.0; 2],
             });
         }
         let start = idx.len() as u32;
