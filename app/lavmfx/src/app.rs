@@ -1702,7 +1702,10 @@ impl LavmfxApp {
                             i.decode_path
                         )
                     };
-                    self.playing[li] = Some(Playback::new(player, op.slot, op.start));
+                    let mut pb = Playback::new(player, op.slot, op.start);
+                    pb.crossfade_on = true;
+                    pb.native_bc = self.native_bc;
+                    self.playing[li] = Some(pb);
                 }
                 Err(e) => self.status = format!("Can't play {}: {e}", file_name(&op.path)),
             }
@@ -1734,7 +1737,7 @@ impl LavmfxApp {
                     pb.settings = TransportSettings::for_clip(c, bpm);
                     pb.settings.speed *= self.comp.layer_speed(li);
                     pb.smpte_time = smpte::clip_time(&self.smpte.now, &pb.settings);
-                    match pb.tick(dt) {
+                    let ended = match pb.tick(dt) {
                         Tick::Frame(f) => {
                             self.compositor
                                 .set_layer_frame(&self.gpu.device, &self.gpu.queue, li, &f);
@@ -1742,7 +1745,16 @@ impl LavmfxApp {
                         }
                         Tick::Nothing => false,
                         Tick::Ended => true,
+                    };
+                    // Loop Crossfade: the overlap's frame goes where a transition's
+                    // outgoing clip would; a running transition keeps that slot.
+                    if self.outgoing.get(li).is_none_or(Option::is_none)
+                        && let Some(f) = pb.take_overlap_frame()
+                    {
+                        self.compositor
+                            .set_outgoing_frame(&self.gpu.device, &self.gpu.queue, li, &f);
                     }
+                    ended
                 }
                 _ => true,
             };
@@ -1842,18 +1854,37 @@ impl LavmfxApp {
                 if c.audio.is_none() && tag == 0 {
                     found.push((s, path.clone()));
                 }
-                wants.push(crate::audio::Want {
-                    key: (s.clip as u64) ^ tag,
-                    path,
-                    layer: li,
-                    pos: pb.offset(),
-                    duration: pb.duration(),
-                    random: pb.settings.mode == PlayMode::Random,
-                    gains: [cv * fade, cv * fade, m.layer * cv * fade],
-                    pan: cp,
-                    bus: first_layer + li,
-                    fx,
-                });
+                // Loop Crossfade: in the overlap the clip's other end is a second
+                // voice. Voice keys alternate by lap, so the one that played the
+                // start during the overlap goes on as the main voice after the wrap.
+                let lap_key = |lap: i64| {
+                    if pb.overlap_secs() > 0.0 && lap & 1 == 1 {
+                        1u64 << 61
+                    } else {
+                        0
+                    }
+                };
+                let overlap = pb.overlap_head();
+                let main_share = overlap.map_or(1.0, |(_, m)| 1.0 - m as f32);
+                let voices = [
+                    Some((pb.offset(), main_share, lap_key(pb.head.lap))),
+                    overlap.map(|(pos, m)| (pos, m as f32, lap_key(pb.head.lap + 1))),
+                ];
+                for (pos, share, lap_tag) in voices.into_iter().flatten() {
+                    let g = cv * fade * share;
+                    wants.push(crate::audio::Want {
+                        key: (s.clip as u64) ^ tag ^ lap_tag,
+                        path: path.clone(),
+                        layer: li,
+                        pos,
+                        duration: pb.duration(),
+                        random: pb.settings.mode == PlayMode::Random,
+                        gains: [g, g, m.layer * g],
+                        pan: cp,
+                        bus: first_layer + li,
+                        fx: fx.clone(),
+                    });
+                }
             }
         }
         self.audio.play(&wants, buses, self.last_tick, self.last_wall_dt);
@@ -2288,12 +2319,7 @@ impl LavmfxApp {
             let layer = draws(comp.effects(FxTarget::Layer(li)));
             let cur = self.playing.get(li).and_then(Option::as_ref).map(|p| p.slot);
             f.layer.push([clip_fx(cur), layer.clone()].concat());
-            let out = self
-                .outgoing
-                .get(li)
-                .and_then(Option::as_ref)
-                .and_then(|o| o.pb.as_ref())
-                .map(|p| p.slot);
+            let out = self.outgoing_slot(li);
             let mut chain = [clip_fx(out), layer].concat();
             chain.retain(|e| !e.feedback);
             f.outgoing.push(chain);
@@ -2398,6 +2424,29 @@ impl LavmfxApp {
         }
     }
 
+    /// Loop Crossfade mix of layer `li`'s clip (None during a transition,
+    /// which uses the same compositor slot).
+    fn overlap_mix(&self, li: usize) -> Option<f64> {
+        if self.outgoing.get(li).is_some_and(Option::is_some) {
+            return None;
+        }
+        self.playing
+            .get(li)
+            .and_then(Option::as_ref)
+            .and_then(Playback::overlap_mix)
+    }
+
+    /// What the compositor's outgoing slot of layer `li` shows: a
+    /// transition's outgoing clip, or in a Loop Crossfade overlap the clip itself.
+    fn outgoing_slot(&self, li: usize) -> Option<Slot> {
+        match self.outgoing.get(li).and_then(Option::as_ref) {
+            Some(o) => o.pb.as_ref().map(|p| p.slot),
+            None => self
+                .overlap_mix(li)
+                .and(self.playing.get(li).and_then(Option::as_ref).map(|p| p.slot)),
+        }
+    }
+
     /// How the compositor draws each layer: mix settings plus running transitions.
     fn layer_draws(&self) -> Vec<LayerDraw> {
         self.comp
@@ -2414,19 +2463,24 @@ impl LavmfxApp {
                     .and_then(|p| self.comp.clip(p.slot.deck, p.slot.layer, p.slot.col))
                     .and_then(lavmfx_core::Clip::blend_override)
                     .unwrap_or(m.blend),
-                transition: self.outgoing.get(li).and_then(Option::as_ref).map(|o| Transition {
-                    progress: o.progress(),
-                    blend: self.comp.layers[li].transition_mode(),
-                }),
+                transition: self
+                    .outgoing
+                    .get(li)
+                    .and_then(Option::as_ref)
+                    .map(|o| Transition {
+                        progress: o.progress(),
+                        blend: self.comp.layers[li].transition_mode(),
+                    })
+                    .or_else(|| {
+                        // Loop Crossfade: the clip's other end fades in over the overlap.
+                        self.overlap_mix(li).map(|m| Transition {
+                            progress: 1.0 - m as f32,
+                            blend: 0, // Alpha
+                        })
+                    }),
                 fit: self.clip_fit(self.playing.get(li).and_then(Option::as_ref).map(|p| p.slot)),
                 input: self.clip_input(self.playing.get(li).and_then(Option::as_ref).map(|p| p.slot)),
-                fit_prev: self.clip_fit(
-                    self.outgoing
-                        .get(li)
-                        .and_then(Option::as_ref)
-                        .and_then(|o| o.pb.as_ref())
-                        .map(|p| p.slot),
-                ),
+                fit_prev: self.clip_fit(self.outgoing_slot(li)),
             })
             .collect()
     }
@@ -2538,7 +2592,7 @@ impl LavmfxApp {
         let smpte_fps = smpte_now.map_or(self.prefs.audio.smpte_fps, |n| n.fps);
         if let Some(t) = clip.transport.as_mut() {
             let file_dur = file_s;
-            let (dir, mode, away, speed, sync, smpte_offset) = transport_controls_mut(t);
+            let (dir, mode, away, speed, sync, smpte_offset, crossfade) = transport_controls_mut(t);
             let open = widgets::section_header(ui, ("transport", clip_id), "Transport", true, false);
             let _ = open.open.then(|| {
                 // Time (top right), then the timeline.
@@ -2605,6 +2659,21 @@ impl LavmfxApp {
                         Length::Beats(sync) => beats_rows(ui, sync, file_s, bpm, clip_id),
                         Length::Seconds(d) => duration_row(ui, file_s, d),
                     }
+                }
+                if let Some(xf) = crossfade.filter(|_| {
+                    lavmfx_core::transport::PlayMode::from_option(&mode.value)
+                        == lavmfx_core::transport::PlayMode::LoopCrossfade
+                }) {
+                    param_row(
+                        ui,
+                        "Crossfade",
+                        xf,
+                        RowOpts {
+                            hover: "Seconds at the loop point where the clip's end fades into its start \
+                                    (at most half the clip)",
+                            ..Default::default()
+                        },
+                    );
                 }
                 ui.horizontal(|ui| {
                     ui.add_space(LABEL_W + 3.0);
@@ -5402,6 +5471,7 @@ fn transport_controls_mut(
     &mut lavmfx_core::RangeParam,
     Length<'_>,
     Option<&mut lavmfx_core::RangeParam>,
+    Option<&mut lavmfx_core::RangeParam>,
 ) {
     match t {
         lavmfx_core::Transport::Timeline(t) => {
@@ -5413,6 +5483,7 @@ fn transport_controls_mut(
                 &mut c.speed,
                 Length::Seconds(&mut c.duration),
                 c.smpteoffset.as_mut(),
+                c.crossfade.as_mut(),
             )
         }
         lavmfx_core::Transport::BpmSync(t) => {
@@ -5429,6 +5500,7 @@ fn transport_controls_mut(
                     beatloop: &mut c.beatloop,
                 }),
                 None,
+                c.crossfade.as_mut(),
             )
         }
     }

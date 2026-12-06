@@ -544,7 +544,7 @@ impl LavmfxApp {
     /// clip on the next bar (clip Action can override). Only the deck on
     /// view; not while a clip is opening or a launch waits on the layer.
     pub(super) fn tick_autopilot(&mut self) {
-        use lavmfx_core::autopilot::{after, due_secs, pick};
+        use lavmfx_core::autopilot::{after, due_secs, due_with_overlap, pick};
         let deck = self.comp.active_deck();
         let bpm = self.clock.bpm;
         for li in 0..self.playing.len() {
@@ -568,9 +568,11 @@ impl LavmfxApp {
             let Some(step) = after(layer, clip) else { continue };
             let still = pb.info().is_some_and(|i| i.is_still);
             let bpm_sync = matches!(clip.transport, Some(lavmfx_core::Transport::BpmSync(_)));
-            let Some(due) = due_secs(clip.autopilot_loops(), pb.duration(), still && !bpm_sync, bpm) else {
+            let loops = clip.autopilot_loops();
+            let Some(due) = due_secs(loops, pb.duration(), still && !bpm_sync, bpm) else {
                 continue;
             };
+            let due = due_with_overlap(due, loops, pb.overlap_secs());
             if pb.played < due {
                 continue;
             }

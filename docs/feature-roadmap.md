@@ -16,7 +16,9 @@ ones it depends on are merged.
 5. UI: `LAVMFX_SCREENSHOT` shot (scratch `LAVMFX_HOME`, null sink).
 6. Add the user's manual checks to STATUS.md › Manual checks; tick the step
    here (`[x]` + date + branch); note anything left over under the step.
-7. Stop. Commit / merge only when the user says so.
+7. Commit on the step branch, merge `--no-ff` into local `main` (never push),
+   and go on with the next step (autonomous mode, user's call 2026-12-06; the
+   manual checks are done together at the end).
 
 If a step grows past one session: finish a working, tested part, write what's
 left as a new sub-step here, and stop.
@@ -45,7 +47,7 @@ hardware). Ask, record the answer under the step, then go.
 
 ### 5. Seamless loop play mode
 - [x] (2026-12-05, `feat/05a-loop-crossfade`; mode is option 6 of `PLAY_MODES`, so REST indices stay put; `crossfade` (seconds of file time, default 1, max 60, capped at half the file) is an optional param added by `Transport::ensure_crossfade` when the mode is chosen; the first lap plays `0..dur`, later laps `xf..dur`; `Playhead::crossfade_head` gives the second decoder's position + mix while in the overlap (backward: the first `xf` s fade into the end); the wrap returns `Motion::Seek` until 5b swaps decoders; SMPTE follows the same laps; `follow` now takes `&TransportSettings`) 5a Core: new play mode "Loop Crossfade" + `crossfade` length param (`crates/core/src/transport.rs` `PlayMode`, `defaults.rs` play-mode list, `serde(default)`); playhead math for the overlap window. Tests.
-- [ ] 5b Playback: a second `Player` on the same file decodes the clip start during the tail (`lavmfx/src/playback.rs`); mix the two frames by the overlap phase in the layer upload path; UI in the Clip panel's Transport section.
+- [x] (2026-12-05, `feat/05b-loop-crossfade-playback`; `Playback` opens a second decoder on the same file in the background (layer playback only, not the Preview Monitor), keeps it seeked to the next lap's start and swaps it in at the wrap, no seek; backward it seeks per frame; frames go to the compositor's outgoing slot, mixed as an Alpha transition with the clip's own effects; a real layer transition takes the slot first (no crossfade meanwhile); audio gets a second voice whose key alternates by lap, so it carries on after the wrap; Crossfade row under Duration; autopilot `due_with_overlap`) 5b Playback: a second `Player` on the same file decodes the clip start during the tail (`lavmfx/src/playback.rs`); mix the two frames by the overlap phase in the layer upload path; UI in the Clip panel's Transport section.
   - From 5a: pre-seek the second player to the overlap start (`crossfade_head`) before the playhead reaches it; at the wrap (playhead `lap` grows) swap it in as the main player instead of seeking. Crossfade length slider (`crossfade` param, Seconds) under Play mode, only for Loop Crossfade. Autopilot `due_secs` counts Loops × file length; in this mode a lap after the first is `dur − xf`.
 
 ### 6. Folder clip
@@ -65,7 +67,7 @@ hardware). Ask, record the answer under the step, then go.
 - [ ] 9b Control: MIDI learn / OSC / REST set and jump (`crates/core/src/control.rs`, `app/agent_api.rs` + MCP tool); optional crossfade when jumping (reuses 5b's mixer if merged).
 
 ### 10. SVG import as slices / masks
-- [ ] Gate: confirm `usvg` (Apache-2.0 / MIT) as the parser.
+- [x] Gate: `usvg` approved (2026-12-06).
 - [ ] Parse SVG paths, flatten curves, make polygon slices or input masks (`crates/project/src/screens.rs`, `app/screens_ui.rs` import button). Tests: square / circle / compound path → polygon points.
 
 ### 11. Bezier masks and mesh warp
@@ -80,15 +82,15 @@ hardware). Ask, record the answer under the step, then go.
 - [ ] 13b Import an `.ics` calendar (small own parser for VEVENT / RRULE basics). Tests with sample files we write.
 
 ### 14. OSC Query
-- [ ] Gate: mDNS crate (licence) or HTTP only.
+- [x] Gate: `mdns-sd` approved (2026-12-06).
 - [ ] Serve the OSC Query JSON tree (from the control addresses in `crates/core/src/control.rs`) on the REST server (`crates/io/src/web.rs`); `HOST_INFO`; optional mDNS `_oscjson._tcp`. Test: JSON shape for a small composition.
 
 ### 15. Game controller input
-- [ ] Gate: `gilrs` (MIT / Apache-2.0).
+- [x] Gate: `gilrs` approved (2026-12-06).
 - [ ] Gamepad axes / buttons as learn targets, like MIDI (`crates/io/src/` new `gamepad.rs`, mapping table in control). Tests: mapping logic without hardware.
 
 ### 16. Stream Deck
-- [ ] Gate: HID crate + licence (e.g. `hidapi` MIT / BSD; Stream Deck protocol crates vary).
+- [x] Gate: `hidapi` not approved (2026-12-06): the step goes to STATUS.md › Deferred backlog.
 - [ ] Buttons trigger columns / clips; show clip thumbnails on the keys. Logic tests without hardware.
 
 ## Phase 3 — large (several sessions each)
@@ -107,20 +109,20 @@ hardware). Ask, record the answer under the step, then go.
 
 ### 19. Laser output
 - [ ] 19a ILDA file export of slice outlines / line sources (no hardware, no dependency). Tests: ILDA format bytes.
-- [ ] 19b Gate: Helios DAC (SDK licence; USB via `rusb` MIT + libusb LGPL-2.1). Live output with point-rate / blanking settings.
+- [ ] 19b Gate answer (2026-12-06): build only if the Helios SDK is open; else defer. Helios DAC (SDK licence; USB via `rusb` MIT + libusb LGPL-2.1). Live output with point-rate / blanking settings.
 
 ### 20. Audio plugin hosting
-- [ ] Gate: format(s) and crates (CLAP; LV2 via lilv ISC; VST3 SDK licence as of today).
+- [x] Gate: skipped by the user (2026-12-06): to STATUS.md › Deferred backlog.
 - [ ] 20a Scan + load one format; plugins as audio effects in `crates/audio/src/fx.rs`'s chain; parameters as normal params.
 - [ ] 20b Plugin editor windows (only when the user opens them), presets, other formats.
 
 ### 21. NDI HX
-- [ ] Gate: NDI Advanced SDK terms (needed to *send* HX; it can't be bundled freely).
+- [x] Gate (2026-12-06): do 21a; sending HX (21b) goes to the Deferred backlog.
 - [ ] 21a Check what the standard NDI 6 runtime already *receives* (HX2 / HX3 sources) through `media/ndi.rs`; fix gaps.
 - [ ] 21b Sending HX, only if the gate allows.
 
 ### 22. Capture cards
-- [ ] Gate: AJA NTV2 SDK (MIT) first; Blackmagic DeckLink SDK terms.
+- [x] Gate (2026-12-06): AJA NTV2 (MIT) with logic tests that skip without a card; DeckLink to the Deferred backlog.
 - [ ] 22a AJA input as a live source (`media/capture.rs` pattern); 22b output; 22c DeckLink if allowed. Hardware tests by the user only; logic tests skip without a card.
 
 ### 23. 3D object mapping

@@ -6,7 +6,7 @@ use std::sync::mpsc;
 use std::time::Instant;
 
 use lavmfx_core::Id;
-use lavmfx_core::transport::{Motion, PlayMode, Playhead, TransportSettings};
+use lavmfx_core::transport::{Direction, Motion, PlayMode, Playhead, TransportSettings, crossfade_len};
 use lavmfx_media::{MediaInfo, OpenOptions, Player, VideoFrame};
 
 /// Where a playing clip lives in the composition.
@@ -45,6 +45,36 @@ pub struct Playback {
     pub live: Option<Arc<lavmfx_media::live::Receiver>>,
     pub live_tried: Option<Instant>,
     live_seen: u64,
+    /// Play mode Loop Crossfade may open a second decoder for the overlap
+    /// (layer playback only; the Preview Monitor doesn't mix one in).
+    pub crossfade_on: bool,
+    /// Open options of that second decoder.
+    pub native_bc: bool,
+    overlap: Overlap,
+}
+
+/// Loop Crossfade: a second decoder on the same file plays the clip's start
+/// while the playhead is in the overlap at its end. Going forward it waits
+/// seeked to the start of the next lap (unwrapped `(lap + 1) × duration`),
+/// so at the wrap it simply becomes the main decoder, no seek; the old one
+/// takes its place and seeks to the lap after.
+#[derive(Default)]
+struct Overlap {
+    opening: Option<Opening>,
+    player: Option<Player>,
+    /// Open failed: don't retry for this clip.
+    failed: bool,
+    /// Lap its decoder is seeked for (forward).
+    ready_for: Option<i64>,
+    /// Backward: frame index of its last seek.
+    back_frame: Option<i64>,
+    /// Its last frame, and whether the compositor has it yet.
+    frame: Option<Arc<VideoFrame>>,
+    fresh: bool,
+    /// It showed a frame in this overlap (so the mix can start).
+    shown: bool,
+    /// Wraps that swapped decoders instead of seeking.
+    swaps: u32,
 }
 
 /// Largest timecode step in one tick that still counts as playing (SMPTE
@@ -77,6 +107,9 @@ impl Playback {
             live: None,
             live_tried: None,
             live_seen: 0,
+            crossfade_on: false,
+            native_bc: false,
+            overlap: Overlap::default(),
         };
         let u = pb.head.unwrapped(pb.duration());
         if u > 0.0
@@ -106,6 +139,9 @@ impl Playback {
             live: None,
             live_tried: None,
             live_seen: 0,
+            crossfade_on: false,
+            native_bc: false,
+            overlap: Overlap::default(),
         }
     }
 
@@ -134,17 +170,26 @@ impl Playback {
         // Random: wait for the last jump's frame before the next jump, or a
         // slow (long-GOP) decoder never finishes one.
         let waiting = self.settings.mode == PlayMode::Random && self.player.as_ref().is_some_and(Player::seek_pending);
+        // Loop Crossfade: on the wrap tick, the overlap's last frame (if the
+        // swapped-in decoder has nothing newer yet).
+        let mut carry = None;
         if !self.scrubbing && !waiting {
             self.count_played(dt);
             let frame = self.frame_secs();
+            let lap_before = self.head.lap;
             let motion = match (self.settings.smpte, self.smpte_time) {
                 (None, _) => self.head.advance(dt, dur, &self.settings, frame),
                 (Some(_), Some(t)) => self.head.follow(t, dur, &self.settings, frame),
                 (Some(_), None) => Motion::Hold,
             };
+            let swapped = self.swap_at_wrap(lap_before);
+            if swapped {
+                carry = self.overlap.frame.take();
+            }
             let at = self.head.unwrapped(dur);
             match (motion, &mut self.player) {
                 (Motion::Ended, _) => return Tick::Ended,
+                (Motion::Seek, _) if swapped => {}
                 // Random jumps: drop frames of earlier jumps. Backward/bounce
                 // steps: an older nearby frame beats showing nothing.
                 (Motion::Seek, Some(p)) if self.settings.mode == PlayMode::Random => p.seek(at),
@@ -163,6 +208,7 @@ impl Playback {
                 None => Tick::Nothing,
             };
         }
+        self.tick_overlap(dur);
         let Some(player) = &mut self.player else {
             self.shown.tick();
             return Tick::Nothing;
@@ -172,7 +218,139 @@ impl Playback {
                 self.shown.tick();
                 Tick::Frame(Arc::new(f))
             }
-            None => Tick::Nothing,
+            None => carry.map_or(Tick::Nothing, Tick::Frame),
+        }
+    }
+
+    /// Overlap length in use (0 unless Loop Crossfade with an overlap of at
+    /// least a frame).
+    pub fn overlap_secs(&self) -> f64 {
+        let xf = crossfade_len(self.settings.crossfade, self.duration());
+        if self.settings.mode == PlayMode::LoopCrossfade && xf >= self.frame_secs() {
+            xf
+        } else {
+            0.0
+        }
+    }
+
+    /// Going forward through the file (SMPTE always counts as forward).
+    fn forward(&self) -> bool {
+        self.settings.smpte.is_some() || self.settings.direction == Direction::Forward
+    }
+
+    /// Loop Crossfade, while in the overlap: (file position of the clip's
+    /// other end, its share 0..1). Audio mixes by this.
+    pub fn overlap_head(&self) -> Option<(f64, f64)> {
+        self.head
+            .crossfade_head(self.duration(), &self.settings, self.frame_secs())
+    }
+
+    /// Video mix of the overlap: its share 0..1 once its decoder has a
+    /// frame to show (None: show the clip alone).
+    pub fn overlap_mix(&self) -> Option<f64> {
+        if !self.crossfade_on || !self.overlap.shown || self.live_src.is_some() {
+            return None;
+        }
+        self.overlap_head().map(|(_, m)| m)
+    }
+
+    /// A new frame of the overlap's decoder for the compositor.
+    pub fn take_overlap_frame(&mut self) -> Option<Arc<VideoFrame>> {
+        if !std::mem::take(&mut self.overlap.fresh) || self.overlap_mix().is_none() {
+            return None;
+        }
+        self.overlap.frame.clone()
+    }
+
+    /// Forward wrap by one lap onto a decoder that was waiting there: swap.
+    fn swap_at_wrap(&mut self, lap_before: i64) -> bool {
+        let o = &mut self.overlap;
+        let ready = self.head.lap == lap_before + 1 && o.ready_for == Some(self.head.lap) && o.shown;
+        if !(ready && o.player.is_some() && self.crossfade_on && self.forward() && self.overlap_secs() > 0.0) {
+            return false;
+        }
+        let o = &mut self.overlap;
+        std::mem::swap(&mut self.player, &mut o.player);
+        o.ready_for = None;
+        o.shown = false;
+        o.fresh = false;
+        o.swaps += 1;
+        true
+    }
+
+    /// Keep the overlap's decoder open, positioned and reading.
+    fn tick_overlap(&mut self, dur: f64) {
+        let still = self.info().is_some_and(|i| i.is_still);
+        if !self.crossfade_on || self.overlap_secs() <= 0.0 || still || self.live_src.is_some() {
+            if self.overlap.player.is_some() || self.overlap.opening.is_some() {
+                self.overlap = Overlap::default(); // closes its decoder
+            }
+            return;
+        }
+        let Some(path) = self.info().map(|i| i.path.clone()) else {
+            return;
+        };
+        let o = &mut self.overlap;
+        if o.player.is_none() {
+            if o.failed {
+                return;
+            }
+            match o.opening.as_ref().map(Opening::poll) {
+                None => o.opening = Some(Opening::spawn(path, self.slot, 0.0, self.native_bc)),
+                Some(None) => {}
+                Some(Some(Ok(p))) => {
+                    o.opening = None;
+                    o.player = Some(p);
+                }
+                Some(Some(Err(e))) => {
+                    log::warn!("Loop Crossfade: second decoder: {e}");
+                    o.opening = None;
+                    o.failed = true;
+                }
+            }
+            if o.player.is_none() {
+                return;
+            }
+        }
+        let frame = self.frame_secs();
+        let forward = self.forward();
+        let next_lap = self.head.lap + 1;
+        let head = self.head.crossfade_head(dur, &self.settings, frame);
+        let o = &mut self.overlap;
+        let Some(p) = o.player.as_mut() else { return };
+        if forward && o.ready_for != Some(next_lap) {
+            p.seek(next_lap as f64 * dur);
+            o.ready_for = Some(next_lap);
+            o.shown = false;
+        }
+        let Some((pos, _)) = head else {
+            // Left the overlap without a wrap (scrub, relocate): its decoder
+            // has read ahead, so seek it again.
+            if o.shown {
+                o.shown = false;
+                o.ready_for = None;
+                o.back_frame = None;
+            }
+            return;
+        };
+        let at = if forward {
+            o.back_frame = None;
+            next_lap as f64 * dur + pos
+        } else {
+            // Backward through the start, the end plays backward too: one
+            // seek per frame, as the main decoder does.
+            o.ready_for = None;
+            let f = (pos / frame).floor() as i64;
+            if o.back_frame != Some(f) {
+                p.seek_soft(pos);
+                o.back_frame = Some(f);
+            }
+            pos
+        };
+        if let Some(f) = p.update(at) {
+            o.frame = Some(Arc::new(f));
+            o.fresh = true;
+            o.shown = true;
         }
     }
 
@@ -665,5 +843,93 @@ mod sim {
         }
         assert!(pb.played >= due, "{} / {due}", pb.played);
         let _ = std::fs::remove_file(&path);
+    }
+
+    /// Loop Crossfade on a real file: a second decoder plays the start over
+    /// the last second, fading in, and takes over at the wrap without a seek.
+    #[test]
+    fn loop_crossfade_mixes_and_swaps_decoders() {
+        let slot = Slot {
+            deck: 0,
+            layer: 0,
+            col: 0,
+            clip: 1,
+        };
+        let path = std::env::temp_dir().join(format!("lavmfx-xfade-{}.mp4", std::process::id()));
+        let made = std::process::Command::new("ffmpeg")
+            .args([
+                "-v",
+                "error",
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc2=size=64x48:rate=25:duration=4",
+            ])
+            .args(["-c:v", "mpeg4", "-g", "25"])
+            .arg(&path)
+            .status()
+            .is_ok_and(|s| s.success());
+        if !made {
+            eprintln!("ffmpeg CLI missing; skipping");
+            return;
+        }
+        let opts = lavmfx_media::OpenOptions {
+            hwaccel: lavmfx_media::HwAccel::None,
+            native_bc: false,
+        };
+        let player = Player::open(&path, opts).unwrap();
+        let mut pb = Playback::new(player, slot, 0.0);
+        pb.crossfade_on = true;
+        pb.settings.mode = PlayMode::LoopCrossfade;
+        pb.settings.crossfade = 1.0;
+        assert!((pb.overlap_secs() - 1.0).abs() < 1e-9);
+        // The second decoder opens in the background.
+        let t0 = Instant::now();
+        while pb.overlap.player.is_none() && t0.elapsed().as_secs() < 10 {
+            pb.tick(0.0);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(pb.overlap.player.is_some(), "second decoder didn't open");
+        pb.scrub_to(2.5);
+        let mut mixes = Vec::new();
+        let mut overlap_frames = 0;
+        let mut after_wrap = None;
+        for _ in 0..50 {
+            let lap = pb.head.lap;
+            let tick = pb.tick(0.04);
+            if let Some(m) = pb.overlap_mix() {
+                mixes.push(m);
+            }
+            if let Some(f) = pb.take_overlap_frame() {
+                // It shows the clip's start: the playhead's place in the overlap.
+                let into = pb.offset() - 3.0;
+                assert!((f.pts.as_secs_f64() - into).abs() < 0.2, "{:?} vs {into}", f.pts);
+                overlap_frames += 1;
+            }
+            if pb.head.lap > lap {
+                assert_eq!(pb.overlap.swaps, 1, "the wrap swaps decoders");
+            }
+            if pb.head.lap == 1
+                && after_wrap.is_none()
+                && let Tick::Frame(f) = tick
+            {
+                after_wrap = Some(f.pts.as_secs_f64());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(8));
+        }
+        let _ = std::fs::remove_file(&path);
+        assert!(overlap_frames > 5, "{overlap_frames} overlap frames");
+        assert!(mixes.len() > 5 && mixes.windows(2).all(|w| w[1] >= w[0]), "{mixes:?}");
+        assert!(*mixes.last().unwrap() > 0.7, "{mixes:?}");
+        assert_eq!(pb.head.lap, 1);
+        assert!(pb.offset() > 1.0 && pb.offset() < 2.0, "{}", pb.offset());
+        // The picture goes on from 1 s in, not from the file's start.
+        let pts = after_wrap.expect("frames after the wrap");
+        assert!((0.9..1.5).contains(&pts), "first frame after the wrap at {pts}");
+        // Leaving the mode closes the second decoder.
+        pb.settings.mode = PlayMode::Loop;
+        pb.tick(0.04);
+        assert!(pb.overlap.player.is_none());
     }
 }
