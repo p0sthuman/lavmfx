@@ -68,7 +68,7 @@ hardware). Ask, record the answer under the step, then go.
 
 ### 10. SVG import as slices / masks
 - [x] Gate: `usvg` approved (2026-12-06).
-- [ ] Parse SVG paths, flatten curves, make polygon slices or input masks (`crates/project/src/screens.rs`, `app/screens_ui.rs` import button). Tests: square / circle / compound path → polygon points.
+- [x] (2026-12-06, `feat/10-svg-import`; `lavmfx_project::svg::import_svg` (usvg 0.50 without text / fonts: transforms applied, curves flattened to 1/2000 of the drawing, every closed subpath a polygon, fitted with aspect) + `largest`; Advanced Output › + › SVG › Slices… / Masks…, Input Mask › SVG…) Parse SVG paths, flatten curves, make polygon slices or input masks (`crates/project/src/screens.rs`, `app/screens_ui.rs` import button). Tests: square / circle / compound path → polygon points.
 
 ### 11. Bezier masks and mesh warp
 - [ ] 11a Bezier masks per slice (several, feather) (`crates/render/src/slices.rs`, `screens_ui`). Render test via `test_gpu::gpu()`.

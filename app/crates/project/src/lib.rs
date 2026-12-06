@@ -15,6 +15,7 @@ pub mod avc;
 pub mod fixtures;
 pub mod paths;
 pub mod screens;
+pub mod svg;
 
 pub const EXTENSION: &str = "lavmfx";
 pub const FORMAT_VERSION: u32 = 1;

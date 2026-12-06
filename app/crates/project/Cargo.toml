@@ -12,3 +12,4 @@ serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 roxmltree = "0.20"
+usvg = { version = "0.50.0", default-features = false }

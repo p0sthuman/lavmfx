@@ -1098,6 +1098,30 @@ impl LavmfxApp {
                         ui.close();
                     }
                 });
+                ui.horizontal(|ui| {
+                    ui.label("SVG");
+                    ui.add_space((90.0 - ui.min_rect().width()).max(0.0));
+                    if ui
+                        .button("Slices…")
+                        .on_hover_text(
+                            "Each closed shape of an SVG drawing becomes a polygon slice (fitted to the screen)",
+                        )
+                        .clicked()
+                    {
+                        ui.close();
+                        self.import_svg(ed, true);
+                    }
+                    if ui
+                        .button("Masks…")
+                        .on_hover_text(
+                            "Each closed shape of an SVG drawing becomes an output mask (fitted to the screen)",
+                        )
+                        .clicked()
+                    {
+                        ui.close();
+                        self.import_svg(ed, false);
+                    }
+                });
                 ui.separator();
                 self.dmx_add_menu(ui, ed);
             })
@@ -2346,6 +2370,66 @@ impl LavmfxApp {
         }
     }
 
+    /// Polygon slices (or output masks) from an SVG drawing's closed shapes.
+    fn import_svg(&mut self, ed: &mut Editor, slices: bool) {
+        let Some(p) = rfd::FileDialog::new().add_filter("SVG drawing", &["svg"]).pick_file() else {
+            return;
+        };
+        let Some(s) = self.outputs.setup.screens.get(ed.screen) else {
+            return;
+        };
+        let target = [s.width as f32, s.height as f32];
+        let shapes = match std::fs::read(&p)
+            .map_err(|e| e.to_string())
+            .and_then(|d| lavmfx_project::svg::import_svg(&d, target))
+        {
+            Ok(v) if v.is_empty() => {
+                self.status = format!("No closed shapes in {}", p.display());
+                return;
+            }
+            Ok(v) => v,
+            Err(e) => {
+                self.status = format!("Can't import {}: {e}", p.display());
+                return;
+            }
+        };
+        let n = shapes.len();
+        let comp = self.outputs.comp_size();
+        let setup = &mut self.outputs.setup;
+        for sh in shapes {
+            if slices {
+                let i = setup.add_polygon(ed.screen, comp, Some(sh.points));
+                setup.screens[ed.screen].slices[i].name = sh.name;
+                ed.slice = Some(i);
+                ed.mask = None;
+            } else {
+                let id = setup.new_id();
+                let s = &mut setup.screens[ed.screen];
+                s.masks.push(Mask {
+                    id,
+                    name: sh.name,
+                    shape: MaskShape::Polygon,
+                    points: sh.points,
+                    ..Default::default()
+                });
+                ed.mask = Some(s.masks.len() - 1);
+                ed.slice = None;
+            }
+        }
+        ed.tab = Tab::Output;
+        self.status = format!(
+            "Imported {n} {} from {}",
+            match (slices, n) {
+                (true, 1) => "slice",
+                (true, _) => "slices",
+                (false, 1) => "mask",
+                (false, _) => "masks",
+            },
+            p.display()
+        );
+        self.outputs.touch();
+    }
+
     /// The pen tool finished a shape.
     fn finish_pen(&mut self, ed: &mut Editor, target: PenFor, pts: Vec<Pt>) {
         let comp = self.outputs.comp_size();
@@ -2776,6 +2860,35 @@ fn input_mask_rows(ui: &mut egui::Ui, sl: &mut Slice, li: usize, ed: &mut Editor
                 .clicked()
             {
                 ed.pen = Some((PenFor::InputMask(li), Vec::new()));
+            }
+            if ui
+                .button("SVG…")
+                .on_hover_text(
+                    "Input mask from an SVG drawing: its largest closed shape, fitted to the input selection",
+                )
+                .clicked()
+                && let Some(p) = rfd::FileDialog::new().add_filter("SVG drawing", &["svg"]).pick_file()
+            {
+                let size = [hi[0] - lo[0], hi[1] - lo[1]];
+                match std::fs::read(&p)
+                    .map_err(|e| e.to_string())
+                    .and_then(|d| lavmfx_project::svg::import_svg(&d, size))
+                    .map(lavmfx_project::svg::largest)
+                {
+                    Ok(Some(sh)) => {
+                        let mut points = sh.points;
+                        quad::translate(&mut points, lo);
+                        sl.input_mask = Some(Mask {
+                            name: sh.name,
+                            shape: MaskShape::Polygon,
+                            points,
+                            ..Default::default()
+                        });
+                        ch = true;
+                    }
+                    Ok(None) => log::warn!("no closed shapes in {}", p.display()),
+                    Err(e) => log::warn!("can't import {}: {e}", p.display()),
+                }
             }
         });
         if let Some(m) = &mut sl.input_mask {
