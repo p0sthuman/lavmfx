@@ -722,6 +722,16 @@ impl LavmfxApp {
         {
             app.chase_debug_params(&spec);
         }
+        // Debug: `LAVMFX_SCREENSHOT_CUES=1` sets three cue points on clip 1 and selects it.
+        if std::env::var_os("LAVMFX_SCREENSHOT").is_some()
+            && std::env::var_os("LAVMFX_SCREENSHOT_CUES").is_some()
+            && let Some(c) = app.comp.layers.first_mut().and_then(|l| l.clips.first_mut())
+        {
+            for t in [1.0, 2.5, 4.0] {
+                c.add_cue(t);
+            }
+            app.select_only((0, 0));
+        }
         // Debug: `LAVMFX_SCREENSHOT_MEDIA=1` opens the Media Manager (embedded).
         if std::env::var_os("LAVMFX_SCREENSHOT").is_some() && std::env::var_os("LAVMFX_SCREENSHOT_MEDIA").is_some() {
             cc.egui_ctx.set_embed_viewports(true);
@@ -2644,8 +2654,11 @@ impl LavmfxApp {
                         }
                     });
                 });
-                if let Some(p) = timeline_bar(ui, pos, dur, pb.is_some()) {
+                if let Some(p) = timeline_bar(ui, pos, dur, pb.is_some(), &clip.cues) {
                     action = Some(ClipAction::Scrub(p.0, p.1));
+                }
+                if let Some(t) = cue_row(ui, &mut clip.cues, pos, pb.is_some()) {
+                    action = Some(ClipAction::Scrub(t, false));
                 }
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
@@ -5164,7 +5177,13 @@ fn clip_banner(ui: &mut egui::Ui, name: &mut String, thumb: Option<egui::Texture
 
 /// Timeline: track with in/out ends and a position marker. Click or drag
 /// to scrub. Returns (new position, still dragging).
-fn timeline_bar(ui: &mut egui::Ui, pos: f64, dur: f64, enabled: bool) -> Option<(f64, bool)> {
+fn timeline_bar(
+    ui: &mut egui::Ui,
+    pos: f64,
+    dur: f64,
+    enabled: bool,
+    cues: &[lavmfx_core::cues::Cue],
+) -> Option<(f64, bool)> {
     let w = ui.available_width();
     let sense = if enabled {
         egui::Sense::click_and_drag()
@@ -5193,6 +5212,24 @@ fn timeline_bar(ui: &mut egui::Ui, pos: f64, dur: f64, enabled: bool) -> Option<
     } else {
         0.0
     };
+    // Cue points: a tick with its number above the track.
+    if dur > 0.0 {
+        let pal = theme::cur();
+        for (i, c) in cues.iter().enumerate() {
+            let cx = track.left() + (c.time / dur).clamp(0.0, 1.0) as f32 * track.width();
+            p.line_segment(
+                [pos2(cx, track.top() - 7.0), pos2(cx, track.bottom())],
+                (1.5, pal.pending),
+            );
+            p.text(
+                pos2(cx + 2.0, track.top() - 7.0),
+                egui::Align2::LEFT_BOTTOM,
+                format!("{}", i + 1),
+                egui::FontId::proportional(9.0),
+                pal.pending,
+            );
+        }
+    }
     let x = track.left() + frac * track.width();
     let top = rect.top() + 4.0;
     let marker = vec![
@@ -5211,6 +5248,84 @@ fn timeline_bar(ui: &mut egui::Ui, pos: f64, dur: f64, enabled: bool) -> Option<
     let px = r.interact_pointer_pos()?.x;
     let f = ((px - track.left()) / track.width()).clamp(0.0, 1.0) as f64;
     Some((f * dur, r.dragged()))
+}
+
+/// Cue points under the timeline: ◀ / ▶ previous / next, + Cue (set one
+/// at the playhead), then one button per cue (click: jump; right-click:
+/// rename, move here, delete). Returns where to jump.
+fn cue_row(ui: &mut egui::Ui, cues: &mut Vec<lavmfx_core::cues::Cue>, pos: f64, playing: bool) -> Option<f64> {
+    use lavmfx_core::cues;
+    if !playing && cues.is_empty() {
+        return None;
+    }
+    let mut jump = None;
+    let mut remove = None;
+    let mut move_here = None;
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 2.0;
+        ui.label(RichText::new("Cues").weak().small());
+        if ui
+            .add_enabled(
+                playing && !cues.is_empty(),
+                egui::Button::new(RichText::new("◀").small()),
+            )
+            .on_hover_text("Previous cue")
+            .clicked()
+        {
+            jump = cues::prev(cues, pos).map(|c| c.time);
+        }
+        if ui
+            .add_enabled(
+                playing && !cues.is_empty(),
+                egui::Button::new(RichText::new("▶").small()),
+            )
+            .on_hover_text("Next cue")
+            .clicked()
+        {
+            jump = cues::next(cues, pos).map(|c| c.time);
+        }
+        if ui
+            .add_enabled(playing, egui::Button::new(RichText::new("+ Cue").small()))
+            .on_hover_text("Set a cue point at the playhead")
+            .clicked()
+        {
+            cues::add(cues, pos);
+        }
+        for (i, c) in cues.iter_mut().enumerate() {
+            let r = ui
+                .add_enabled(playing, egui::Button::new(RichText::new(format!("{}", i + 1)).small()))
+                .on_hover_text(format!(
+                    "{} · {} (click: jump there; right-click: rename, move, delete)",
+                    c.name,
+                    fmt_clock(c.time)
+                ))
+                .on_disabled_hover_text(format!("{} · {} (play the clip to jump)", c.name, fmt_clock(c.time)));
+            if r.clicked() {
+                jump = Some(c.time);
+            }
+            r.context_menu(|ui| {
+                ui.add(egui::TextEdit::singleline(&mut c.name).desired_width(120.0));
+                if ui
+                    .add_enabled(playing, egui::Button::new("Move to the playhead"))
+                    .clicked()
+                {
+                    move_here = Some(i);
+                    ui.close();
+                }
+                if ui.button("Delete").clicked() {
+                    remove = Some(i);
+                    ui.close();
+                }
+            });
+        }
+    });
+    if let Some(i) = remove.filter(|&i| i < cues.len()) {
+        cues.remove(i);
+    }
+    if let Some(i) = move_here {
+        cues::set(cues, i, pos);
+    }
+    jump
 }
 
 #[derive(Clone, Copy)]

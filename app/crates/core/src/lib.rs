@@ -10,6 +10,7 @@ pub mod chase;
 pub mod clipboard;
 pub mod clock;
 pub mod control;
+pub mod cues;
 pub mod deck;
 pub mod defaults;
 pub mod dmx;

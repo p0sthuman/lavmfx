@@ -412,6 +412,7 @@ impl Clip {
             video: None,
             thumbnail: None,
             autopilot: None,
+            cues: Vec::new(),
         }
     }
 }

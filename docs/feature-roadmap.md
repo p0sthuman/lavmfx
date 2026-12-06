@@ -63,7 +63,7 @@ hardware). Ask, record the answer under the step, then go.
 - [x] (2026-12-06, `feat/08b-beat-use`; drive source "Beat" (pulse to To, falls at the Fall knob's rate); layer autopilot `onbeat` (`BoolParam`, absent = off): a due change waits for the next detected beat, at most until 4 beats after the bar; toolbar AUTO = Preferences `audio.follow_tempo`: the tempo follows the detected one in ≥ 0.5 BPM steps) 8b Use: `drive::Source::Beat` (pulse / decay), layer autopilot option "On beat" (`crates/core/src/autopilot.rs`, `app/live.rs`), optional "follow detected tempo" in the BPM toolbar.
 
 ### 9. Cue points
-- [ ] 9a Model + UI: per-clip cue list (time, name; `serde(default)`) on `Clip`; markers on the Clip panel's transport bar; set / jump buttons; history. Tests.
+- [x] (2026-12-06, `feat/09a-cue-points`; `core::cues` (`Cue { time, name }`, sorted, add / set / prev / next), `Clip::cues` (serde default, not written when empty); numbered ticks on the Clip panel timeline, Cues row with ◀ ▶ + Cue and per-cue buttons (right-click: rename / move / delete); undo via the history snapshot; `LAVMFX_SCREENSHOT_CUES` hook) 9a Model + UI: per-clip cue list (time, name; `serde(default)`) on `Clip`; markers on the Clip panel's transport bar; set / jump buttons; history. Tests.
 - [ ] 9b Control: MIDI learn / OSC / REST set and jump (`crates/core/src/control.rs`, `app/agent_api.rs` + MCP tool); optional crossfade when jumping (reuses 5b's mixer if merged).
 
 ### 10. SVG import as slices / masks

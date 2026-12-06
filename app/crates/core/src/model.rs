@@ -219,6 +219,9 @@ pub struct Clip {
     /// Autopilot action / loops (not in the REST schema).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub autopilot: Option<crate::autopilot::ClipAutoPilot>,
+    /// Cue points (seconds within the file), sorted.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cues: Vec<crate::cues::Cue>,
 }
 
 impl Clip {
