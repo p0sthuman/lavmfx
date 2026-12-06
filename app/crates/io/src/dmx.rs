@@ -286,7 +286,9 @@ impl DmxReceiver {
                     continue;
                 }
                 if let Some((tc, fps)) = parse_artnet_timecode(p) {
-                    tcs.store(Reading {
+                    // A network thread can wait: `store` would drop the
+                    // reading whenever the UI happens to be reading.
+                    tcs.store_wait(Reading {
                         secs: tc.seconds(fps),
                         fps,
                         at: Instant::now(),
