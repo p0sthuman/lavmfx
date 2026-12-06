@@ -229,6 +229,8 @@ pub struct LavmfxApp {
     /// Autopilot changes waiting for the next detected beat:
     /// (layer, column, clip, beats after which it changes anyway).
     beat_launch: Vec<(usize, usize, lavmfx_core::Id, f64)>,
+    /// Cue jumps waiting for their clip to start: (layer, clip, seconds, asked).
+    cue_seek: Vec<(usize, lavmfx_core::Id, f64, Instant)>,
     /// OSC in / out and the REST webserver.
     remote: remote::Remote,
 }
@@ -366,6 +368,7 @@ impl LavmfxApp {
             beat_seen: 0,
             beat_now: false,
             beat_launch: Vec::new(),
+            cue_seek: Vec::new(),
             remote: Default::default(),
             layer_drag: None,
             comp_picker: None,
@@ -2657,7 +2660,8 @@ impl LavmfxApp {
                 if let Some(p) = timeline_bar(ui, pos, dur, pb.is_some(), &clip.cues) {
                     action = Some(ClipAction::Scrub(p.0, p.1));
                 }
-                if let Some(t) = cue_row(ui, &mut clip.cues, pos, pb.is_some()) {
+                let cue_addr = format!("/composition/layers/{}/clips/{}", li + 1, ci + 1);
+                if let Some(t) = cue_row(ui, &mut clip.cues, pos, pb.is_some(), &cue_addr) {
                     action = Some(ClipAction::Scrub(t, false));
                 }
                 ui.add_space(4.0);
@@ -4468,6 +4472,7 @@ impl eframe::App for LavmfxApp {
         });
         prof::mark("drive");
         self.tick_playback();
+        self.tick_cue_seek();
         self.tick_autopilot();
         prof::mark("playback");
         self.tick_audio();
@@ -5253,7 +5258,17 @@ fn timeline_bar(
 /// Cue points under the timeline: ◀ / ▶ previous / next, + Cue (set one
 /// at the playhead), then one button per cue (click: jump; right-click:
 /// rename, move here, delete). Returns where to jump.
-fn cue_row(ui: &mut egui::Ui, cues: &mut Vec<lavmfx_core::cues::Cue>, pos: f64, playing: bool) -> Option<f64> {
+/// `addr`: the clip's control address (keyboard / MIDI learn targets).
+fn cue_row(
+    ui: &mut egui::Ui,
+    cues: &mut Vec<lavmfx_core::cues::Cue>,
+    pos: f64,
+    playing: bool,
+    addr: &str,
+) -> Option<f64> {
+    let learn = |ui: &egui::Ui, r: &egui::Response, tail: String| {
+        learn_target(ui, r.rect, LearnTarget::Address(format!("{addr}/cues/{tail}")));
+    };
     use lavmfx_core::cues;
     if !playing && cues.is_empty() {
         return None;
@@ -5264,31 +5279,26 @@ fn cue_row(ui: &mut egui::Ui, cues: &mut Vec<lavmfx_core::cues::Cue>, pos: f64, 
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 2.0;
         ui.label(RichText::new("Cues").weak().small());
-        if ui
-            .add_enabled(
-                playing && !cues.is_empty(),
-                egui::Button::new(RichText::new("◀").small()),
-            )
-            .on_hover_text("Previous cue")
-            .clicked()
-        {
+        let some = playing && !cues.is_empty();
+        let r = ui
+            .add_enabled(some, egui::Button::new(RichText::new("◀").small()))
+            .on_hover_text("Previous cue");
+        learn(ui, &r, "prev".into());
+        if r.clicked() {
             jump = cues::prev(cues, pos).map(|c| c.time);
         }
-        if ui
-            .add_enabled(
-                playing && !cues.is_empty(),
-                egui::Button::new(RichText::new("▶").small()),
-            )
-            .on_hover_text("Next cue")
-            .clicked()
-        {
+        let r = ui
+            .add_enabled(some, egui::Button::new(RichText::new("▶").small()))
+            .on_hover_text("Next cue");
+        learn(ui, &r, "next".into());
+        if r.clicked() {
             jump = cues::next(cues, pos).map(|c| c.time);
         }
-        if ui
+        let r = ui
             .add_enabled(playing, egui::Button::new(RichText::new("+ Cue").small()))
-            .on_hover_text("Set a cue point at the playhead")
-            .clicked()
-        {
+            .on_hover_text("Set a cue point at the playhead");
+        learn(ui, &r, "add".into());
+        if r.clicked() {
             cues::add(cues, pos);
         }
         for (i, c) in cues.iter_mut().enumerate() {
@@ -5300,6 +5310,7 @@ fn cue_row(ui: &mut egui::Ui, cues: &mut Vec<lavmfx_core::cues::Cue>, pos: f64, 
                     fmt_clock(c.time)
                 ))
                 .on_disabled_hover_text(format!("{} · {} (play the clip to jump)", c.name, fmt_clock(c.time)));
+            learn(ui, &r, format!("{}/jump", i + 1));
             if r.clicked() {
                 jump = Some(c.time);
             }

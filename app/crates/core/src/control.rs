@@ -89,6 +89,60 @@ pub enum Action {
     SelectNextDeck,
     TempoTap,
     Resync,
+    /// Jump to a cue of a clip (`column` None = the layer's playing clip).
+    JumpCue {
+        layer: usize,
+        column: Option<usize>,
+        cue: CueTarget,
+    },
+    /// Set cue `cue` at the playhead (None, or past the last: a new one).
+    SetCue {
+        layer: usize,
+        column: Option<usize>,
+        cue: Option<usize>,
+    },
+}
+
+/// Which cue a jump goes to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CueTarget {
+    /// 0-based.
+    Index(usize),
+    Next,
+    Prev,
+}
+
+/// Cue address tail (after `…/clips/{c}` or `…/layers/{l}`):
+/// `cues/{n}/jump`, `cues/next`, `cues/prev`, `cues/{n}/set`, `cues/add`.
+fn cue_action(layer: usize, column: Option<usize>, tail: &[&str]) -> Option<Action> {
+    Some(match tail {
+        ["cues", "next"] => Action::JumpCue {
+            layer,
+            column,
+            cue: CueTarget::Next,
+        },
+        ["cues", "prev"] => Action::JumpCue {
+            layer,
+            column,
+            cue: CueTarget::Prev,
+        },
+        ["cues", "add"] => Action::SetCue {
+            layer,
+            column,
+            cue: None,
+        },
+        ["cues", n, "jump"] => Action::JumpCue {
+            layer,
+            column,
+            cue: CueTarget::Index(index(n)?),
+        },
+        ["cues", n, "set"] => Action::SetCue {
+            layer,
+            column,
+            cue: Some(index(n)?),
+        },
+        _ => return None,
+    })
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -172,6 +226,8 @@ fn action(segs: &[&str]) -> Option<Action> {
             layer: index(l)?,
             column: index(c)?,
         },
+        ["layers", l, "clips", c, tail @ ..] => cue_action(index(l)?, Some(index(c)?), tail)?,
+        ["layers", l, tail @ ..] => cue_action(index(l)?, None, tail)?,
         _ => return None,
     })
 }
@@ -1050,6 +1106,64 @@ mod tests {
         );
         assert_eq!(a(&mut c, "/composition/nonsense", Value::Trigger), Outcome::Unknown);
         assert_eq!(a(&mut c, "/other/thing", Value::Trigger), Outcome::Unknown);
+    }
+
+    #[test]
+    fn cue_commands() {
+        let mut c = Composition::new("T", 3, 4);
+        let s = sel();
+        let mut a = |p: &str| apply(&mut c, &s, p, &Value::Trigger);
+        assert_eq!(
+            a("/composition/layers/2/clips/3/cues/4/jump"),
+            Outcome::Action(Action::JumpCue {
+                layer: 1,
+                column: Some(2),
+                cue: CueTarget::Index(3)
+            })
+        );
+        assert_eq!(
+            a("/composition/layers/1/cues/next"),
+            Outcome::Action(Action::JumpCue {
+                layer: 0,
+                column: None,
+                cue: CueTarget::Next
+            })
+        );
+        assert_eq!(
+            a("/composition/selectedclip/cues/prev"),
+            Outcome::Action(Action::JumpCue {
+                layer: 0,
+                column: Some(2),
+                cue: CueTarget::Prev
+            })
+        );
+        assert_eq!(
+            a("/composition/layers/1/clips/1/cues/2/set"),
+            Outcome::Action(Action::SetCue {
+                layer: 0,
+                column: Some(0),
+                cue: Some(1)
+            })
+        );
+        assert_eq!(
+            a("/composition/selectedlayer/cues/add"),
+            Outcome::Action(Action::SetCue {
+                layer: 1,
+                column: None,
+                cue: None
+            })
+        );
+        assert_eq!(
+            a("/composition/layers/1/cues/0/jump"),
+            Outcome::Unknown,
+            "cues count from 1"
+        );
+        assert_eq!(a("/composition/layers/1/cues/sideways"), Outcome::Unknown);
+        // Release of a press: nothing.
+        assert_eq!(
+            apply(&mut c, &s, "/composition/layers/1/cues/next", &Value::Int(0)),
+            Outcome::Ignored
+        );
     }
 
     #[test]

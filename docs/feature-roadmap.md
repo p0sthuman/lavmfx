@@ -64,7 +64,7 @@ hardware). Ask, record the answer under the step, then go.
 
 ### 9. Cue points
 - [x] (2026-12-06, `feat/09a-cue-points`; `core::cues` (`Cue { time, name }`, sorted, add / set / prev / next), `Clip::cues` (serde default, not written when empty); numbered ticks on the Clip panel timeline, Cues row with ◀ ▶ + Cue and per-cue buttons (right-click: rename / move / delete); undo via the history snapshot; `LAVMFX_SCREENSHOT_CUES` hook) 9a Model + UI: per-clip cue list (time, name; `serde(default)`) on `Clip`; markers on the Clip panel's transport bar; set / jump buttons; history. Tests.
-- [ ] 9b Control: MIDI learn / OSC / REST set and jump (`crates/core/src/control.rs`, `app/agent_api.rs` + MCP tool); optional crossfade when jumping (reuses 5b's mixer if merged).
+- [x] (2026-12-06, `feat/09b-cue-control`; control actions `…/clips/{c}/cues/{n}/jump`, `…/cues/next|prev`, `…/cues/{n}/set`, `…/cues/add`, also on `/layers/{l}/cues/…` = the layer's playing clip; a jump on a clip that isn't playing starts it and seeks once it plays; learn targets on the Clip panel's cue buttons; MCP tool `cue`. The crossfade on jump is in the Deferred backlog) 9b Control: MIDI learn / OSC / REST set and jump (`crates/core/src/control.rs`, `app/agent_api.rs` + MCP tool); optional crossfade when jumping (reuses 5b's mixer if merged).
 
 ### 10. SVG import as slices / masks
 - [x] Gate: `usvg` approved (2026-12-06).

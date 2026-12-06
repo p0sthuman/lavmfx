@@ -150,6 +150,22 @@ fn tools() -> Vec<Tool> {
             },
         },
         Tool {
+            name: "cue",
+            title: "Jump to or set a cue point",
+            description: "Cue points of a clip (positions in its file). action 'jump' goes to cue n (1-based), \
+                'next' or 'prev'; 'set' puts cue n at the playhead (a new cue without n). Without column \
+                it acts on the layer's playing clip. Jumping to a cue of a clip that isn't playing starts it.",
+            read_only: false,
+            schema: || {
+                json!({ "type": "object", "required": ["layer", "action"], "properties": {
+                    "layer": { "type": "integer", "minimum": 1 },
+                    "column": { "type": "integer", "minimum": 1 },
+                    "action": { "type": "string", "enum": ["jump", "next", "prev", "set"] },
+                    "cue": { "type": "integer", "minimum": 1 }
+                }})
+            },
+        },
+        Tool {
             name: "disconnect_all",
             title: "Stop all clips",
             description: "Stop (disconnect) every playing clip.",
@@ -482,6 +498,25 @@ fn flag(args: &J, key: &str) -> bool {
     args.get(key).and_then(J::as_bool).unwrap_or(false)
 }
 
+/// Control address of a `cue` tool call.
+fn cue_address(args: &J) -> Result<String, String> {
+    let layer = int_arg(args, "layer")?;
+    let base = match args.get("column") {
+        Some(_) => format!("/composition/layers/{layer}/clips/{}/cues", int_arg(args, "column")?),
+        None => format!("/composition/layers/{layer}/cues"),
+    };
+    let cue = args.get("cue").map(|_| int_arg(args, "cue")).transpose()?;
+    Ok(match (str_arg(args, "action")?, cue) {
+        ("jump", Some(n)) => format!("{base}/{n}/jump"),
+        ("jump", None) => return Err("'jump' needs 'cue' (or use 'next' / 'prev')".into()),
+        ("next", _) => format!("{base}/next"),
+        ("prev", _) => format!("{base}/prev"),
+        ("set", Some(n)) => format!("{base}/{n}/set"),
+        ("set", None) => format!("{base}/add"),
+        (a, _) => return Err(format!("unknown action '{a}' (jump, next, prev, set)")),
+    })
+}
+
 fn int_arg(args: &J, key: &str) -> Result<u64, String> {
     args.get(key)
         .and_then(J::as_u64)
@@ -578,6 +613,7 @@ fn run(api: &dyn Api, name: &str, args: &J) -> Result<String, String> {
             int_arg(args, "column")?
         )),
         "connect_column" => press(format!("/composition/columns/{}/connect", int_arg(args, "column")?)),
+        "cue" => press(cue_address(args)?),
         "disconnect_all" => press("/composition/disconnectall".into()),
         "list_effects" => {
             let all: J = serde_json::from_str(&lav("GET", "effects", None)?).map_err(|e| e.to_string())?;
@@ -762,6 +798,29 @@ fn send(api: &dyn Api, method: &str, path: &str, body: Option<&J>) -> Result<Str
 mod tests {
     use super::*;
     use std::cell::RefCell;
+
+    #[test]
+    fn cue_addresses() {
+        let a = |v: J| cue_address(&v);
+        assert_eq!(
+            a(json!({"layer": 2, "column": 3, "action": "jump", "cue": 4})).unwrap(),
+            "/composition/layers/2/clips/3/cues/4/jump"
+        );
+        assert_eq!(
+            a(json!({"layer": 1, "action": "next"})).unwrap(),
+            "/composition/layers/1/cues/next"
+        );
+        assert_eq!(
+            a(json!({"layer": 1, "action": "set"})).unwrap(),
+            "/composition/layers/1/cues/add"
+        );
+        assert_eq!(
+            a(json!({"layer": 1, "column": 1, "action": "set", "cue": 2})).unwrap(),
+            "/composition/layers/1/clips/1/cues/2/set"
+        );
+        assert!(a(json!({"layer": 1, "action": "jump"})).is_err());
+        assert!(a(json!({"layer": 1, "action": "dance"})).is_err());
+    }
 
     /// Records requests; answers with a canned (status, body) per path.
     struct Fake {
