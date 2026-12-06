@@ -363,6 +363,8 @@ pub struct Preferences {
     pub rendering: Rendering,
     /// Recently opened / saved compositions, newest first (Composition › Open Recent).
     pub recent: Vec<String>,
+    /// Preferences › Schedule.
+    pub schedule: Vec<lavmfx_core::schedule::Entry>,
 }
 
 fn path() -> PathBuf {
@@ -432,10 +434,11 @@ pub enum Page {
     ClipRendering,
     Defaults,
     Webserver,
+    Schedule,
 }
 
 impl Page {
-    const ALL: [(Page, &'static str, &'static str); 11] = [
+    const ALL: [(Page, &'static str, &'static str); 12] = [
         (Page::General, "General", "General Preferences"),
         (Page::Appearance, "Appearance", "Appearance"),
         (Page::Audio, "Audio", "Audio Preferences"),
@@ -447,6 +450,7 @@ impl Page {
         (Page::ClipRendering, "Clip Rendering", "Clip Rendering Preferences"),
         (Page::Defaults, "Defaults", "Defaults"),
         (Page::Webserver, "Webserver", "Webserver & REST API"),
+        (Page::Schedule, "Schedule", "Scheduled Playback"),
     ];
 }
 
@@ -466,6 +470,9 @@ pub struct PrefsWindow {
     pub midi_ports: (Vec<String>, Vec<String>),
     pub midi_last: String,
     pub dmx: DmxPage,
+    /// Schedule page: when each entry fires next, and what fired (newest first).
+    pub schedule_next: Vec<Option<String>>,
+    pub schedule_log: Vec<String>,
 }
 
 /// Live DMX info for the DMX page (filled by the app while it shows).
@@ -744,15 +751,19 @@ pub fn show(ctx: &egui::Context, win: &mut PrefsWindow, prefs: &mut Preferences)
                     egui::ScrollArea::vertical().show(ui, |ui| {
                         ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
                         ui.set_max_width(560.0);
-                        page(
-                            ui,
-                            win.page,
-                            &mut win.audio,
-                            prefs,
-                            (&win.osc_status, &win.web_status, (&win.ndi_status, &win.share_status)),
-                            (&win.midi_ports, &win.midi_last),
-                            &mut win.dmx,
-                        );
+                        if win.page == Page::Schedule {
+                            schedule_page(ui, &mut prefs.schedule, &win.schedule_next, &win.schedule_log);
+                        } else {
+                            page(
+                                ui,
+                                win.page,
+                                &mut win.audio,
+                                prefs,
+                                (&win.osc_status, &win.web_status, (&win.ndi_status, &win.share_status)),
+                                (&win.midi_ports, &win.midi_last),
+                                &mut win.dmx,
+                            );
+                        }
                     });
                 });
             });
@@ -771,6 +782,7 @@ fn page(
     dmx: &mut DmxPage,
 ) {
     match page {
+        Page::Schedule => {}
         Page::General => {
             let g = &mut p.general;
             heading(ui, "Clip Panel");
@@ -1144,6 +1156,107 @@ fn recording_page(ui: &mut egui::Ui, r: &mut Recording) {
         ui,
         "Audio = the app's audio output mix (sample rate of the output device). H264 files get AAC audio.",
     );
+}
+
+/// Scheduled entries (time, weekdays, action), when each fires next, and the log.
+fn schedule_page(
+    ui: &mut egui::Ui,
+    entries: &mut Vec<lavmfx_core::schedule::Entry>,
+    next: &[Option<String>],
+    log: &[String],
+) {
+    use lavmfx_core::schedule::{Action, Entry, WEEKDAYS};
+    let pal = theme::pal(ui);
+    note(
+        ui,
+        "At the set time on the ticked days the app opens a composition (unsaved changes are dropped), \
+         launches a column or stops everything. Times follow this computer's clock and time zone, \
+         daylight saving included. Checked once a second while the app runs; what was due while it \
+         was closed or asleep is skipped.",
+    );
+    let mut remove = None;
+    for (i, e) in entries.iter_mut().enumerate() {
+        ui.push_id(("sched", i), |ui| {
+            egui::Frame::new().fill(pal.band).inner_margin(6.0).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.checkbox(&mut e.enabled, "");
+                    ui.add(
+                        egui::DragValue::new(&mut e.hour)
+                            .range(0..=23)
+                            .custom_formatter(|v, _| format!("{v:02}")),
+                    );
+                    ui.label(":");
+                    ui.add(
+                        egui::DragValue::new(&mut e.minute)
+                            .range(0..=59)
+                            .custom_formatter(|v, _| format!("{v:02}")),
+                    );
+                    ui.add_space(8.0);
+                    for (d, name) in WEEKDAYS.iter().enumerate() {
+                        ui.toggle_value(&mut e.days[d], *name);
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.small_button("×").on_hover_text("Remove").clicked() {
+                            remove = Some(i);
+                        }
+                    });
+                });
+                ui.horizontal(|ui| {
+                    let mut kind = e.action.kind();
+                    egui::ComboBox::from_id_salt("sched-kind")
+                        .width(140.0)
+                        .selected_text(Action::KINDS[kind])
+                        .show_ui(ui, |ui| {
+                            for (k, name) in Action::KINDS.iter().enumerate() {
+                                ui.selectable_value(&mut kind, k, *name);
+                            }
+                        });
+                    e.action = e.action.with_kind(kind);
+                    match &mut e.action {
+                        Action::Open { path } => {
+                            ui.add(egui::TextEdit::singleline(path).desired_width(240.0))
+                                .on_hover_text(path.as_str());
+                            if ui.button("Browse…").clicked()
+                                && let Some(f) = rfd::FileDialog::new()
+                                    .set_title("Composition to open")
+                                    .add_filter("Composition", &[lavmfx_project::EXTENSION, "avc"])
+                                    .pick_file()
+                            {
+                                *path = f.display().to_string();
+                            }
+                        }
+                        Action::Column { column } => {
+                            ui.add(egui::DragValue::new(column).range(1..=999).prefix("column "));
+                        }
+                        Action::Stop => {}
+                    }
+                });
+                let when = match next.get(i) {
+                    Some(Some(t)) => format!("Next: {t}"),
+                    Some(None) => "Never (switched off or no day ticked)".to_owned(),
+                    None => String::new(),
+                };
+                if !when.is_empty() {
+                    ui.add(egui::Label::new(RichText::new(when).small().weak()).truncate());
+                }
+            });
+        });
+        ui.add_space(4.0);
+    }
+    if let Some(i) = remove {
+        entries.remove(i);
+    }
+    if ui.button("+ Add").clicked() {
+        entries.push(Entry::default());
+    }
+    heading(ui, "Fired");
+    if log.is_empty() {
+        note(ui, "Nothing yet since the app started.");
+    }
+    for line in log {
+        ui.add(egui::Label::new(RichText::new(line).small()).truncate())
+            .on_hover_text(line.as_str());
+    }
 }
 
 fn folder_field(ui: &mut egui::Ui, v: &mut String) {

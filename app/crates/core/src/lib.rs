@@ -31,6 +31,7 @@ pub mod mix;
 pub mod model;
 pub mod output;
 pub mod param;
+pub mod schedule;
 pub mod sources;
 pub mod timecode;
 pub mod transport;
