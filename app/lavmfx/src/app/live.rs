@@ -414,6 +414,7 @@ impl LavmfxApp {
             Action::Resync => self.resync(),
             Action::RecallCue(t) => self.step_cue(t),
             Action::ToggleCueAuto => self.set_cue_auto(!self.cue_state.auto),
+            Action::Timeline(c) => self.timeline_cmd(c),
             Action::JumpCue { layer, column, cue } => self.jump_cue(layer, column, cue),
             Action::SetCue { layer, column, cue } => self.set_cue_here(layer, column, cue),
         }
@@ -943,18 +944,21 @@ impl LavmfxApp {
             let clips: Vec<Id> = self.comp.layers[li].clips.iter().map(|c| c.id).collect();
             let find = |id: Id| clips.iter().position(|&c| c == id);
             let mut gone = false;
+            let staged = |s: &crate::playback::Slot| s.deck == lavmfx_core::timeline::STAGE_DECK;
             if let Some(pb) = &mut self.playing[li] {
                 pb.slot.layer = li;
                 match find(pb.slot.clip) {
                     Some(c) => pb.slot.col = c,
-                    None => gone = true,
+                    None => gone = !staged(&pb.slot),
                 }
             }
             if let Some(o) = &mut self.opening[li] {
                 o.slot.layer = li;
-                match find(o.slot.clip) {
-                    Some(c) => o.slot.col = c,
-                    None => self.opening[li] = None,
+                if !staged(&o.slot) {
+                    match find(o.slot.clip) {
+                        Some(c) => o.slot.col = c,
+                        None => self.opening[li] = None,
+                    }
                 }
             }
             if let Some(pb) = self.outgoing[li].as_mut().and_then(|o| o.pb.as_mut()) {

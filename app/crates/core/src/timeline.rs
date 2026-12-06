@@ -16,6 +16,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::id::Id;
+use crate::model::{Clip, Composition};
 
 /// Shortest clip (seconds): trims and splits stop here.
 pub const MIN_CLIP_SECS: f64 = 0.04;
@@ -25,6 +26,18 @@ pub const MAX_SPEED: f64 = 100.0;
 /// At most this many clips of one track are visible at a time: one, or two
 /// while they overlap (a crossfade).
 pub const MAX_ACTIVE: usize = 2;
+/// The deck index of staged clips in a playback slot: [`Composition::clip`]
+/// finds them in [`Timeline::staged`]. No real deck gets this index.
+pub const STAGE_DECK: usize = usize::MAX;
+/// An external time (SMPTE / beats) that moves further than this from where
+/// the playhead was expected counts as a jump.
+pub const JUMP_SECS: f64 = 0.5;
+
+/// The id of the staged clip for timeline clip `id`. Grid clip ids are
+/// positive, so these never meet them.
+pub fn staged_id(id: u64) -> Id {
+    -(id.min(i64::MAX as u64) as i64)
+}
 
 /// What a timeline clip plays.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -287,6 +300,159 @@ impl Track {
     }
 }
 
+/// A timeline clip on screen (see [`Timeline::plan`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Shown {
+    /// The timeline clip's id.
+    pub clip: u64,
+    pub source_time: f64,
+    pub gain: f64,
+}
+
+/// What one layer shows while the timeline plays.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LayerPlan {
+    /// Layer index.
+    pub layer: usize,
+    pub shown: Option<Shown>,
+}
+
+/// The timeline's transport: playing or not, and the playhead.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Transport {
+    pub playing: bool,
+    /// Show time of the playhead.
+    pub time: f64,
+    /// A seek happened since the last tick.
+    jumped: bool,
+}
+
+/// How the playhead moved in one tick.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Step {
+    pub from: f64,
+    pub to: f64,
+    /// It jumped (seek, loop wrap, timecode relocate) instead of playing
+    /// through: cue marks between `from` and `to` don't fire; the mark in
+    /// force at `to` applies instead.
+    pub jumped: bool,
+}
+
+impl Transport {
+    pub fn play(&mut self) {
+        if !self.playing {
+            self.playing = true;
+            self.jumped = true;
+        }
+    }
+
+    pub fn stop(&mut self) {
+        self.playing = false;
+    }
+
+    pub fn seek(&mut self, t: f64) {
+        self.time = if t.is_finite() { t.max(0.0) } else { 0.0 };
+        self.jumped = true;
+    }
+
+    /// Advance by `dt` show seconds (Internal source) or follow `external`
+    /// (SMPTE / beat seconds; `None` = no timecode: hold). Wraps into the
+    /// loop region. `None` when not playing.
+    pub fn tick(&mut self, tl: &Timeline, dt: f64, external: Option<f64>) -> Option<Step> {
+        if !self.playing {
+            return None;
+        }
+        let from = self.time;
+        let mut jumped = std::mem::take(&mut self.jumped);
+        let to = match tl.source {
+            TimeSource::Internal => {
+                let raw = from + dt.max(0.0);
+                let w = tl.wrap(raw);
+                jumped |= w != raw;
+                w
+            }
+            TimeSource::Smpte | TimeSource::Beats => match external {
+                Some(e) => {
+                    let raw = tl.from_external(e).max(0.0);
+                    let w = tl.wrap(raw);
+                    jumped |= w != raw || (raw - (from + dt)).abs() > JUMP_SECS;
+                    w
+                }
+                None => from,
+            },
+        };
+        self.time = to;
+        Some(Step { from, to, jumped })
+    }
+}
+
+/// The marks a step fires: on a jump the mark in force at its end (recalled
+/// without a fade, `true`), else every mark passed (with their fades).
+pub fn marks_for(tl: &Timeline, step: Step) -> Vec<(CueMark, bool)> {
+    if step.jumped {
+        tl.mark_in_force(step.to)
+            .map(|m| (m.clone(), true))
+            .into_iter()
+            .collect()
+    } else {
+        tl.marks_crossed(step.from, step.to)
+            .iter()
+            .map(|m| (m.clone(), false))
+            .collect()
+    }
+}
+
+/// Make (or find) the staged clip for timeline clip `id`; its index in
+/// [`Timeline::staged`]. A grid source is copied from the grid (any deck);
+/// a generator gets its source loaded; a file clip starts empty and gets its
+/// file info once the file is open ([`Clip::load_video`]). `None` when the
+/// clip or its grid clip is gone or the generator is unknown.
+pub fn stage(comp: &mut Composition, id: u64) -> Option<usize> {
+    let sid = staged_id(id);
+    if let Some(i) = comp.timeline.staged_index(sid) {
+        return Some(i);
+    }
+    let tc = comp.timeline.clip(id)?.clone();
+    let mut clip = match &tc.source {
+        TlSource::Grid(gid) => {
+            let mut c = find_grid_clip(comp, *gid)?.clone();
+            c.selected = None;
+            c.connected = None;
+            c
+        }
+        TlSource::Generator(name) => {
+            let mut c = Clip::empty(&mut comp.ids);
+            if !c.load_source(&mut comp.ids, name) {
+                return None;
+            }
+            c
+        }
+        TlSource::File(_) => Clip::empty(&mut comp.ids),
+    };
+    clip.id = sid;
+    if !tc.name.is_empty() {
+        clip.name.value = tc.name.clone();
+    }
+    comp.timeline.staged.push(clip);
+    Some(comp.timeline.staged.len() - 1)
+}
+
+/// Drop staged clips not in `keep` (staged ids).
+pub fn unstage_except(comp: &mut Composition, keep: &[Id]) {
+    comp.timeline.staged.retain(|c| keep.contains(&c.id));
+}
+
+/// A grid clip by id in any deck.
+pub fn find_grid_clip(comp: &Composition, id: Id) -> Option<&Clip> {
+    let active = comp.layers.iter().flat_map(|l| l.clips.iter());
+    let stashed = comp
+        .decks
+        .iter()
+        .filter_map(|d| d.stash.as_ref())
+        .flat_map(|s| s.clips.iter().flatten());
+    active.chain(stashed).find(|c| c.id == id)
+}
+
 /// A marker that recalls a parameter cue (with the cue's own fade) when the
 /// playhead passes it.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
@@ -355,11 +521,53 @@ pub struct Timeline {
     pub marks: Vec<CueMark>,
     /// Id source for tracks, clips and marks.
     pub next_id: u64,
+    /// Runtime clips the playing timeline shows (not saved): one per
+    /// timeline clip on screen, id [`staged_id`]. Playback reaches them
+    /// through [`STAGE_DECK`].
+    #[serde(skip)]
+    pub staged: Vec<Clip>,
 }
 
 impl Timeline {
     pub fn is_empty(&self) -> bool {
         self.tracks.is_empty() && self.marks.is_empty()
+    }
+
+    /// Timeline clip by id.
+    pub fn clip(&self, id: u64) -> Option<&TlClip> {
+        let (t, c) = self.find_clip(id)?;
+        Some(&self.tracks[t].clips[c])
+    }
+
+    /// Index in [`staged`](Self::staged) of a staged clip id.
+    pub fn staged_index(&self, id: Id) -> Option<usize> {
+        self.staged.iter().position(|c| c.id == id)
+    }
+
+    /// What each layer shows at show time `t`: per layer index (from
+    /// `layer_index`, which maps a layer id to its index), the timeline clip
+    /// on screen, or `None` for a track with nothing there. Muted tracks and
+    /// tracks without a (still existing) layer leave their layer alone. When
+    /// two tracks play on one layer, the first one with something wins.
+    /// While clips on a track overlap, the one that started last shows.
+    pub fn plan(&self, t: f64, layer_index: impl Fn(Id) -> Option<usize>) -> Vec<LayerPlan> {
+        let mut out: Vec<LayerPlan> = Vec::new();
+        for tr in self.tracks.iter().filter(|tr| !tr.mute) {
+            let Some(layer) = tr.layer.and_then(&layer_index) else {
+                continue;
+            };
+            let shown = tr.at(t).last().map(|a| Shown {
+                clip: tr.clips[a.clip].id,
+                source_time: a.source_time,
+                gain: a.gain,
+            });
+            match out.iter_mut().find(|p| p.layer == layer) {
+                Some(p) if p.shown.is_none() => p.shown = shown,
+                Some(_) => {}
+                None => out.push(LayerPlan { layer, shown }),
+            }
+        }
+        out
     }
 
     fn alloc(&mut self) -> u64 {
@@ -720,6 +928,149 @@ mod tests {
         assert!(close(snap_to_points(12.9, &ts, 0.2), 13.0));
         assert!(close(snap_to_points(12.0, &ts, 0.2), 12.0), "too far");
         assert!(close(snap_to_points(12.1, &[11.0, 12.0, 13.0], 5.0), 12.0), "nearest");
+    }
+
+    #[test]
+    fn plan_per_layer() {
+        let mut tl = Timeline::default();
+        let a = tl.add_track(Some(100));
+        let b = tl.add_track(Some(200));
+        let c = tl.add_track(Some(100)); // a second track on layer 100
+        let m = tl.add_track(Some(300));
+        let _ = tl.add_track(None);
+        let gone = tl.add_track(Some(999));
+        tl.tracks[m].mute = true;
+        let (_, a1) = tl.add_clip(a, clip(0.0, 5.0)).unwrap();
+        let (_, a2) = tl
+            .add_clip(
+                a,
+                TlClip {
+                    fade_in: 2.0,
+                    ..clip(4.0, 5.0)
+                },
+            )
+            .unwrap();
+        tl.add_clip(b, clip(10.0, 5.0)).unwrap();
+        let (_, c1) = tl.add_clip(c, clip(6.0, 10.0)).unwrap();
+        tl.add_clip(m, clip(0.0, 50.0)).unwrap();
+        tl.add_clip(gone, clip(0.0, 50.0)).unwrap();
+        let index = |id: Id| [100, 200, 300].iter().position(|&x| x == id);
+        let p = tl.plan(2.0, index);
+        assert_eq!(p.len(), 2, "muted and layerless tracks leave layers alone: {p:?}");
+        assert_eq!(p[0].layer, 0);
+        assert_eq!(p[0].shown.map(|s| s.clip), Some(a1));
+        assert_eq!(p[1], LayerPlan { layer: 1, shown: None }, "nothing there: cleared");
+        let p = tl.plan(5.0, index);
+        let s = p[0].shown.unwrap();
+        assert_eq!(s.clip, a2, "the later clip of an overlap");
+        assert!(close(s.source_time, 1.0) && close(s.gain, 0.5));
+        let p = tl.plan(12.0, index);
+        assert_eq!(p[0].shown.map(|s| s.clip), Some(c1), "the second track fills the gap");
+        assert!(p[1].shown.is_some());
+    }
+
+    #[test]
+    fn transport_internal_and_loop() {
+        let mut tl = Timeline::default();
+        let mut tr = Transport::default();
+        assert_eq!(tr.tick(&tl, 0.1, None), None, "stopped");
+        tr.play();
+        let s = tr.tick(&tl, 0.5, None).unwrap();
+        assert!(s.jumped && close(s.to, 0.5), "pressing play counts as a jump");
+        let s = tr.tick(&tl, 0.5, None).unwrap();
+        assert!(!s.jumped && close(s.from, 0.5) && close(s.to, 1.0));
+        tl.region = Some(Region { start: 0.5, end: 1.2 });
+        tl.looping = true;
+        let s = tr.tick(&tl, 0.5, None).unwrap();
+        assert!(s.jumped && close(s.to, 0.8), "wrapped: {s:?}");
+        tr.seek(7.0);
+        let s = tr.tick(&tl, 0.0, None).unwrap();
+        assert!(s.jumped);
+        tr.stop();
+        assert!(tr.tick(&tl, 1.0, None).is_none());
+    }
+
+    #[test]
+    fn transport_external() {
+        let tl = Timeline {
+            source: TimeSource::Smpte,
+            offset: 3600.0,
+            ..Timeline::default()
+        };
+        let mut tr = Transport::default();
+        tr.play();
+        let _ = tr.tick(&tl, 0.0, Some(3610.0));
+        let s = tr.tick(&tl, 0.04, Some(3610.04)).unwrap();
+        assert!(!s.jumped && close(s.to, 10.04));
+        let s = tr.tick(&tl, 0.04, None).unwrap();
+        assert!(close(s.to, 10.04), "no timecode: hold");
+        let s = tr.tick(&tl, 0.04, Some(3700.0)).unwrap();
+        assert!(s.jumped && close(s.to, 100.0), "relocate");
+        let s = tr.tick(&tl, 0.04, Some(10.0)).unwrap();
+        assert!(close(s.to, 0.0), "before the offset: 0");
+    }
+
+    #[test]
+    fn marks_fire() {
+        let mut tl = Timeline::default();
+        tl.add_mark(1.0, 7);
+        tl.add_mark(2.0, 8);
+        let step = |from, to, jumped| Step { from, to, jumped };
+        let cues = |v: Vec<(CueMark, bool)>| v.into_iter().map(|(m, cut)| (m.cue, cut)).collect::<Vec<_>>();
+        assert_eq!(cues(marks_for(&tl, step(0.5, 2.5, false))), [(7, false), (8, false)]);
+        assert_eq!(cues(marks_for(&tl, step(9.0, 1.5, true))), [(7, true)]);
+        assert!(marks_for(&tl, step(9.0, 0.5, true)).is_empty());
+    }
+
+    #[test]
+    fn staging() {
+        let mut comp = Composition::new("T", 2, 2);
+        let grid_id = comp.layers[1].clips[1].id;
+        comp.layers[1].clips[1].name.value = "Grid look".into();
+        let t = comp.timeline.add_track(Some(comp.layers[0].id));
+        let (_, g) = comp
+            .timeline
+            .add_clip(
+                t,
+                TlClip {
+                    source: TlSource::Grid(grid_id),
+                    ..TlClip::default()
+                },
+            )
+            .unwrap();
+        let (_, f) = comp
+            .timeline
+            .add_clip(
+                t,
+                TlClip {
+                    name: "Intro".into(),
+                    ..clip(20.0, 5.0)
+                },
+            )
+            .unwrap();
+        let (_, bad) = comp
+            .timeline
+            .add_clip(
+                t,
+                TlClip {
+                    source: TlSource::Grid(987_654),
+                    ..clip(30.0, 5.0)
+                },
+            )
+            .unwrap();
+        let i = stage(&mut comp, g).unwrap();
+        assert_eq!(stage(&mut comp, g), Some(i), "found again, not copied twice");
+        let c = comp.clip(STAGE_DECK, 0, i).unwrap();
+        assert_eq!((c.id, c.name.value.as_str()), (staged_id(g), "Grid look"));
+        let j = stage(&mut comp, f).unwrap();
+        assert_eq!(comp.timeline.staged[j].name.value, "Intro");
+        assert!(comp.timeline.staged[j].video.is_none(), "file info comes when it opens");
+        assert_eq!(stage(&mut comp, bad), None);
+        assert!(staged_id(g) < 0);
+        unstage_except(&mut comp, &[staged_id(f)]);
+        assert_eq!(comp.timeline.staged.len(), 1);
+        let json = serde_json::to_string(&comp.timeline).unwrap();
+        assert!(!json.contains("staged"), "not saved");
     }
 
     #[test]

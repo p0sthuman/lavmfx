@@ -1,7 +1,8 @@
 # Show timeline: design
 
-Status: model built (step 18a). Engine, panel, parameter animation and
-show rendering follow in steps 18b–18e (`docs/feature-roadmap.md`).
+Status: model (18a) and engine (18b) built; overlap mixing and opening
+clips early are 18b2. Panel, parameter animation and show rendering follow
+in steps 18c–18e (`docs/feature-roadmap.md`).
 
 ## What it is for
 
@@ -122,8 +123,21 @@ Each frame while the timeline plays:
    (`Timeline::mark_in_force`) is recalled at once, without its fade, so the
    show looks as it would have when played through.
 
-The next clip is opened about 0.75 s before it starts, the way folder
-clips (step 6b) open their next item, so cuts land on time.
+How it's built (18b): each clip on screen becomes a **staged clip**, a
+runtime copy kept in `Timeline.staged` (not saved). A playback slot reaches
+it through the reserved deck index `STAGE_DECK`, so the normal playback,
+effects and audio code play it unchanged. The timeline starts a clip on a
+layer once each time it comes up. A clip that has ended, or a grid clip
+someone triggers on that layer by hand, isn't restarted every frame. A seek
+or loop wrap starts the clips again.
+
+Still to do (18b2): mixing both clips of an overlap (today the later one
+shows), and opening the next clip about 0.75 s before it starts, the way
+folder clips (step 6b) open their next item, so cuts land on time.
+
+Control addresses: `/composition/timeline/play`, `stop`, `toggle`,
+`restart` (back to 0, or to the loop region's start while looping) and
+`loop` (loop region on / off).
 
 ## Panel (step 18c)
 

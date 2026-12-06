@@ -198,9 +198,17 @@ impl LavmfxApp {
 
     /// Recall cue `i` with its fade.
     pub(super) fn recall_cue(&mut self, i: usize) {
-        let Some(cue) = self.comp.cuelist.cues.get(i).cloned() else {
+        self.recall_cue_cut(i, false);
+    }
+
+    /// Recall cue `i`, with its fade or (`cut`) at once.
+    pub(super) fn recall_cue_cut(&mut self, i: usize, cut: bool) {
+        let Some(mut cue) = self.comp.cuelist.cues.get(i).cloned() else {
             return;
         };
+        if cut {
+            cue.fade = 0.0;
+        }
         let sel = self.control_selection();
         self.cue_state.fade = Some(Fade::start(&mut self.comp, &sel, &cue));
         self.cue_state.current = Some(cue.id);

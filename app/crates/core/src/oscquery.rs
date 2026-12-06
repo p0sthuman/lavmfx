@@ -48,6 +48,11 @@ pub fn tree(comp: &Composition) -> J {
         ("tempocontroller/resync", "Resync the beat"),
         ("cuelist/go", "Recall the next parameter cue"),
         ("cuelist/back", "Recall the previous parameter cue"),
+        ("timeline/play", "Play the timeline"),
+        ("timeline/stop", "Stop the timeline"),
+        ("timeline/toggle", "Play / stop the timeline"),
+        ("timeline/restart", "Timeline back to the start"),
+        ("timeline/loop", "Timeline loop region on / off"),
     ] {
         action(&mut root, format!("/composition/{seg}"), what);
     }

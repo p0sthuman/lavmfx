@@ -86,8 +86,12 @@ impl Composition {
     }
 
     /// Clip at (deck, layer, column), whether or not the deck is active.
+    /// Deck [`STAGE_DECK`](crate::timeline::STAGE_DECK) holds the timeline's
+    /// staged clips (column = index in [`Timeline::staged`](crate::timeline::Timeline::staged)).
     pub fn clip(&self, deck: usize, layer: usize, col: usize) -> Option<&Clip> {
-        if deck == self.active_deck() {
+        if deck == crate::timeline::STAGE_DECK {
+            self.timeline.staged.get(col)
+        } else if deck == self.active_deck() {
             self.layers.get(layer)?.clips.get(col)
         } else {
             self.decks.get(deck)?.stash.as_ref()?.clips.get(layer)?.get(col)
@@ -95,7 +99,9 @@ impl Composition {
     }
 
     pub fn clip_mut(&mut self, deck: usize, layer: usize, col: usize) -> Option<&mut Clip> {
-        if deck == self.active_deck() {
+        if deck == crate::timeline::STAGE_DECK {
+            self.timeline.staged.get_mut(col)
+        } else if deck == self.active_deck() {
             self.layers.get_mut(layer)?.clips.get_mut(col)
         } else {
             self.decks

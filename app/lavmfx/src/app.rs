@@ -46,6 +46,7 @@ mod render_ui;
 mod structure;
 mod text;
 mod theme;
+mod timeline_run;
 mod toolbar;
 mod widgets;
 
@@ -230,6 +231,8 @@ pub struct LavmfxApp {
     gamepad: shortcuts::GamepadState,
     /// Show cues: armed cue, running fade.
     cue_state: cues_ui::CueState,
+    /// The playing timeline (transport, what it put on which layer).
+    tl_run: timeline_run::TimelineRun,
     /// SMPTE 1 / 2 timecode inputs.
     smpte: smpte::SmpteState,
     /// Shortcuts › Edit Keyboard / MIDI (learn mode) when on.
@@ -390,6 +393,7 @@ impl LavmfxApp {
             dmx_in: Default::default(),
             gamepad: Default::default(),
             cue_state: Default::default(),
+            tl_run: Default::default(),
             smpte: Default::default(),
             learn: None,
             link: None,
@@ -823,6 +827,55 @@ impl LavmfxApp {
             app.trigger(0, 0);
             app.prefs.appearance.scale = 0.62;
         }
+        // Debug: `LAVMFX_SCREENSHOT_TIMELINE=1` builds a show from layer 1's
+        // first file (fading in over 0–2 s, to 4 s) followed by a Gradient
+        // (4–10 s) on a track for layer 1, a parameter-cue mark at 3 s that
+        // dims layer 1, and plays it. Layer 2 (no track) keeps its grid clip.
+        // A number as the value starts everything that many seconds later.
+        if std::env::var_os("LAVMFX_SCREENSHOT").is_some()
+            && let Ok(v) = std::env::var("LAVMFX_SCREENSHOT_TIMELINE")
+            && let Some(layer) = app.comp.layers.first()
+        {
+            let later = v.parse::<f64>().unwrap_or(0.0).max(0.0);
+            use lavmfx_core::timeline::{TlClip, TlSource};
+            let lid = layer.id;
+            let file = layer.clips.iter().find_map(|c| c.video_path().map(str::to_owned));
+            app.stop_layer_now(0);
+            let tl = &mut app.comp.timeline;
+            let t = tl.add_track(Some(lid));
+            if let Some(f) = file {
+                tl.add_clip(
+                    t,
+                    TlClip {
+                        source: TlSource::File(f),
+                        start: later,
+                        length: 4.0,
+                        fade_in: 2.0,
+                        ..TlClip::default()
+                    },
+                );
+            }
+            tl.add_clip(
+                t,
+                TlClip {
+                    source: TlSource::Generator("Gradient".into()),
+                    start: 4.0 + later,
+                    length: 6.0,
+                    ..TlClip::default()
+                },
+            );
+            let c = app.comp.cuelist.add(Vec::new());
+            let cue = &mut app.comp.cuelist.cues[c];
+            cue.name = "Dim".into();
+            cue.fade = 0.5;
+            cue.set(
+                "/composition/layers/1/video/opacity",
+                lavmfx_core::showcues::CueValue::Float(0.5),
+            );
+            let cue_id = cue.id;
+            app.comp.timeline.add_mark(3.0 + later, cue_id);
+            app.timeline_play();
+        }
         // Debug: `LAVMFX_SCREENSHOT_MEDIA=1` opens the Media Manager (embedded).
         if std::env::var_os("LAVMFX_SCREENSHOT").is_some() && std::env::var_os("LAVMFX_SCREENSHOT_MEDIA").is_some() {
             cc.egui_ctx.set_embed_viewports(true);
@@ -884,6 +937,7 @@ impl LavmfxApp {
                 self.resume.clear();
                 // Cues belong to the composition being replaced.
                 self.cue_state = Default::default();
+                self.tl_run = Default::default();
                 self.comp = c;
                 self.history_job = None;
                 self.history.reset(&self.comp);
@@ -1440,6 +1494,15 @@ impl LavmfxApp {
             col: ci,
             clip: clip.id,
         };
+        self.start_without_file(li, slot);
+    }
+
+    /// Start the source / effect clip at `slot` on layer `li` (a grid slot,
+    /// or a staged timeline clip).
+    fn start_without_file(&mut self, li: usize, slot: Slot) {
+        let Some(clip) = self.comp.clip(slot.deck, slot.layer, slot.col) else {
+            return;
+        };
         let mut settings = TransportSettings::for_clip(clip, self.clock.bpm);
         settings.speed *= self.comp.layer_speed(li);
         let name = clip.name.value.clone();
@@ -1843,6 +1906,7 @@ impl LavmfxApp {
                             i.decode_path
                         )
                     };
+                    self.fill_staged(op.slot, i);
                     let mut pb = Playback::new(player, op.slot, op.start);
                     pb.crossfade_on = true;
                     pb.native_bc = self.native_bc;
@@ -1890,6 +1954,11 @@ impl LavmfxApp {
                         }
                     }
                     pb.smpte_time = smpte::clip_time(&self.smpte.now, &pb.settings);
+                    // A timeline clip: its position comes from the show time.
+                    if let Some(t) = self.tl_run.source_time(s) {
+                        pb.settings.smpte = Some(lavmfx_core::transport::SmpteFollow { input: 0, offset: 0.0 });
+                        pb.smpte_time = Some(t);
+                    }
                     let ended = match pb.tick(dt) {
                         Tick::Frame(f) => {
                             self.compositor
@@ -2025,8 +2094,9 @@ impl LavmfxApp {
                     Some((pb.offset(), main_share, lap_key(pb.head.lap))),
                     overlap.map(|(pos, m)| (pos, m as f32, lap_key(pb.head.lap + 1))),
                 ];
+                let tl_gain = self.tl_run.gain(s);
                 for (pos, share, lap_tag) in voices.into_iter().flatten() {
-                    let g = cv * fade * share;
+                    let g = cv * fade * share * tl_gain;
                     wants.push(crate::audio::Want {
                         key: (s.clip as u64) ^ tag ^ lap_tag,
                         path: path.clone(),
@@ -2088,10 +2158,12 @@ impl LavmfxApp {
         let Some(s) = self.playing.get(li).and_then(Option::as_ref).map(|p| p.slot) else {
             return 1.0;
         };
-        self.comp
+        let own = self
+            .comp
             .clip(s.deck, s.layer, s.col)
             .and_then(|c| c.video.as_ref())
-            .map_or(1.0, |v| v.track.opacity.value as f32)
+            .map_or(1.0, |v| v.track.opacity.value as f32);
+        own * self.tl_run.gain(s)
     }
 
     /// Bypassed layers (also via their group) and groups: slices with them as
@@ -4801,6 +4873,8 @@ impl eframe::App for LavmfxApp {
         prof::mark("link");
         self.tick_smpte();
         prof::mark("midi/link/smpte");
+        self.tick_timeline();
+        prof::mark("timeline");
         self.tick_launches();
         self.poll_openings();
         prof::mark("launches/openings");

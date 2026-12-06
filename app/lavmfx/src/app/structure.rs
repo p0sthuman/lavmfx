@@ -354,8 +354,9 @@ impl LavmfxApp {
         if self.comp.remove_deck(d).is_none() {
             return;
         }
+        // (Staged timeline clips' deck index isn't a real deck.)
         let fix = |x: &mut usize| {
-            if *x > d {
+            if *x > d && *x != lavmfx_core::timeline::STAGE_DECK {
                 *x -= 1;
             }
         };
