@@ -310,11 +310,35 @@ pub struct Shown {
 }
 
 /// What one layer shows while the timeline plays.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct LayerPlan {
     /// Layer index.
     pub layer: usize,
+    /// The clip on top (the one that started last).
     pub shown: Option<Shown>,
+    /// While two clips overlap: the earlier one, under `shown`.
+    pub under: Option<Shown>,
+    /// The next clip to start within [`PREOPEN_SECS`] (when nothing else
+    /// starts sooner), to open ahead; `source_time` = its in point.
+    pub next: Option<Shown>,
+}
+
+/// How far ahead a clip's file is opened, so its first frame is there when
+/// it starts.
+pub const PREOPEN_SECS: f64 = 0.75;
+
+/// An overlap drawn as the top clip over the one under it, each at its fade
+/// gain: (share of the top clip in the mix 0..1, opacity of the mix 0..1).
+/// The top clip covers `top` of the picture and the under clip what's left
+/// of `under`, so with no fades the top clip covers the other one, and a
+/// fade-in on the top clip as long as the overlap is a clean dissolve.
+pub fn overlap_mix(under: f64, top: f64) -> (f64, f64) {
+    let (u, t) = (under.clamp(0.0, 1.0), top.clamp(0.0, 1.0));
+    let total = t + u * (1.0 - t);
+    if total <= 1e-9 {
+        return (1.0, 0.0);
+    }
+    (t / total, total)
 }
 
 /// The timeline's transport: playing or not, and the playhead.
@@ -556,15 +580,33 @@ impl Timeline {
             let Some(layer) = tr.layer.and_then(&layer_index) else {
                 continue;
             };
-            let shown = tr.at(t).last().map(|a| Shown {
+            let act = tr.at(t);
+            let as_shown = |a: &Active| Shown {
                 clip: tr.clips[a.clip].id,
                 source_time: a.source_time,
                 gain: a.gain,
-            });
+            };
+            let mine = LayerPlan {
+                layer,
+                shown: act.last().map(as_shown),
+                under: (act.len() >= 2).then(|| as_shown(&act[act.len() - 2])),
+                next: tr
+                    .clips
+                    .iter()
+                    .find(|c| c.start > t && c.start <= t + PREOPEN_SECS)
+                    .map(|c| Shown {
+                        clip: c.id,
+                        source_time: c.in_point,
+                        gain: 0.0,
+                    }),
+            };
             match out.iter_mut().find(|p| p.layer == layer) {
-                Some(p) if p.shown.is_none() => p.shown = shown,
-                Some(_) => {}
-                None => out.push(LayerPlan { layer, shown }),
+                Some(p) if p.shown.is_none() => {
+                    let next = p.next.or(mine.next);
+                    *p = LayerPlan { next, ..mine };
+                }
+                Some(p) => p.next = p.next.or(mine.next),
+                None => out.push(mine),
             }
         }
         out
@@ -959,14 +1001,39 @@ mod tests {
         assert_eq!(p.len(), 2, "muted and layerless tracks leave layers alone: {p:?}");
         assert_eq!(p[0].layer, 0);
         assert_eq!(p[0].shown.map(|s| s.clip), Some(a1));
-        assert_eq!(p[1], LayerPlan { layer: 1, shown: None }, "nothing there: cleared");
+        assert_eq!((p[1].layer, p[1].shown), (1, None), "nothing there: cleared");
         let p = tl.plan(5.0, index);
         let s = p[0].shown.unwrap();
         assert_eq!(s.clip, a2, "the later clip of an overlap");
         assert!(close(s.source_time, 1.0) && close(s.gain, 0.5));
+        assert_eq!(p[0].under, None, "a1 ended at 5");
+        let p = tl.plan(4.5, index);
+        assert_eq!(p[0].shown.map(|s| s.clip), Some(a2));
+        assert_eq!(p[0].under.map(|u| u.clip), Some(a1), "the earlier one under it");
+        assert_eq!(tl.plan(2.0, index)[0].under, None);
+        // Opening ahead: a2 starts at 4.
+        assert_eq!(tl.plan(3.5, index)[0].next.map(|n| n.clip), Some(a2));
+        assert_eq!(tl.plan(3.0, index)[0].next, None, "too early");
+        // Layer 2's clip starts at 10: its empty layer still learns about it.
+        assert!(tl.plan(9.5, index)[1].next.is_some());
         let p = tl.plan(12.0, index);
         assert_eq!(p[0].shown.map(|s| s.clip), Some(c1), "the second track fills the gap");
         assert!(p[1].shown.is_some());
+    }
+
+    #[test]
+    fn overlap_mixing() {
+        let close2 = |(a, b): (f64, f64), (c, d): (f64, f64)| close(a, c) && close(b, d);
+        assert!(close2(overlap_mix(1.0, 1.0), (1.0, 1.0)), "no fades: the top covers");
+        assert!(close2(overlap_mix(1.0, 0.25), (0.25, 1.0)), "dissolve: full opacity");
+        assert!(
+            close2(overlap_mix(0.0, 0.5), (1.0, 0.5)),
+            "over nothing: fades from black"
+        );
+        assert!(close2(overlap_mix(0.5, 0.0), (0.0, 0.5)));
+        assert!(close2(overlap_mix(0.0, 0.0), (1.0, 0.0)));
+        let (k, o) = overlap_mix(0.5, 0.5);
+        assert!(close(o, 0.75) && close(k, 0.5 / 0.75));
     }
 
     #[test]

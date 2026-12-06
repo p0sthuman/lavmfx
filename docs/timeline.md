@@ -1,8 +1,8 @@
 # Show timeline: design
 
-Status: model (18a) and engine (18b) built; overlap mixing and opening
-clips early are 18b2. Panel, parameter animation and show rendering follow
-in steps 18c–18e (`docs/feature-roadmap.md`).
+Status: model (18a) and engine (18b, 18b2) built. Panel, parameter
+animation and show rendering follow in steps 18c–18e
+(`docs/feature-roadmap.md`).
 
 ## What it is for
 
@@ -61,10 +61,12 @@ Composition.timeline: Timeline          saved only when it has tracks or marks
   the grid by its id, with that clip's effects, mask and settings, so a look
   built in the grid can be put on the timeline as it is. `Generator` plays a
   source (Gradient, Solid Color, …) with default settings.
-- **Overlaps are crossfades.** Clips on one track may overlap. While they
-  do, both show, each at its fade gain. At most two clips show at a time
-  (the two that started last). That fits the layer's second slot, which
-  the loop crossfade (step 5b) already mixes.
+- **Overlaps mix.** Clips on one track may overlap. While they do, the
+  later clip is drawn over the earlier one, each at its fade gain. With no
+  fades the later clip simply covers the earlier one. For a clean dissolve,
+  give the later clip a fade-in as long as the overlap. At most two clips
+  show at a time (the two that started last). The earlier clip plays on in
+  the layer's second slot, which the loop crossfade (step 5b) also uses.
 - **Fades** fade the clip's opacity and its sound from 0 and back to 0.
   When the fade-in and fade-out together are longer than the clip, both
   shrink in proportion.
@@ -131,9 +133,14 @@ layer once each time it comes up. A clip that has ended, or a grid clip
 someone triggers on that layer by hand, isn't restarted every frame. A seek
 or loop wrap starts the clips again.
 
-Still to do (18b2): mixing both clips of an overlap (today the later one
-shows), and opening the next clip about 0.75 s before it starts, the way
-folder clips (step 6b) open their next item, so cuts land on time.
+While clips overlap (18b2), the earlier clip moves to the layer's outgoing
+slot and keeps following show time. `timeline::overlap_mix` turns the two
+fade gains into the transition's mix and the layer's opacity. The sound of
+the earlier clip plays at its gain times what the later clip leaves of it.
+A timeline clip that leaves without an overlap is cut: the timeline's fades
+shape the show, not the layer's transition. The next clip's file is opened
+0.75 s before it starts, the way folder clips (step 6b) open their next
+item, and starts from that player, so cuts land on time.
 
 Control addresses: `/composition/timeline/play`, `stop`, `toggle`,
 `restart` (back to 0, or to the loop region's start while looping) and
