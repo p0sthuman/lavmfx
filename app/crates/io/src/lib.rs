@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 
 pub mod dmx;
 pub mod ffgl;
+pub mod gamepad;
 pub mod link;
 pub mod mdns;
 pub mod midi;

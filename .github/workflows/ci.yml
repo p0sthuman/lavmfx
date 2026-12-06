@@ -39,7 +39,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             build-essential pkg-config cmake clang libclang-dev \
-            libasound2-dev libpipewire-0.3-dev libspa-0.2-dev \
+            libasound2-dev libpipewire-0.3-dev libspa-0.2-dev libudev-dev \
             mesa-vulkan-drivers libvulkan1 libegl1 libegl-dev libgl-dev libglew-dev
           # No libva on purpose: the bundled FFmpeg aborts when it tries VAAPI
           # without it, so the decode tests here check that the app doesn't.

@@ -6,7 +6,7 @@ ARG RUST_VERSION=1.100.0
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends \
         ca-certificates curl build-essential pkg-config cmake clang libclang-dev \
-        libasound2-dev libpipewire-0.3-dev libspa-0.2-dev \
+        libasound2-dev libpipewire-0.3-dev libspa-0.2-dev libudev-dev \
         binutils file patchelf \
     && rm -rf /var/lib/apt/lists/*
 # The pipewire / libspa crates need PipeWire >= 1.0 HEADERS (inline helpers,

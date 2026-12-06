@@ -87,7 +87,7 @@ hardware). Ask, record the answer under the step, then go.
 
 ### 15. Game controller input
 - [x] Gate: `gilrs` approved (2026-12-06).
-- [ ] Gamepad axes / buttons as learn targets, like MIDI (`crates/io/src/` new `gamepad.rs`, mapping table in control). Tests: mapping logic without hardware.
+- [x] (2026-12-06, `feat/15-gamepad`; mapping logic in `crates/core/src/gamepad.rs` (`PadShortcut`, `PadState`, `learn_mode`: buttons press commands / flip parameters, analog triggers set a parameter, sticks nudge it while held at 0.5 / s with a 0.15 dead zone; clip `connect` gets the release); device side `crates/io/src/gamepad.rs` on `gilrs` 0.11 (MIT / Apache; links the system libudev on Linux, so `libudev-dev` joined CI, the portable container and the build docs); `Shortcuts.pads`, Shortcuts › Edit Gamepad… (Ctrl+G); pads are only opened while a gamepad shortcut exists or its learn mode is open) Gamepad axes / buttons as learn targets, like MIDI (`crates/io/src/` new `gamepad.rs`, mapping table in control). Tests: mapping logic without hardware.
 
 ### 16. Stream Deck
 - [x] Gate: `hidapi` not approved (2026-12-06): the step goes to STATUS.md › Deferred backlog.

@@ -135,7 +135,7 @@ outputs (Preferences › NDI).
 ## Build from source
 
 You need Rust 1.95 or newer, a C/C++ compiler, CMake, clang (for bindgen), and
-the development files of FFmpeg 8 or 9, PipeWire and ALSA (Linux).
+the development files of FFmpeg 8 or 9, PipeWire, ALSA and udev (Linux).
 
 ```sh
 cd app

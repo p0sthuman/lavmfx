@@ -21,6 +21,7 @@ pub mod effects;
 pub mod ffgl;
 pub mod fft;
 pub mod folder;
+pub mod gamepad;
 pub mod grid;
 pub mod groups;
 pub mod history;
