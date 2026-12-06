@@ -11,6 +11,8 @@ pub struct HttpRequest {
     pub method: String,
     /// Path without the query string.
     pub path: String,
+    /// What follows the `?` (empty when there is none).
+    pub query: String,
     pub body: String,
     /// Sent from this computer (a loopback address).
     pub local: bool,
@@ -93,11 +95,15 @@ fn serve(mut rq: tiny_http::Request, tx: &Sender<HttpRequest>) {
     }
     let mut body = String::new();
     let _ = rq.as_reader().read_to_string(&mut body);
-    let path = rq.url().split('?').next().unwrap_or("/").to_owned();
+    let (path, query) = match rq.url().split_once('?') {
+        Some((p, q)) => (p.to_owned(), q.to_owned()),
+        None => (rq.url().to_owned(), String::new()),
+    };
     let (reply, wait) = channel();
     let req = HttpRequest {
         method: rq.method().as_str().to_ascii_uppercase(),
         path,
+        query,
         body,
         local: rq.remote_addr().is_some_and(|a| a.ip().to_canonical().is_loopback()),
         reply,

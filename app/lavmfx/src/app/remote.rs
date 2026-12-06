@@ -25,6 +25,9 @@ pub struct Remote {
     osc_out: Option<OscOutput>,
     web_cfg: Option<Webserver>,
     web: Option<WebServer>,
+    /// mDNS announcement of OSC Query, and the (HTTP port, OSC port) it was made for.
+    announce: Option<lavmfx_io::mdns::Announce>,
+    announce_cfg: Option<(u16, Option<u16>)>,
     /// Param addresses controllers have used (fed back too).
     watched: BTreeSet<String>,
     /// Last value sent per address.
@@ -52,6 +55,26 @@ pub struct Remote {
     /// composition's chase effects, see `tablet::chase_effects`); `None` =
     /// the first one that isn't bypassed.
     pub chase_pick: Option<usize>,
+}
+
+/// `%20` and the like in a URL path turned back into characters.
+fn url_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        let hex = |c: u8| (c as char).to_digit(16);
+        if b[i] == b'%'
+            && let (Some(h), Some(l)) = (b.get(i + 1).and_then(|&c| hex(c)), b.get(i + 2).and_then(|&c| hex(c)))
+        {
+            out.push((h * 16 + l) as u8);
+            i += 3;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// Readable bind failure ("port 8080 is already used by another program…").
@@ -201,7 +224,52 @@ impl LavmfxApp {
             if let Some(e) = r.web_status.strip_prefix("Error: ") {
                 self.status = e.to_owned();
             }
-            self.remote.web_cfg = Some(w);
+            self.remote.web_cfg = Some(w.clone());
+            self.remote.announce_cfg = None; // the status line was rebuilt
+        }
+        // OSC Query on the network: needs the webserver running.
+        let osc_port = self.prefs.osc.input.then_some(self.prefs.osc.in_port);
+        let want = (self.remote.web.is_some() && w.announce).then_some((w.port, osc_port));
+        if self.remote.announce_cfg != want || (want.is_none() && self.remote.announce.is_some()) {
+            let r = &mut self.remote;
+            r.announce = None;
+            if let Some((http, osc)) = want {
+                match lavmfx_io::mdns::Announce::start("LAVMFX", http, osc) {
+                    Ok(a) => {
+                        r.announce = Some(a);
+                        r.web_status += ", OSC Query announced on the network";
+                    }
+                    Err(e) => r.web_status += &format!(", Error: {e}"),
+                }
+                log::info!("Webserver: {}", r.web_status);
+            }
+            r.announce_cfg = want;
+        }
+    }
+
+    /// OSC Query (`GET /`, `/composition/…`, `?HOST_INFO`, `?VALUE` …): the
+    /// OSC address tree as JSON ([`lavmfx_core::oscquery`]).
+    fn osc_query(&mut self, r: HttpRequest) {
+        use lavmfx_core::oscquery;
+        let query = r.query.split('&').next().unwrap_or("").to_owned();
+        if query.eq_ignore_ascii_case("HOST_INFO") {
+            r.json(&oscquery::host_info("LAVMFX", self.prefs.osc.in_port));
+            return;
+        }
+        let path = url_decode(&r.path);
+        let tree = oscquery::tree(&self.comp);
+        let Some(node) = oscquery::node(&tree, &path) else {
+            r.respond(404, "text/plain", b"no such OSC address".to_vec());
+            return;
+        };
+        if query.is_empty() {
+            r.json(node);
+        } else {
+            match oscquery::attribute(node, &query) {
+                Some(v) => r.json(&v),
+                // An attribute this node doesn't have.
+                None => r.respond(204, "text/plain", Vec::new()),
+            }
         }
     }
 
@@ -306,6 +374,10 @@ impl LavmfxApp {
     // ------------------------------------------------------------------ REST
 
     fn rest(&mut self, r: HttpRequest) {
+        if r.method == "GET" && (r.path == "/" || r.path.starts_with("/composition")) {
+            self.osc_query(r);
+            return;
+        }
         let Some(path) = r.path.strip_prefix("/api/v1").map(str::to_owned) else {
             r.respond(404, "text/plain", b"not found".to_vec());
             return;

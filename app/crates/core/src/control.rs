@@ -665,19 +665,26 @@ fn effect_segment(names: &[&str], i: usize) -> Option<String> {
 }
 
 fn walk_ids(v: &J, path: String, out: &mut std::collections::HashMap<crate::Id, String>) {
+    walk_params(v, path, &mut |path, p| {
+        if let Some(id) = p.get("id").and_then(J::as_u64) {
+            out.insert(id as crate::Id, path);
+        }
+    });
+}
+
+/// Every parameter in `v` (composition JSON) with its control address.
+pub(crate) fn walk_params(v: &J, path: String, f: &mut dyn FnMut(String, &J)) {
     match v {
         J::Object(m) => {
             if is_param_json(v) {
-                if let Some(id) = m.get("id").and_then(J::as_u64) {
-                    out.insert(id as crate::Id, path);
-                }
+                f(path, v);
                 return;
             }
             for (k, x) in m {
                 if k == "drive" || k == "view" {
                     continue;
                 }
-                walk_ids(x, format!("{path}/{}", norm(k)), out);
+                walk_params(x, format!("{path}/{}", norm(k)), f);
             }
         }
         J::Array(a) => {
@@ -689,7 +696,7 @@ fn walk_ids(v: &J, path: String, out: &mut std::collections::HashMap<crate::Id, 
                     }
                     _ => (i + 1).to_string(),
                 };
-                walk_ids(e, format!("{path}/{seg}"), out);
+                walk_params(e, format!("{path}/{seg}"), f);
             }
         }
         _ => {}

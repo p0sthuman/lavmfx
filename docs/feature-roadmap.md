@@ -83,7 +83,7 @@ hardware). Ask, record the answer under the step, then go.
 
 ### 14. OSC Query
 - [x] Gate: `mdns-sd` approved (2026-12-06).
-- [ ] Serve the OSC Query JSON tree (from the control addresses in `crates/core/src/control.rs`) on the REST server (`crates/io/src/web.rs`); `HOST_INFO`; optional mDNS `_oscjson._tcp`. Test: JSON shape for a small composition.
+- [x] (2026-12-06, `feat/14-osc-query`; `crates/core/src/oscquery.rs`: tree from the param walk (`control::walk_params`, shared with `param_addresses`) plus action addresses (columns, layers, filled clip slots, tempo tap / resync…); range params as 0..1 with the real range in DESCRIPTION, choices by index, booleans T / F, strings / colours s, events write-only; `node`, `attribute`, `host_info`. Webserver: `GET /` and `/composition/…` answer OSC Query (`?HOST_INFO`, `?VALUE` etc.; 404 unknown address, 204 missing attribute); `HttpRequest.query` added. mDNS via `mdns-sd` 0.22 (deps MIT / Apache / BSD-3): `_oscjson._tcp` + `_osc._udp` when Preferences › Webserver › Announce is on (default off). Test: every read-write leaf reads back through `control::read`) Serve the OSC Query JSON tree (from the control addresses in `crates/core/src/control.rs`) on the REST server (`crates/io/src/web.rs`); `HOST_INFO`; optional mDNS `_oscjson._tcp`. Test: JSON shape for a small composition.
 
 ### 15. Game controller input
 - [x] Gate: `gilrs` approved (2026-12-06).
