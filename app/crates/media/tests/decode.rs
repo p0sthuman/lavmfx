@@ -190,7 +190,8 @@ fn h264_hwaccel_if_available() {
     eprintln!("decode path: {}", d.info().decode_path);
     let frames = all_frames(&mut d);
     assert_eq!(frames.len(), 64);
-    if d.info().decode_path != "software" {
+    // A hw device that opened but couldn't decode (sleeping GPU) is relabelled.
+    if !d.info().decode_path.starts_with("software") {
         assert_eq!(frames[0].format, FrameFormat::Nv12);
     }
 }

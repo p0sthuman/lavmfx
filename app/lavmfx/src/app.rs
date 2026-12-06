@@ -2418,7 +2418,7 @@ impl LavmfxApp {
             }
             Some(ClipSource::Generator(_)) => lavmfx_render::LayerInput::Clear,
             Some(ClipSource::Effect) => lavmfx_render::LayerInput::Below,
-            Some(ClipSource::Ndi(_) | ClipSource::Share(_) | ClipSource::Capture(_)) | None => {
+            Some(ClipSource::Ndi(_) | ClipSource::Share(_) | ClipSource::Capture(_) | ClipSource::Folder(_)) | None => {
                 lavmfx_render::LayerInput::Frame
             }
         }
@@ -5340,6 +5340,7 @@ fn clip_slot(
             lavmfx_core::sources::ClipSource::Ndi(_) => "NDI",
             lavmfx_core::sources::ClipSource::Share(_) => lavmfx_media::share::backend(),
             lavmfx_core::sources::ClipSource::Capture(_) => "CAMERA",
+            lavmfx_core::sources::ClipSource::Folder(_) => "FOLDER",
         };
         p.text(
             pick_rect.center(),
