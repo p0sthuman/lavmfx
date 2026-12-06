@@ -12,6 +12,7 @@ use lavmfx_core::fft::{BANDS, Spectrum};
 use lavmfx_core::timecode::{Fps, LtcDecoder, Reading, SharedTimecode};
 
 use crate::analyzer::{ChannelAnalyzers, MAX_CHANNELS};
+use crate::beat::SharedBeat;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct DeviceInfo {
@@ -125,6 +126,8 @@ pub struct InputTap {
     pub spectrum: Arc<SharedSpectrum>,
     /// Each input channel's spectrum (up to [`MAX_CHANNELS`]), while FFT is on.
     pub channel_spectra: Arc<Vec<SharedSpectrum>>,
+    /// Beat detection on the FFT input (onsets, tempo), while FFT is on.
+    pub beat: Arc<SharedBeat>,
     /// Decoded LTC of SMPTE 1 / SMPTE 2.
     pub timecode: [Arc<SharedTimecode>; 2],
     gain: Arc<AtomicU32>,
@@ -141,6 +144,7 @@ impl InputTap {
         let channels = sc.channels();
         let sample_rate = sc.sample_rate();
         let spectrum = Arc::new(SharedSpectrum::default());
+        let beat = Arc::new(SharedBeat::default());
         let channel_spectra: Arc<Vec<SharedSpectrum>> = Arc::new(
             (0..(channels as usize).min(MAX_CHANNELS))
                 .map(|_| SharedSpectrum::default())
@@ -162,6 +166,7 @@ impl InputTap {
                 fps: cfg.ltc_fps,
                 spectrum: spectrum.clone(),
                 channel_spectra: channel_spectra.clone(),
+                beat: beat.clone(),
                 timecode: timecode.clone(),
                 gain: gain.clone(),
                 noise: noise.clone(),
@@ -195,6 +200,7 @@ impl InputTap {
             _stream: stream,
             spectrum,
             channel_spectra,
+            beat,
             timecode,
             gain,
             noise,
@@ -222,6 +228,7 @@ struct Tap {
     fps: Fps,
     spectrum: Arc<SharedSpectrum>,
     channel_spectra: Arc<Vec<SharedSpectrum>>,
+    beat: Arc<SharedBeat>,
     timecode: [Arc<SharedTimecode>; 2],
     gain: Arc<AtomicU32>,
     noise: Arc<AtomicU32>,
@@ -276,6 +283,9 @@ where
                 an.push_interleaved(&buf, channels, ch);
                 if an.mixed.take_fresh() {
                     tap.spectrum.store(an.mixed.spectrum());
+                    if let Some(b) = an.mixed.beat() {
+                        tap.beat.store(b);
+                    }
                 }
                 for (a, out) in an.channels.iter_mut().zip(tap.channel_spectra.iter()) {
                     if a.take_fresh() {

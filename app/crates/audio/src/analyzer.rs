@@ -5,6 +5,8 @@
 use std::sync::Arc;
 
 use lavmfx_core::fft::{self, BANDS, Spectrum};
+
+use crate::beat::BeatDetector;
 use realfft::num_complex::Complex;
 use realfft::{RealFftPlanner, RealToComplex};
 
@@ -56,6 +58,9 @@ pub struct Analyzer {
     floor: [f32; BANDS],
     spectrum: Spectrum,
     fresh: bool,
+    /// Beat detection on every spectrum (the mixed input only).
+    beat: Option<BeatDetector>,
+    sample_rate: u32,
 }
 
 impl Analyzer {
@@ -99,6 +104,8 @@ impl Analyzer {
             floor: [0.0; BANDS],
             spectrum: fft::SILENT,
             fresh: false,
+            beat: None,
+            sample_rate: sample_rate.max(1),
         }
     }
 
@@ -159,6 +166,9 @@ impl Analyzer {
             self.spectrum[i] = self.denoise(i, a);
         }
         self.next_sub_window();
+        if let Some(b) = &mut self.beat {
+            b.push(&self.spectrum);
+        }
         self.fresh = true;
     }
 
@@ -204,6 +214,17 @@ impl Analyzer {
         &self.spectrum
     }
 
+    /// Run beat detection on every spectrum from now on (allocates once).
+    pub fn enable_beat(&mut self) {
+        if self.beat.is_none() {
+            self.beat = Some(BeatDetector::new(self.sample_rate as f64 / HOP as f64));
+        }
+    }
+
+    pub fn beat(&self) -> Option<&BeatDetector> {
+        self.beat.as_ref()
+    }
+
     /// True once after each new analysis.
     pub fn take_fresh(&mut self) -> bool {
         std::mem::take(&mut self.fresh)
@@ -222,8 +243,10 @@ pub struct ChannelAnalyzers {
 
 impl ChannelAnalyzers {
     pub fn new(sample_rate: u32, channels: usize) -> Self {
+        let mut mixed = Analyzer::new(sample_rate);
+        mixed.enable_beat();
         Self {
-            mixed: Analyzer::new(sample_rate),
+            mixed,
             channels: (0..channels.min(MAX_CHANNELS))
                 .map(|_| Analyzer::new(sample_rate))
                 .collect(),
