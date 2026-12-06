@@ -5,7 +5,7 @@ use std::time::Instant;
 
 use eframe::egui::{self, Key};
 use lavmfx_core::Id;
-use lavmfx_core::control::{self, Action, Outcome, Selection, Value};
+use lavmfx_core::control::{self, Action, CueTarget, Outcome, Selection, Value};
 
 use super::LavmfxApp;
 
@@ -412,7 +412,87 @@ impl LavmfxApp {
                 }
             }
             Action::Resync => self.resync(),
+            Action::JumpCue { layer, column, cue } => self.jump_cue(layer, column, cue),
+            Action::SetCue { layer, column, cue } => self.set_cue_here(layer, column, cue),
         }
+    }
+
+    /// The clip a cue command means: `column`, or the layer's playing clip.
+    fn cue_clip(&self, layer: usize, column: Option<usize>) -> Option<usize> {
+        column.or_else(|| {
+            let pb = self.playing.get(layer)?.as_ref()?;
+            (pb.slot.deck == self.comp.active_deck()).then_some(pb.slot.col)
+        })
+    }
+
+    /// Where clip (layer, column) is in its file, when it's the one playing.
+    fn playing_offset(&self, layer: usize, column: usize) -> Option<f64> {
+        let pb = self.playing.get(layer)?.as_ref()?;
+        let clip = self.comp.layers.get(layer)?.clips.get(column)?;
+        (pb.slot.clip == clip.id && pb.slot.deck == self.comp.active_deck()).then(|| pb.offset())
+    }
+
+    /// Jump to a cue. A clip that isn't playing starts first, then jumps.
+    fn jump_cue(&mut self, layer: usize, column: Option<usize>, cue: CueTarget) {
+        let Some(col) = self.cue_clip(layer, column) else {
+            return;
+        };
+        let Some(clip) = self.comp.layers.get(layer).and_then(|l| l.clips.get(col)) else {
+            return;
+        };
+        let pos = self.playing_offset(layer, col);
+        let t = match cue {
+            CueTarget::Index(i) => clip.cues.get(i),
+            CueTarget::Next => clip.next_cue(pos.unwrap_or(f64::NEG_INFINITY)),
+            CueTarget::Prev => clip.prev_cue(pos.unwrap_or(f64::INFINITY)),
+        }
+        .map(|c| c.time);
+        let Some(t) = t else { return };
+        if pos.is_some() {
+            if let Some(pb) = self.playing.get_mut(layer).and_then(Option::as_mut) {
+                pb.scrub_to(t);
+            }
+        } else {
+            let id = clip.id;
+            self.trigger(layer, col);
+            self.cue_seek.push((layer, id, t, Instant::now()));
+        }
+    }
+
+    /// Set a cue at the playhead of the playing clip (a new one when `cue`
+    /// is None or past the last).
+    fn set_cue_here(&mut self, layer: usize, column: Option<usize>, cue: Option<usize>) {
+        let Some(col) = self.cue_clip(layer, column) else {
+            return;
+        };
+        let Some(pos) = self.playing_offset(layer, col) else {
+            return;
+        };
+        let clip = &mut self.comp.layers[layer].clips[col];
+        match cue.filter(|&i| i < clip.cues.len()) {
+            Some(i) => {
+                clip.set_cue(i, pos);
+            }
+            None => {
+                clip.add_cue(pos);
+            }
+        }
+    }
+
+    /// Jumps waiting for their clip to start (see `jump_cue`).
+    pub(super) fn tick_cue_seek(&mut self) {
+        if self.cue_seek.is_empty() {
+            return;
+        }
+        let mut wait = Vec::new();
+        for (li, id, t, since) in std::mem::take(&mut self.cue_seek) {
+            match self.playing.get_mut(li).and_then(Option::as_mut) {
+                Some(pb) if pb.slot.clip == id => pb.scrub_to(t),
+                _ if since.elapsed() < CUE_SEEK_WAIT => wait.push((li, id, t, since)),
+                _ => {}
+            }
+        }
+        self.cue_seek = wait;
     }
 
     /// Keyboard shortcuts (not while a text field has focus or keys are being learnt).
@@ -881,6 +961,8 @@ impl LavmfxApp {
     }
 }
 
+/// A cue jump that had to start its clip gives up after this.
+const CUE_SEEK_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 /// Autopilot On beat: beats after the bar to wait for a detected beat before
 /// changing anyway.
 const BEAT_WAIT_BEATS: f64 = 4.0;
