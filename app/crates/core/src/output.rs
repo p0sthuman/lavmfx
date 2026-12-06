@@ -375,6 +375,9 @@ pub struct Slice {
     pub polygon: Option<Polygon>,
     /// Input Source: the composition, or one layer / group's result.
     pub input_source: crate::sources::RouteTarget,
+    /// Bezier masks on the input (several; feathered), drawn in order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bezier_masks: Vec<crate::bezier_mask::BezierMask>,
 }
 
 impl Default for Slice {
@@ -395,6 +398,7 @@ impl Default for Slice {
             input_mask: None,
             polygon: None,
             input_source: Default::default(),
+            bezier_masks: Vec::new(),
         }
     }
 }
@@ -934,7 +938,21 @@ impl Slice {
     /// Input mask outline on the screen, edges subdivided so they follow the warp.
     pub fn input_mask_on_screen(&self) -> Option<Vec<Pt>> {
         let m = self.input_mask.as_ref().filter(|m| m.enabled)?;
-        let o = m.outline();
+        self.input_outline_on_screen(&m.outline())
+    }
+
+    /// Enabled Bezier masks on the screen: (outline, mode, feather px).
+    pub fn bezier_masks_on_screen(&self) -> Vec<(Vec<Pt>, crate::bezier_mask::MaskMode, f32)> {
+        self.bezier_masks
+            .iter()
+            .filter(|m| m.enabled)
+            .filter_map(|m| Some((self.input_outline_on_screen(&m.outline())?, m.mode, m.feather)))
+            .collect()
+    }
+
+    /// An outline in composition pixels on the screen, edges subdivided so
+    /// they follow the warp.
+    pub fn input_outline_on_screen(&self, o: &[Pt]) -> Option<Vec<Pt>> {
         if o.len() < 3 {
             return None;
         }

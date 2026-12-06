@@ -71,7 +71,7 @@ hardware). Ask, record the answer under the step, then go.
 - [x] (2026-12-06, `feat/10-svg-import`; `lavmfx_project::svg::import_svg` (usvg 0.50 without text / fonts: transforms applied, curves flattened to 1/2000 of the drawing, every closed subpath a polygon, fitted with aspect) + `largest`; Advanced Output › + › SVG › Slices… / Masks…, Input Mask › SVG…) Parse SVG paths, flatten curves, make polygon slices or input masks (`crates/project/src/screens.rs`, `app/screens_ui.rs` import button). Tests: square / circle / compound path → polygon points.
 
 ### 11. Bezier masks and mesh warp
-- [ ] 11a Bezier masks per slice (several, feather) (`crates/render/src/slices.rs`, `screens_ui`). Render test via `test_gpu::gpu()`.
+- [x] (2026-12-06, `feat/11a-bezier-masks`; `core::bezier_mask` (`BezierMask` anchors + handles, Add / Subtract, feather; `feather_mesh` = triangulated shape at coverage 1 + outward ring to 0), `Slice::bezier_masks`; render `ScreenOp::MaskKey` draws coverage into the key texture (max / min blending), the slice reads it as alpha; Input tab › Bezier Masks rows + canvas editing of anchors / handles) 11a Bezier masks per slice (several, feather) (`crates/render/src/slices.rs`, `screens_ui`). Render test via `test_gpu::gpu()`.
 - [ ] 11b Bezier mesh warp (any grid size, curved handles) on output slices.
 
 ### 12. Stackable clips

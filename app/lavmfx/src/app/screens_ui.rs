@@ -63,6 +63,9 @@ enum PolyT {
     PolyOut(usize),
     /// Polygon slice input points.
     PolyIn(usize),
+    /// Bezier mask `.1` of slice `.0` (Input tab): anchors, then the in
+    /// handles, then the out handles (absolute composition px).
+    Bezier(usize, usize),
 }
 
 /// What the pen tool is drawing.
@@ -138,6 +141,8 @@ pub struct Editor {
     pen: Option<(PenFor, Vec<Pt>)>,
     /// Points of the mask / polygon when its drag started.
     grab_poly: Option<(PolyT, Vec<Pt>)>,
+    /// (slice, Bezier mask) being edited on the Input tab.
+    bmask: Option<(usize, usize)>,
     /// Loaded input guide (path, texture).
     guide: Option<(String, egui::TextureHandle)>,
     help: HelpArea,
@@ -227,6 +232,7 @@ impl Editor {
             list_marquee: None,
             pen: None,
             grab_poly: None,
+            bmask: None,
             guide: None,
             help: HelpArea::None,
             snap_mark: None,
@@ -1580,13 +1586,39 @@ impl LavmfxApp {
                     col,
                 );
             }
-        } else if let Some(m) = ed.slice.and_then(|li| screen.slices[li].input_mask.as_ref()) {
-            let col = if m.enabled { pal.pending } else { pal.text_weak };
-            let o = m.outline();
-            p.add(egui::Shape::closed_line(
-                o.iter().map(|&q| to(q)).collect(),
-                Stroke::new(2.0, col),
-            ));
+        } else if let Some(sl) = ed.slice.and_then(|li| screen.slices.get(li)) {
+            if let Some(m) = &sl.input_mask {
+                let col = if m.enabled { pal.pending } else { pal.text_weak };
+                let o = m.outline();
+                p.add(egui::Shape::closed_line(
+                    o.iter().map(|&q| to(q)).collect(),
+                    Stroke::new(2.0, col),
+                ));
+            }
+            // Bezier masks: outline (dashed look for Subtract), handles of the edited one.
+            for (mi, m) in sl.bezier_masks.iter().enumerate() {
+                let sel = ed.bmask == ed.slice.map(|li| (li, mi));
+                let col = if m.enabled { pal.pending } else { pal.text_weak };
+                let o: Vec<Pos2> = m.outline().iter().map(|&q| to(q)).collect();
+                let w = if sel { 2.5 } else { 1.2 };
+                if m.mode == lavmfx_core::bezier_mask::MaskMode::Subtract {
+                    let mut closed = o.clone();
+                    closed.extend(o.first().copied());
+                    p.extend(egui::Shape::dashed_line(&closed, Stroke::new(w, col), 6.0, 4.0));
+                } else {
+                    p.add(egui::Shape::closed_line(o, Stroke::new(w, col)));
+                }
+                if sel {
+                    for b in &m.points {
+                        for h in [b.hin, b.hout].into_iter().filter(|h| *h != [0.0, 0.0]) {
+                            p.line_segment(
+                                [to(b.at), to([b.at[0] + h[0], b.at[1] + h[1]])],
+                                Stroke::new(1.0, pal.accent_dim),
+                            );
+                        }
+                    }
+                }
+            }
         }
 
         // What the point handles edit besides the quad.
@@ -1597,6 +1629,13 @@ impl LavmfxApp {
             } else {
                 PolyT::PolyOut(li)
             }),
+            (Tab::Input, None, Some(li))
+                if ed
+                    .bmask
+                    .is_some_and(|(l, m)| l == li && m < screen.slices[li].bezier_masks.len()) =>
+            {
+                ed.bmask.map(|(_, m)| PolyT::Bezier(li, m))
+            }
             (Tab::Input, None, Some(li)) if screen.slices[li].input_mask.is_some() => Some(PolyT::InMask(li)),
             _ => None,
         };
@@ -1666,11 +1705,20 @@ impl LavmfxApp {
             }
         }
         if let Some(t) = poly_t.filter(|_| !poly_box) {
-            for (i, pt) in get_poly(screen, t).into_iter().enumerate() {
-                handles.push((Grab::Poly(i), to(pt)));
+            let pts = get_poly(screen, t);
+            // Bezier: handles that sit on their anchor (corners) aren't shown.
+            let anchors = match t {
+                PolyT::Bezier(..) => pts.len() / 3,
+                _ => pts.len(),
+            };
+            for (i, pt) in pts.iter().enumerate() {
+                if i >= anchors && pts[i % anchors] == *pt {
+                    continue;
+                }
+                handles.push((Grab::Poly(i), to(*pt)));
             }
         }
-        let is_mask = matches!(poly_t, Some(PolyT::OutMask(_) | PolyT::InMask(_)));
+        let is_mask = matches!(poly_t, Some(PolyT::OutMask(_) | PolyT::InMask(_) | PolyT::Bezier(..)));
         for r in &rings {
             p.circle_stroke(*r, (RING.0 + RING.1) * 0.5, Stroke::new(1.5, pal.accent_dim));
         }
@@ -1724,7 +1772,7 @@ impl LavmfxApp {
             };
             for (li, sl) in screen.slices.iter().enumerate() {
                 // The slice being edited doesn't snap to itself (its input mask may).
-                if Some(li) == ed.slice && !pen && !matches!(poly_t, Some(PolyT::InMask(_))) {
+                if Some(li) == ed.slice && !pen && !matches!(poly_t, Some(PolyT::InMask(_) | PolyT::Bezier(..))) {
                     continue;
                 }
                 add(slice_pts(sl), slice_outline(sl));
@@ -2071,6 +2119,7 @@ impl LavmfxApp {
                                 }
                             }
                             pts[i] = c;
+                            carry_handles(t, &start, &mut pts, dd, &ed.points, i);
                         } else {
                             let (dd, mk) = match &snap {
                                 Some(s) => s.delta(&start, d),
@@ -2264,11 +2313,18 @@ impl LavmfxApp {
                     }
                     changed = true;
                 } else if let Some(t) = poly_t.filter(|_| poly_edit || !picked_poly.is_empty()) {
-                    let mut pts = get_poly(screen, t);
+                    let start = get_poly(screen, t);
+                    let mut pts = start.clone();
                     for (i, p) in pts.iter_mut().enumerate() {
                         if picked_poly.is_empty() || picked_poly.contains(&i) {
                             p[0] += d[0];
                             p[1] += d[1];
+                        }
+                    }
+                    if !picked_poly.is_empty() {
+                        let picked: Vec<Grab> = picked_poly.iter().map(|&i| Grab::Poly(i)).collect();
+                        for &i in &picked_poly {
+                            carry_handles(t, &start, &mut pts, d, &picked, i);
                         }
                     }
                     set_poly(screen, t, pts);
@@ -2526,8 +2582,28 @@ fn get_poly(screen: &Screen, t: PolyT) -> Vec<Pt> {
             .get(li)
             .and_then(|s| s.polygon.as_ref())
             .map(|g| g.input.clone()),
+        PolyT::Bezier(li, mi) => screen.slices.get(li).and_then(|s| s.bezier_masks.get(mi)).map(|m| {
+            let at = m.points.iter().map(|b| b.at);
+            let hin = m.points.iter().map(|b| [b.at[0] + b.hin[0], b.at[1] + b.hin[1]]);
+            let hout = m.points.iter().map(|b| [b.at[0] + b.hout[0], b.at[1] + b.hout[1]]);
+            at.chain(hin).chain(hout).collect()
+        }),
     }
     .unwrap_or_default()
+}
+
+/// Dragging a Bezier anchor (not its handles) takes its two handles along.
+fn carry_handles(t: PolyT, start: &[Pt], pts: &mut [Pt], d: Pt, picked: &[Grab], i: usize) {
+    let PolyT::Bezier(..) = t else { return };
+    let n = pts.len() / 3;
+    if i >= n {
+        return;
+    }
+    for j in [n + i, 2 * n + i] {
+        if !picked.contains(&Grab::Poly(j)) {
+            pts[j] = [start[j][0] + d[0], start[j][1] + d[1]];
+        }
+    }
 }
 
 /// Outline for hit tests (ellipses as their curve).
@@ -2538,6 +2614,12 @@ fn poly_outline(screen: &Screen, t: PolyT) -> Vec<Pt> {
             .slices
             .get(li)
             .and_then(|s| s.input_mask.as_ref())
+            .map(|m| m.outline())
+            .unwrap_or_default(),
+        PolyT::Bezier(li, mi) => screen
+            .slices
+            .get(li)
+            .and_then(|s| s.bezier_masks.get(mi))
             .map(|m| m.outline())
             .unwrap_or_default(),
         _ => get_poly(screen, t),
@@ -2554,6 +2636,19 @@ fn set_poly(screen: &mut Screen, t: PolyT, pts: Vec<Pt>) {
         PolyT::InMask(li) => {
             if let Some(m) = screen.slices.get_mut(li).and_then(|s| s.input_mask.as_mut()) {
                 m.points = pts;
+            }
+        }
+        PolyT::Bezier(li, mi) => {
+            if let Some(m) = screen.slices.get_mut(li).and_then(|s| s.bezier_masks.get_mut(mi))
+                && pts.len() == m.points.len() * 3
+            {
+                let n = m.points.len();
+                for (i, b) in m.points.iter_mut().enumerate() {
+                    let at = pts[i];
+                    b.at = at;
+                    b.hin = [pts[n + i][0] - at[0], pts[n + i][1] - at[1]];
+                    b.hout = [pts[2 * n + i][0] - at[0], pts[2 * n + i][1] - at[1]];
+                }
             }
         }
         PolyT::PolyOut(li) | PolyT::PolyIn(li) => {
@@ -2832,6 +2927,131 @@ fn soft_edge_rows(ui: &mut egui::Ui, e: &mut lavmfx_core::output::SoftEdge) -> b
     ch
 }
 
+/// Bezier masks of a slice: add a rectangle / ellipse, then one row each
+/// (pick to edit its points on the canvas; mode, feather, smooth, remove).
+fn bezier_mask_rows(ui: &mut egui::Ui, sl: &mut Slice, li: usize, ed: &mut Editor) -> bool {
+    use lavmfx_core::bezier_mask::{BezierMask, MAX_FEATHER, MaskMode};
+    let mut ch = false;
+    ui.add_space(6.0);
+    ui.label(RichText::new("Bezier Masks").strong())
+        .on_hover_text("Curved masks on the input, several per slice, with a soft edge (Feather)");
+    let (lo, hi) = bounds_of(&sl.input);
+    let inset = [(hi[0] - lo[0]) * 0.25, (hi[1] - lo[1]) * 0.25];
+    let (a, b) = (
+        [lo[0] + inset[0], lo[1] + inset[1]],
+        [hi[0] - inset[0], hi[1] - inset[1]],
+    );
+    let id = sl.bezier_masks.iter().map(|m| m.id).max().map_or(1, |x| x + 1);
+    let n = sl.bezier_masks.len() + 1;
+    ui.horizontal(|ui| {
+        let mut added = None;
+        if ui
+            .button("+ Rectangle")
+            .on_hover_text("Add a rectangular Bezier mask")
+            .clicked()
+        {
+            added = Some(BezierMask::rectangle(id, format!("Mask {n}"), a, b));
+        }
+        if ui
+            .button("+ Ellipse")
+            .on_hover_text("Add an elliptical Bezier mask")
+            .clicked()
+        {
+            added = Some(BezierMask::ellipse(id, format!("Mask {n}"), a, b));
+        }
+        if let Some(m) = added {
+            sl.bezier_masks.push(m);
+            ed.bmask = Some((li, sl.bezier_masks.len() - 1));
+            ed.points.clear();
+            ch = true;
+        }
+    });
+    let mut remove = None;
+    for (mi, m) in sl.bezier_masks.iter_mut().enumerate() {
+        let sel = ed.bmask == Some((li, mi));
+        ui.horizontal(|ui| {
+            let r = ui.add(
+                egui::Button::new(RichText::new(&m.name).color(if sel {
+                    theme::cur().on_accent
+                } else {
+                    theme::cur().text
+                }))
+                .fill(if sel { theme::cur().accent } else { theme::cur().button })
+                .truncate(),
+            );
+            if r.on_hover_text(format!("{} · click: edit its points on the canvas", m.name))
+                .clicked()
+            {
+                ed.bmask = if sel { None } else { Some((li, mi)) };
+                ed.points.clear();
+            }
+            ch |= super::widgets::toggle_box(ui, &mut m.enabled, "On", "Mask on / off", vec2(0.0, 0.0)).changed();
+            let mut sub = m.mode == MaskMode::Subtract;
+            if super::widgets::toggle_box(
+                ui,
+                &mut sub,
+                "Cut",
+                "Subtract: hide what's inside (as the first mask: show everything but it)",
+                vec2(0.0, 0.0),
+            )
+            .changed()
+            {
+                m.mode = if sub { MaskMode::Subtract } else { MaskMode::Add };
+                ch = true;
+            }
+            if ui.small_button("×").on_hover_text("Remove this mask").clicked() {
+                remove = Some(mi);
+            }
+        });
+        if sel {
+            ch |= value_row(ui, "Feather", &mut m.feather, 0.0..=MAX_FEATHER, 1.0, 0.0, true);
+            ui.horizontal(|ui| {
+                if ui
+                    .button("Smooth")
+                    .on_hover_text("Round every corner (handles along the outline); drag the handles to shape it")
+                    .clicked()
+                {
+                    smooth_points(&mut m.points);
+                    ch = true;
+                }
+                if ui
+                    .button("Corners")
+                    .on_hover_text("Straight edges: remove all handles")
+                    .clicked()
+                {
+                    for p in &mut m.points {
+                        p.hin = [0.0, 0.0];
+                        p.hout = [0.0, 0.0];
+                    }
+                    ch = true;
+                }
+            });
+        }
+    }
+    if let Some(i) = remove {
+        sl.bezier_masks.remove(i);
+        ed.bmask = None;
+        ed.points.clear();
+        ch = true;
+    }
+    ch
+}
+
+/// Handles along the outline at every anchor (a closed Catmull-Rom curve).
+fn smooth_points(pts: &mut [lavmfx_core::bezier_mask::BezierPoint]) {
+    let n = pts.len();
+    if n < 3 {
+        return;
+    }
+    let at: Vec<Pt> = pts.iter().map(|p| p.at).collect();
+    for (i, p) in pts.iter_mut().enumerate() {
+        let (a, b) = (at[(i + n - 1) % n], at[(i + 1) % n]);
+        let t = [(b[0] - a[0]) / 6.0, (b[1] - a[1]) / 6.0];
+        p.hin = [-t[0], -t[1]];
+        p.hout = t;
+    }
+}
+
 /// Input Mask section: shape buttons, then the mask's rows.
 fn input_mask_rows(ui: &mut egui::Ui, sl: &mut Slice, li: usize, ed: &mut Editor) -> bool {
     let mut ch = false;
@@ -2901,6 +3121,7 @@ fn input_mask_rows(ui: &mut egui::Ui, sl: &mut Slice, li: usize, ed: &mut Editor
         } else {
             ui.label(RichText::new("No mask: the whole input selection shows.").weak());
         }
+        ch |= bezier_mask_rows(ui, sl, li, ed);
     });
     ch
 }
@@ -3224,9 +3445,26 @@ impl LavmfxApp {
             }
             return;
         }
+        if tab == "bezier" {
+            // Slice 2: an ellipse mask and a feathered Cut rectangle, the ellipse being edited.
+            use lavmfx_core::bezier_mask::{BezierMask, MaskMode};
+            let (cw, ch) = (comp.0 as f32, comp.1 as f32);
+            let sl = &mut setup.screens[0].slices[1];
+            sl.bezier_masks.push(BezierMask {
+                feather: 30.0,
+                ..BezierMask::ellipse(1, "Face", [cw * 0.55, ch * 0.05], [cw * 0.9, ch * 0.45])
+            });
+            let mut cut = BezierMask::rectangle(2, "Window", [cw * 0.62, ch * 0.18], [cw * 0.75, ch * 0.3]);
+            cut.mode = MaskMode::Subtract;
+            smooth_points(&mut cut.points);
+            sl.bezier_masks.push(cut);
+        }
         if let Some(ed) = &mut self.screens_editor {
             ed.screen = 0;
             ed.slice = Some(1);
+            if tab == "bezier" {
+                ed.bmask = Some((1, 0));
+            }
             if tab == "masks" {
                 ed.slice = None;
                 ed.mask = Some(0);
@@ -3234,7 +3472,7 @@ impl LavmfxApp {
             if tab.starts_with("shapes") {
                 ed.slice = Some(self.outputs.setup.screens[0].slices.len() - 1);
             }
-            ed.tab = if tab == "input" || tab == "inmask" || tab == "shapes-input" {
+            ed.tab = if tab == "input" || tab == "inmask" || tab == "shapes-input" || tab == "bezier" {
                 Tab::Input
             } else {
                 Tab::Output
