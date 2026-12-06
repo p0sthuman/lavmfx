@@ -1516,6 +1516,21 @@ fn drive_controls(ui: &mut egui::Ui, p: &mut lavmfx_core::RangeParam) {
                 }
             }
             Source::ExternalFft | Source::CompositionFft | Source::LayerFft => fft_controls(ui, d, id),
+            Source::Beat => {
+                value_knob(ui, "Fall", &mut d.fft.fall, (0.0, 1.0), 0.3).on_hover_text(format!(
+                    "Fall: {:.2} s from To back to From after each beat",
+                    d.fft.fall_time()
+                ));
+                ui.add(
+                    egui::Label::new(
+                        RichText::new("jumps to To on each beat detected on the External FFT input")
+                            .weak()
+                            .small(),
+                    )
+                    .truncate(),
+                );
+                ui.ctx().request_repaint();
+            }
             Source::Basic => {}
         }
     });

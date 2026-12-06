@@ -11,7 +11,7 @@
 use crate::defaults::choice;
 use crate::id::IdGen;
 use crate::model::{AutoPilot, Clip, Layer};
-use crate::param::{ChoiceParam, RangeParam};
+use crate::param::{BoolParam, ChoiceParam, RangeParam};
 use serde::{Deserialize, Serialize};
 
 /// Layer autopilot options, in REST order.
@@ -79,6 +79,7 @@ impl AutoPilot {
     pub fn new(ids: &mut IdGen) -> Self {
         Self {
             target: choice(ids, LAYER_MODES, "Off"),
+            onbeat: None,
         }
     }
 }
@@ -103,6 +104,22 @@ impl Layer {
     /// The layer's autopilot direction; `None` = off.
     pub fn autopilot_step(&self) -> Option<Step> {
         step_of(&self.autopilot.as_ref()?.target.value)
+    }
+
+    /// Autopilot changes on the next detected beat instead of the next bar.
+    pub fn autopilot_on_beat(&self) -> bool {
+        self.autopilot
+            .as_ref()
+            .and_then(|a| a.onbeat.as_ref())
+            .is_some_and(|b| b.value)
+    }
+
+    pub fn set_autopilot_on_beat(&mut self, ids: &mut IdGen, on: bool) {
+        let a = self.autopilot_mut(ids);
+        match &mut a.onbeat {
+            Some(b) => b.value = on,
+            None => a.onbeat = Some(BoolParam::new(ids.alloc(), on)),
+        }
     }
 
     /// Set the layer's autopilot (`None` = off).
@@ -172,6 +189,21 @@ pub fn pick(filled: &[usize], cur: usize, step: Step, rnd: u64) -> Option<usize>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn on_beat_is_off_until_set_and_saved() {
+        let mut c = crate::model::Composition::new("t", 1, 1);
+        let l = &mut c.layers[0];
+        assert!(!l.autopilot_on_beat());
+        let json = serde_json::to_string(&l.autopilot).unwrap();
+        assert!(!json.contains("onbeat"), "absent while never set: {json}");
+        l.set_autopilot_on_beat(&mut c.ids, true);
+        assert!(c.layers[0].autopilot_on_beat());
+        let back: crate::model::Composition = serde_json::from_str(&serde_json::to_string(&c).unwrap()).unwrap();
+        assert!(back.layers[0].autopilot_on_beat());
+        c.layers[0].set_autopilot_on_beat(&mut c.ids, false);
+        assert!(!c.layers[0].autopilot_on_beat());
+    }
 
     #[test]
     fn crossfade_laps_are_shorter() {

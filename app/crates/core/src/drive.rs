@@ -28,11 +28,14 @@ pub enum Source {
     LayerFft,
     /// The composition tempo itself: Min BPM → 0, Max BPM → 1.
     BpmRate,
+    /// Beats detected on the audio input: jumps to 1 on each, falls back at
+    /// the Fall rate.
+    Beat,
 }
 
 impl Source {
     /// Menu order and names.
-    pub const ALL: [(Source, &'static str); 10] = [
+    pub const ALL: [(Source, &'static str); 11] = [
         (Source::Basic, "Basic"),
         (Source::Timeline, "Timeline"),
         (Source::BpmSync, "BPM Sync"),
@@ -43,6 +46,7 @@ impl Source {
         (Source::CompositionFft, "Composition FFT"),
         (Source::LayerFft, "Layer FFT"),
         (Source::BpmRate, "BPM Rate"),
+        (Source::Beat, "Beat"),
     ];
     pub fn is_fft(self) -> bool {
         matches!(self, Source::ExternalFft | Source::CompositionFft | Source::LayerFft)
@@ -180,6 +184,8 @@ pub struct Inputs {
     pub composition: Spectrum,
     /// Spectrum of the param's layer (the composition's above layer level).
     pub layer: Spectrum,
+    /// A beat was detected on the audio input since the last frame.
+    pub beat: bool,
 }
 
 impl Drive {
@@ -302,6 +308,10 @@ impl Drive {
             Source::TransitionPhase => self.phase = i.transition,
             Source::CrossFaderPhase => self.phase = i.crossfader,
             Source::BpmRate => self.phase = bpm_rate_phase(i.tempo, self.min_bpm, self.max_bpm),
+            Source::Beat => {
+                let target = if i.beat { 1.0 } else { 0.0 };
+                self.phase = self.fft.follow(self.phase, target, i.dt);
+            }
             Source::ExternalFft | Source::CompositionFft | Source::LayerFft => {
                 self.seen = match self.source {
                     Source::ExternalFft => *self.fft.pick(&i.external, &i.external_channels),
@@ -555,6 +565,8 @@ pub struct DriveFrame {
     pub composition: Spectrum,
     /// Audio spectrum per layer (missing = silent).
     pub layers: Vec<Spectrum>,
+    /// A beat was detected on the audio input since the last frame.
+    pub beat: bool,
 }
 
 impl Default for DriveFrame {
@@ -567,6 +579,7 @@ impl Default for DriveFrame {
             external_channels: [fft::SILENT; fft::MAX_CHANNELS],
             composition: fft::SILENT,
             layers: Vec::new(),
+            beat: false,
         }
     }
 }
@@ -605,6 +618,7 @@ impl Composition {
             crossfader: (self.crossfader.phase.value + 1.0) * 0.5,
             external: f.external,
             external_channels: f.external_channels,
+            beat: f.beat,
             composition: f.composition,
             layer: f.composition,
             ..Default::default()
@@ -896,6 +910,32 @@ mod tests {
         let json = serde_json::to_string(&c).unwrap();
         let back: Composition = serde_json::from_str(&json).unwrap();
         assert_eq!(back.master.drive.unwrap().fft.preset(), Some(fft::Preset::High));
+    }
+
+    #[test]
+    fn beat_source_pulses_and_falls() {
+        let mut c = Composition::new("t", 1, 1);
+        c.master.set_source(Source::Beat);
+        c.master.drive.as_mut().unwrap().fft.fall = 0.5; // 3 s over the full range
+        let mut f = DriveFrame {
+            dt: 0.3,
+            beat: true,
+            ..Default::default()
+        };
+        c.drive(&f);
+        assert!((c.master.value - 1.0).abs() < 1e-9, "a beat lifts it to the top");
+        f.beat = false;
+        c.drive(&f);
+        assert!(
+            (c.master.value - 0.9).abs() < 1e-6,
+            "falls 0.1 in 0.3 s: {}",
+            c.master.value
+        );
+        for _ in 0..20 {
+            c.drive(&f);
+        }
+        assert_eq!(c.master.value, 0.0, "back at the bottom");
+        assert_eq!(Source::Beat.name(), "Beat");
     }
 
     #[test]

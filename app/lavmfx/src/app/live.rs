@@ -539,6 +539,47 @@ impl LavmfxApp {
         true
     }
 
+    /// Beat detection, once a frame before the drives: whether a beat came
+    /// since the last frame, Follow tempo, and autopilot changes waiting for it.
+    pub(super) fn tick_beat(&mut self) {
+        let onsets = self.audio.beat_onsets();
+        self.beat_now = onsets.is_some_and(|n| n != self.beat_seen);
+        if let Some(n) = onsets {
+            self.beat_seen = n;
+        }
+        if self.prefs.audio.follow_tempo
+            && let Some(t) = self.audio.detected_tempo()
+        {
+            let tempo = &mut self.comp.tempo_controller.tempo;
+            if (t - tempo.value).abs() >= FOLLOW_TEMPO_STEP {
+                tempo.set((t * 10.0).round() / 10.0);
+                self.clock.set_bpm(tempo.value);
+            }
+        }
+        if self.beat_launch.is_empty() {
+            return;
+        }
+        // Without FFT input nothing would come: change at once.
+        let beat = self.beat_now || onsets.is_none();
+        let now = self.clock.beats();
+        let (due, wait): (Vec<_>, Vec<_>) = std::mem::take(&mut self.beat_launch)
+            .into_iter()
+            .partition(|&(_, _, _, latest)| beat || now >= latest);
+        self.beat_launch = wait;
+        for (li, col, id, _) in due {
+            let same = self
+                .comp
+                .layers
+                .get(li)
+                .and_then(|l| l.clips.get(col))
+                .is_some_and(|c| c.id == id);
+            if same {
+                log::debug!("autopilot on beat: layer {} → column {}", li + 1, col + 1);
+                self.trigger_now(li, col);
+            }
+        }
+    }
+
     /// Autopilot: a layer whose clip has played its Loops (× its length; a
     /// still image: × 4 beats) moves to the next / previous / a random filled
     /// clip on the next bar (clip Action can override). Only the deck on
@@ -556,12 +597,14 @@ impl LavmfxApp {
                 .launch_queue
                 .iter()
                 .any(|(_, l)| matches!(l, Launch::Clip { layer, .. } if *layer == li))
+                || self.beat_launch.iter().any(|b| b.0 == li)
             {
                 continue;
             }
             let Some(layer) = self.comp.layers.get(li) else {
                 continue;
             };
+            let on_beat = layer.autopilot_on_beat();
             let Some(clip) = layer.clips.get(pb.slot.col).filter(|c| c.id == pb.slot.clip) else {
                 continue;
             };
@@ -601,10 +644,15 @@ impl LavmfxApp {
                 continue;
             };
             log::debug!("autopilot: layer {} column {} → {}", li + 1, from + 1, col + 1);
-            // Change on the bar (at once when the clock is stopped).
+            // Change on the bar (at once when the clock is stopped), or on
+            // the next detected beat (On beat; on the second bar at the latest).
             let now = self.clock.beats();
             let at = next_snap(now, snap_beats("1 Bar"));
-            if self.clock.paused() || at <= now {
+            if on_beat && self.audio.beat_onsets().is_some() {
+                if let Some(c) = self.comp.layers.get(li).and_then(|l| l.clips.get(col)) {
+                    self.beat_launch.push((li, col, c.id, at + BEAT_WAIT_BEATS));
+                }
+            } else if self.clock.paused() || at <= now {
                 self.trigger_now(li, col);
             } else if let Some(c) = self.comp.layers.get(li).and_then(|l| l.clips.get(col)) {
                 self.launch_queue.push((
@@ -832,6 +880,12 @@ impl LavmfxApp {
         self.selection.retain(|&(x, y)| x < l && y < c);
     }
 }
+
+/// Autopilot On beat: beats after the bar to wait for a detected beat before
+/// changing anyway.
+const BEAT_WAIT_BEATS: f64 = 4.0;
+/// Follow tempo: the detected tempo is taken when it differs by this much.
+const FOLLOW_TEMPO_STEP: f64 = 0.5;
 
 #[cfg(test)]
 mod tests {

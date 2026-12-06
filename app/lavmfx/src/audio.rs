@@ -298,6 +298,23 @@ impl Audio {
             .map_or(fft::SILENT, |s| s.load())
     }
 
+    /// The input tap, when it runs the FFT (it may be open for LTC only).
+    fn fft_tap(&self) -> Option<&InputTap> {
+        self.tap
+            .as_ref()
+            .filter(|_| self.applied.as_ref().is_some_and(|a| a.fft.is_some()))
+    }
+
+    /// Beats detected on the External FFT input so far (None without FFT input).
+    pub fn beat_onsets(&self) -> Option<u64> {
+        self.fft_tap().map(|t| t.beat.onsets())
+    }
+
+    /// Tempo detected on the External FFT input.
+    pub fn detected_tempo(&self) -> Option<f64> {
+        self.fft_tap().and_then(|t| t.beat.tempo())
+    }
+
     /// Input channels with their own External FFT.
     pub fn external_channels(&self) -> usize {
         self.tap.as_ref().map_or(0, |t| t.channel_spectra.len())

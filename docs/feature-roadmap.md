@@ -60,7 +60,7 @@ hardware). Ask, record the answer under the step, then go.
 
 ### 8. Beat detection
 - [x] (2026-12-06, `feat/08a-beat-detection`; `audio::beat::BeatDetector` runs inside the mixed `Analyzer` on every hop: flux on the log spectrum, threshold max(mean + 2σ, 2.5 × mean, 0.02) over 0.5 s, peak picking, 100 ms gap; tempo 70–200 BPM from the envelope's autocorrelation (4-period comb, fastest peak within 80 % of the best, confidence ≥ 0.3); `InputTap::beat` (`SharedBeat`) publishes onsets / tempo / confidence. Click tracks read 90.00 / 128.03 / 173.86 BPM) 8a DSP: onset detection (spectral flux + adaptive threshold) on the FFT input (`crates/audio/src/analyzer.rs`), beat pulses + an estimated tempo. Tests with a synthetic click track at 90 / 128 / 174 BPM.
-- [ ] 8b Use: `drive::Source::Beat` (pulse / decay), layer autopilot option "On beat" (`crates/core/src/autopilot.rs`, `app/live.rs`), optional "follow detected tempo" in the BPM toolbar.
+- [x] (2026-12-06, `feat/08b-beat-use`; drive source "Beat" (pulse to To, falls at the Fall knob's rate); layer autopilot `onbeat` (`BoolParam`, absent = off): a due change waits for the next detected beat, at most until 4 beats after the bar; toolbar AUTO = Preferences `audio.follow_tempo`: the tempo follows the detected one in ≥ 0.5 BPM steps) 8b Use: `drive::Source::Beat` (pulse / decay), layer autopilot option "On beat" (`crates/core/src/autopilot.rs`, `app/live.rs`), optional "follow detected tempo" in the BPM toolbar.
 
 ### 9. Cue points
 - [ ] 9a Model + UI: per-clip cue list (time, name; `serde(default)`) on `Clip`; markers on the Clip panel's transport bar; set / jump buttons; history. Tests.

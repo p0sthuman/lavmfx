@@ -162,6 +162,10 @@ pub struct LayerTransition {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AutoPilot {
     pub target: ChoiceParam,
+    /// Change on the next beat detected on the audio input (instead of the
+    /// next bar). Absent = off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub onbeat: Option<BoolParam>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
