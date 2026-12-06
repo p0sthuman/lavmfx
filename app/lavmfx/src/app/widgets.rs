@@ -843,6 +843,18 @@ mod tests {
     }
 
     #[test]
+    fn horizontal_bars_are_recognised() {
+        use egui::{Rect, Sense, pos2};
+        let bar = Rect::from_min_size(pos2(0.0, 300.0), egui::vec2(400.0, 10.0));
+        assert!(is_horizontal_bar(bar, Sense::click_and_drag(), 10.0));
+        assert!(!is_horizontal_bar(bar, Sense::hover(), 10.0), "not draggable");
+        let vertical = Rect::from_min_size(pos2(0.0, 0.0), egui::vec2(10.0, 400.0));
+        assert!(!is_horizontal_bar(vertical, Sense::click_and_drag(), 10.0));
+        let button = Rect::from_min_size(pos2(0.0, 0.0), egui::vec2(60.0, 20.0));
+        assert!(!is_horizontal_bar(button, Sense::click_and_drag(), 10.0));
+    }
+
+    #[test]
     fn wheel_steps() {
         assert!((wheel_step(0.5, 0.0, 1.0, Wheel::Linear, 0.02) - 0.52).abs() < 1e-9);
         assert_eq!(wheel_step(0.99, 0.0, 1.0, Wheel::Linear, 0.02), 1.0);
@@ -1097,6 +1109,35 @@ pub fn guard_wheel(ctx: &egui::Context) {
     if over {
         ctx.input_mut(|i| i.smooth_scroll_delta = egui::Vec2::ZERO);
     }
+    wheel_on_horizontal_bar(ctx);
+}
+
+/// With the pointer on a horizontal scroll bar (the clip grid's, a panel's),
+/// the wheel scrolls sideways: its up / down turns into left / right before
+/// any scroll area reads it. egui would scroll vertically there.
+fn wheel_on_horizontal_bar(ctx: &egui::Context) {
+    if ctx.input(|i| i.smooth_scroll_delta.y == 0.0) {
+        return;
+    }
+    let bar_w = ctx.global_style().spacing.scroll.bar_width;
+    let hovered: Vec<egui::Id> = ctx.interaction_snapshot(|s| s.hovered.iter().copied().collect());
+    let on_bar = hovered
+        .iter()
+        .filter_map(|id| ctx.read_response(*id))
+        .any(|r| is_horizontal_bar(r.interact_rect, r.sense, bar_w));
+    if on_bar {
+        ctx.input_mut(|i| {
+            let d = i.smooth_scroll_delta;
+            i.smooth_scroll_delta = egui::vec2(d.x + d.y, 0.0);
+        });
+    }
+}
+
+/// Whether a widget laid out at `rect` with `sense` looks like a horizontal
+/// scroll bar: a draggable strip one bar wide, much wider than tall. (egui
+/// doesn't say which widgets are scroll bars.)
+fn is_horizontal_bar(rect: egui::Rect, sense: egui::Sense, bar_w: f32) -> bool {
+    sense.senses_drag() && (rect.height() - bar_w).abs() < 0.5 && rect.width() > 4.0 * rect.height()
 }
 
 /// True while a panel scroll holds the wheel: sliders / knobs must not take it.
