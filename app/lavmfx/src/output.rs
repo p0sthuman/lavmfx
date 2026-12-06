@@ -123,6 +123,17 @@ struct Overlay {
     /// (its own cursor hidden).
     pointer: bool,
     cursor: Vec<[f32; 2]>,
+    /// 3D object calibration points being picked (screen pixels).
+    marks: Vec<CalMark>,
+}
+
+/// A calibration point shown on the projector while it is picked in the
+/// Advanced Output editor, so it can be lined up with the real object.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CalMark {
+    pub at: [f32; 2],
+    pub label: String,
+    pub selected: bool,
 }
 
 struct OutputWindow {
@@ -152,6 +163,8 @@ pub struct Outputs {
     pub show_pointer: bool,
     /// This frame's pointer (see [`Pointer`]).
     pub pointer: Option<Pointer>,
+    /// This frame's calibration points: (screen id, marks).
+    pub calib_marks: Option<(u64, Vec<CalMark>)>,
     identify_until: Option<Instant>,
     pass: SlicePass,
     views: Vec<ScreenView>,
@@ -204,6 +217,7 @@ impl Outputs {
             test_card: false,
             show_pointer: false,
             pointer: None,
+            calib_marks: None,
             display_info: false,
             identify_until: None,
             pass: SlicePass::new(&gpu.device),
@@ -594,6 +608,7 @@ impl Outputs {
         }
         let identify = self.identify_until.is_some();
         let pointer = self.pointer.take().filter(|_| self.show_pointer);
+        let marks = self.calib_marks.take();
         let mut wanted: Vec<(ViewportId, WindowState, ViewportBuilder)> = Vec::new();
         match self.mode {
             OutputMode::Disabled => {}
@@ -634,6 +649,7 @@ impl Outputs {
                             Some(Pointer::Comp(p)) => vec![p],
                             _ => Vec::new(),
                         },
+                        marks: Vec::new(),
                     },
                 };
                 wanted.push((id, st, b));
@@ -688,6 +704,10 @@ impl Outputs {
                             cursor: match pointer {
                                 Some(Pointer::Screen(id, p)) if id == s.id => vec![p],
                                 Some(Pointer::Comp(p)) => s.comp_to_screen(p),
+                                _ => Vec::new(),
+                            },
+                            marks: match &marks {
+                                Some((id, m)) if *id == s.id => m.clone(),
                                 _ => Vec::new(),
                             },
                         },
@@ -1085,6 +1105,9 @@ fn draw_overlay(p: &egui::Painter, rect: Rect, st: &WindowState) {
     for &c in &o.cursor {
         crosshair(p, rect, to(c));
     }
+    for m in &o.marks {
+        cal_mark(p, to(m.at), &m.label, m.selected);
+    }
     if let Some(n) = &o.identify {
         p.text(
             rect.center(),
@@ -1103,6 +1126,38 @@ fn draw_overlay(p: &egui::Painter, rect: Rect, st: &WindowState) {
             Color32::WHITE,
         );
     }
+}
+
+/// A calibration point on the projector: a small "+" in a ring and its
+/// number (dark edges so it shows on any content).
+fn cal_mark(p: &egui::Painter, at: egui::Pos2, label: &str, selected: bool) {
+    let col = if selected {
+        Color32::from_rgb(120, 240, 200)
+    } else {
+        Color32::from_rgb(255, 200, 60)
+    };
+    let r = if selected { 14.0 } else { 10.0 };
+    let lines = [
+        [at - vec2(r * 1.6, 0.0), at + vec2(r * 1.6, 0.0)],
+        [at - vec2(0.0, r * 1.6), at + vec2(0.0, r * 1.6)],
+    ];
+    let dark = Stroke::new(3.0, Color32::from_black_alpha(160));
+    for l in lines {
+        p.line_segment(l, dark);
+    }
+    p.circle_stroke(at, r, dark);
+    for l in lines {
+        p.line_segment(l, Stroke::new(1.0, col));
+    }
+    p.circle_stroke(at, r, Stroke::new(1.5, col));
+    let g = p.layout_no_wrap(label.to_string(), FontId::proportional(18.0), col);
+    let tl = at + vec2(r + 4.0, -r - g.size().y);
+    p.rect_filled(
+        Rect::from_min_size(tl, g.size()).expand(2.0),
+        3.0,
+        Color32::from_black_alpha(170),
+    );
+    p.galley(tl, g, col);
 }
 
 /// Show Mouse Pointer: a thin "+" through `at` across the whole picture

@@ -90,7 +90,8 @@ When a check needs sound, start at a low volume.
     texture coordinates, triangles and polygons, big meshes) and report any
     that don't load or look wrong.
   - Try it on a real object with a projector: line the picture up with the
-    Object and Projector rows.
+    Object and Projector rows, then calibrate it with Pick on canvas (6 or
+    more points spread over the object) and report the error it shows.
 - **Show timeline** (View › Panels › Timeline):
   - Build a show of a few minutes from files, grid clips and generators on
     two or three tracks, with fades and overlaps; save, reopen and play it.

@@ -162,6 +162,15 @@ pub struct Editor {
     dmx_grab: Option<dmx_ui::DmxGrab>,
     /// Fixture library (loaded when first needed; None = reload).
     library: Option<Vec<lavmfx_core::dmx::Personality>>,
+    /// 3D object calibration picked on the canvas: (screen, slice).
+    calib: Option<(usize, usize)>,
+    /// Selected calibration point.
+    calib_sel: Option<usize>,
+    /// Calibration point being dragged: (index, its screen px at the start,
+    /// pointer at the start).
+    calib_drag: Option<(usize, Pt, Pos2)>,
+    /// Result of the last solve.
+    calib_msg: Option<String>,
 }
 
 /// Selected slices of one screen: (screen, slices).
@@ -246,6 +255,10 @@ impl Editor {
             dmx: None,
             dmx_grab: None,
             library: None,
+            calib: None,
+            calib_sel: None,
+            calib_drag: None,
+            calib_msg: None,
         }
     }
 }
@@ -1490,6 +1503,27 @@ impl LavmfxApp {
                 p.line_segment([to([cw * t, 0.0]), to([cw * t, ch])], st);
                 p.line_segment([to([0.0, ch * t]), to([cw, ch * t])], st);
             }
+        }
+
+        // Picking 3D object calibration points: the canvas belongs to them.
+        if let Some((cs, cl)) = ed.calib {
+            let ok = tab == Tab::Output
+                && cs == ed.screen
+                && ed.slice == Some(cl)
+                && self.outputs.setup.screens[cs]
+                    .slices
+                    .get(cl)
+                    .is_some_and(|sl| sl.object.is_some() && sl.polygon.is_none());
+            if ok {
+                let sl = &mut self.outputs.setup.screens[cs].slices[cl];
+                let (marks, changed) = calib_canvas(ui, ed, &p, &resp, view, k, sl, comp, &pal);
+                self.outputs.calib_marks = Some((screen_id, marks));
+                if changed {
+                    self.outputs.touch();
+                }
+                return;
+            }
+            ed.calib = None;
         }
 
         let AdvancedOutput { screens, next_id, .. } = &mut self.outputs.setup;
@@ -2985,7 +3019,7 @@ fn soft_edge_rows(ui: &mut egui::Ui, e: &mut lavmfx_core::output::SoftEdge) -> b
 }
 
 /// 3D Object section: load an OBJ, its placement and the projector camera.
-fn object_rows(ui: &mut egui::Ui, sl: &mut Slice) -> bool {
+fn object_rows(ui: &mut egui::Ui, sl: &mut Slice, li: usize, ed: &mut Editor) -> bool {
     use lavmfx_core::object3d::ObjectMap;
     let mut ch = false;
     let pick = || {
@@ -3075,7 +3109,7 @@ fn object_rows(ui: &mut egui::Ui, sl: &mut Slice) -> bool {
             }
             c
         };
-        ch |= calibration_rows(ui, map, &output);
+        ch |= calibration_rows(ui, map, &output, li, ed);
         if map.projection.is_some() {
             if remove {
                 sl.object = None;
@@ -3111,36 +3145,73 @@ fn object_rows(ui: &mut egui::Ui, sl: &mut Slice) -> bool {
     ch
 }
 
-/// Calibration of a 3D object slice: the point pairs (mesh point ↔ screen
-/// pixel), Solve and Clear. While solved, the projection replaces the hand
-/// placement.
-fn calibration_rows(ui: &mut egui::Ui, map: &mut lavmfx_core::object3d::ObjectMap, output: &[Pt; 4]) -> bool {
+/// Solve again after the calibration points changed (6 or more); the
+/// message for the editor. Fewer points keep the last solved projection.
+fn solve_live(map: &mut lavmfx_core::object3d::ObjectMap, output: &[Pt; 4]) -> String {
+    use lavmfx_core::object3d::MIN_POINTS;
+    if map.points.len() < MIN_POINTS {
+        return format!("{} of {MIN_POINTS} points", map.points.len());
+    }
+    match map.calibrate(output) {
+        Ok(rms) => format!("Solved · error {rms:.1} px"),
+        Err(e) => format!("Can't solve: {e}"),
+    }
+}
+
+/// Calibration of a 3D object slice: Pick on canvas, the point pairs (mesh
+/// point ↔ screen pixel), Solve and Clear. While solved, the projection
+/// replaces the hand placement.
+fn calibration_rows(
+    ui: &mut egui::Ui,
+    map: &mut lavmfx_core::object3d::ObjectMap,
+    output: &[Pt; 4],
+    li: usize,
+    ed: &mut Editor,
+) -> bool {
     use lavmfx_core::object3d::MIN_POINTS;
     let mut ch = false;
-    ui.label(RichText::new("Calibration").strong());
-    let msg_id = ui.make_persistent_id(("ao-calibration-msg", map.path.as_str()));
+    let me = (ed.screen, li);
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("Calibration").strong());
+        let on = ed.calib == Some(me);
+        if ui
+            .selectable_label(on, "Pick on canvas")
+            .on_hover_text(
+                "Click mesh points on the canvas and drag them to where they light the real object (watch the projector)",
+            )
+            .clicked()
+        {
+            ed.calib = if on { None } else { Some(me) };
+            ed.calib_sel = None;
+            ed.calib_drag = None;
+        }
+    });
     let mut drop = None;
+    let mut moved = false;
     for (k, p) in map.points.iter_mut().enumerate() {
         ui.horizontal(|ui| {
-            ui.add(
-                egui::Label::new(
-                    RichText::new(format!(
-                        "{}  ({:.2}, {:.2}, {:.2})",
-                        k + 1,
-                        p.object[0],
-                        p.object[1],
-                        p.object[2]
-                    ))
-                    .weak(),
-                )
-                .truncate(),
-            )
-            .on_hover_text("Mesh point (object space)");
-            ch |= ui
+            let sel = ed.calib == Some(me) && ed.calib_sel == Some(k);
+            let mut text = RichText::new(format!(
+                "{}  ({:.2}, {:.2}, {:.2})",
+                k + 1,
+                p.object[0],
+                p.object[1],
+                p.object[2]
+            ));
+            text = if sel { text.strong() } else { text.weak() };
+            if ui
+                .add(egui::Label::new(text).truncate().sense(egui::Sense::click()))
+                .on_hover_text("Mesh point (object space); click to pick it on the canvas")
+                .clicked()
+            {
+                ed.calib = Some(me);
+                ed.calib_sel = Some(k);
+            }
+            moved |= ui
                 .add(egui::DragValue::new(&mut p.screen[0]).speed(0.25).max_decimals(1))
                 .on_hover_text("Screen X (px)")
                 .changed();
-            ch |= ui
+            moved |= ui
                 .add(egui::DragValue::new(&mut p.screen[1]).speed(0.25).max_decimals(1))
                 .on_hover_text("Screen Y (px)")
                 .changed();
@@ -3151,7 +3222,14 @@ fn calibration_rows(ui: &mut egui::Ui, map: &mut lavmfx_core::object3d::ObjectMa
     }
     if let Some(k) = drop {
         map.points.remove(k);
+        ed.calib_sel = None;
+        moved = true;
+    }
+    if moved {
         ch = true;
+        if map.points.len() >= MIN_POINTS || drop.is_some() {
+            ed.calib_msg = Some(solve_live(map, output));
+        }
     }
     if map.points.is_empty() {
         ui.add(
@@ -3171,11 +3249,7 @@ fn calibration_rows(ui: &mut egui::Ui, map: &mut lavmfx_core::object3d::ObjectMa
             .on_hover_text(format!("Work out the projector from the points ({MIN_POINTS} or more)"))
             .clicked()
         {
-            let msg = match map.calibrate(output) {
-                Ok(rms) => format!("Solved · error {rms:.1} px"),
-                Err(e) => format!("Can't solve: {e}"),
-            };
-            ui.data_mut(|d| d.insert_temp(msg_id, msg));
+            ed.calib_msg = Some(solve_live(map, output));
             ch = true;
         }
         if map.projection.is_some()
@@ -3185,16 +3259,194 @@ fn calibration_rows(ui: &mut egui::Ui, map: &mut lavmfx_core::object3d::ObjectMa
                 .clicked()
         {
             map.projection = None;
-            ui.data_mut(|d| d.remove::<String>(msg_id));
+            ed.calib_msg = None;
             ch = true;
         }
     });
-    if let Some(msg) = ui.data(|d| d.get_temp::<String>(msg_id)) {
+    if let Some(msg) = &ed.calib_msg {
         ui.label(RichText::new(msg).weak());
     } else if map.projection.is_some() {
         ui.label(RichText::new("Calibrated: the points place the projector.").weak());
     }
     ch
+}
+
+/// Canvas while picking calibration points of a 3D object slice: the mesh's
+/// points as dots (click or drag one to add it), the calibration points as
+/// numbered rings (drag; arrows nudge the selected one, Shift: 0.1 px;
+/// Delete removes; Esc ends). Re-solves on every change. Gives the marks for
+/// the projector and whether the slice changed.
+#[allow(clippy::too_many_arguments)]
+fn calib_canvas(
+    ui: &mut egui::Ui,
+    ed: &mut Editor,
+    p: &egui::Painter,
+    resp: &egui::Response,
+    view: Rect,
+    k: f32,
+    sl: &mut Slice,
+    comp: (u32, u32),
+    pal: &theme::Palette,
+) -> (Vec<crate::output::CalMark>, bool) {
+    use lavmfx_core::object3d::CalPoint;
+    let to = |q: Pt| pos2(view.min.x + q[0] * k, view.min.y + q[1] * k);
+    let Some(mut map) = sl.object.clone() else {
+        return (Vec::new(), false);
+    };
+    let mut changed = false;
+    p.add(egui::Shape::closed_line(
+        sl.outline().iter().map(|&q| to(q)).collect(),
+        Stroke::new(1.0, pal.accent_dim),
+    ));
+    // The mesh's points as the projector shows them now (one per position).
+    let mut dots: Vec<([f32; 3], Pt)> = Vec::new();
+    if let Ok(mesh) = crate::objects::mesh(&map.path) {
+        let (ov, _) = sl.object_mesh(&map, &mesh, comp);
+        let mut seen = std::collections::HashSet::new();
+        for (pos, v) in mesh.positions.iter().zip(&ov) {
+            if v.depth[1] > 0.0 && seen.insert(pos.map(f32::to_bits)) {
+                dots.push((*pos, v.pos));
+            }
+        }
+    }
+    // Big meshes: every n-th point, so the canvas stays readable.
+    let stride = (dots.len() / 3000).max(1);
+    let dots: Vec<_> = dots.into_iter().step_by(stride).collect();
+    let at = resp.interact_pointer_pos().or(resp.hover_pos());
+    let closest = |pts: &mut dyn Iterator<Item = (usize, Pt)>, h: Pos2, r: f32| {
+        pts.map(|(i, q)| (i, to(q).distance(h)))
+            .filter(|x| x.1 < r)
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|x| x.0)
+    };
+    let marker_hit = at.and_then(|h| closest(&mut map.points.iter().map(|c| c.screen).enumerate(), h, 14.0));
+    let dot_hit = if marker_hit.is_some() {
+        None
+    } else {
+        at.and_then(|h| closest(&mut dots.iter().map(|d| d.1).enumerate(), h, 9.0))
+            .map(|i| dots[i])
+    };
+    for d in &dots {
+        p.circle_filled(to(d.1), 3.0, pal.ground);
+        p.circle_filled(to(d.1), 2.0, pal.text);
+    }
+    if let Some(d) = dot_hit {
+        p.circle_stroke(to(d.1), 6.0, Stroke::new(1.5, pal.accent));
+    }
+    // Add (or pick) the point under the pointer.
+    let take = |map: &mut lavmfx_core::object3d::ObjectMap, changed: &mut bool| -> Option<usize> {
+        if let Some(i) = marker_hit {
+            return Some(i);
+        }
+        let d = dot_hit?;
+        if let Some(i) = map.points.iter().position(|c| c.object == d.0) {
+            return Some(i);
+        }
+        map.points.push(CalPoint {
+            object: d.0,
+            screen: d.1,
+        });
+        *changed = true;
+        Some(map.points.len() - 1)
+    };
+    if resp.drag_started() {
+        ed.calib_sel = take(&mut map, &mut changed);
+        ed.calib_drag = ed.calib_sel.zip(at).map(|(i, h)| (i, map.points[i].screen, h));
+    } else if resp.clicked() {
+        ed.calib_sel = take(&mut map, &mut changed);
+    }
+    if resp.dragged()
+        && let Some((i, start, p0)) = ed.calib_drag
+        && let (Some(h), Some(c)) = (at, map.points.get_mut(i))
+    {
+        let d = (h - p0) / k;
+        let q = [start[0] + d.x, start[1] + d.y];
+        if q != c.screen {
+            c.screen = q;
+            changed = true;
+        }
+    }
+    if resp.drag_stopped() {
+        ed.calib_drag = None;
+    }
+    let typing = ui.memory(|m| m.focused().is_some());
+    if !typing {
+        let (dx, dy, del, esc, fine) = ui.input_mut(|i| {
+            let mut c = |key| i.consume_key(Modifiers::NONE, key) || i.consume_key(Modifiers::SHIFT, key);
+            (
+                c(Key::ArrowRight) as i32 - c(Key::ArrowLeft) as i32,
+                c(Key::ArrowDown) as i32 - c(Key::ArrowUp) as i32,
+                c(Key::Delete) || c(Key::Backspace),
+                c(Key::Escape),
+                i.modifiers.shift,
+            )
+        });
+        if let Some(i) = ed.calib_sel.filter(|i| *i < map.points.len()) {
+            if dx != 0 || dy != 0 {
+                let s = if fine { 0.1 } else { 1.0 };
+                map.points[i].screen[0] += dx as f32 * s;
+                map.points[i].screen[1] += dy as f32 * s;
+                changed = true;
+            }
+            if del {
+                map.points.remove(i);
+                ed.calib_sel = None;
+                changed = true;
+            }
+        }
+        if esc {
+            ed.calib = None;
+            ed.calib_sel = None;
+        }
+    }
+    if changed {
+        ed.calib_msg = Some(solve_live(&mut map, &sl.output));
+    }
+    // Calibration points: numbered rings.
+    let mut marks = Vec::new();
+    for (i, c) in map.points.iter().enumerate() {
+        let sel = ed.calib_sel == Some(i);
+        let col = if sel { pal.accent } else { pal.pending };
+        let q = to(c.screen);
+        let r = if sel { 9.0 } else { 7.0 };
+        p.circle_stroke(q, r, Stroke::new(1.5, col));
+        p.line_segment([q - vec2(r * 1.5, 0.0), q + vec2(r * 1.5, 0.0)], Stroke::new(1.0, col));
+        p.line_segment([q - vec2(0.0, r * 1.5), q + vec2(0.0, r * 1.5)], Stroke::new(1.0, col));
+        p.text(
+            q + vec2(r + 3.0, -r - 2.0),
+            egui::Align2::LEFT_BOTTOM,
+            format!("{}", i + 1),
+            egui::FontId::proportional(13.0),
+            col,
+        );
+        marks.push(crate::output::CalMark {
+            at: c.screen,
+            label: format!("{}", i + 1),
+            selected: sel,
+        });
+    }
+    // What to do, in a band at the top of the canvas.
+    let help = if dots.is_empty() {
+        "The object isn't in the picture: Frame it, or load a file that reads.".to_string()
+    } else {
+        format!(
+            "Click a mesh point to add it, then drag it (arrows nudge, Shift: 0.1 px) to where it lights the real object. Delete removes · Esc ends.{}",
+            ed.calib_msg.as_ref().map(|m| format!("  ·  {m}")).unwrap_or_default()
+        )
+    };
+    let g = p.layout(
+        help,
+        egui::FontId::proportional(13.0),
+        pal.overlay_text,
+        view.width() - 20.0,
+    );
+    let tl = view.left_top() + vec2(10.0, 8.0);
+    p.rect_filled(Rect::from_min_size(tl, g.size()).expand(4.0), 4.0, pal.overlay);
+    p.galley(tl, g, pal.overlay_text);
+    if changed {
+        sl.object = Some(map);
+    }
+    (marks, changed)
 }
 
 /// Bezier masks of a slice: add a rectangle / ellipse, then one row each
@@ -3530,7 +3782,7 @@ fn slice_props(
         "Transparent parts of the composition show black instead of the slices below",
     );
     ch |= color_rows(ui, &mut sl.color, false);
-    ch |= object_rows(ui, sl);
+    ch |= object_rows(ui, sl, li, ed);
     if sl.object.is_none() {
         ch |= soft_edge_rows(ui, &mut sl.soft_edge);
     }
@@ -3791,7 +4043,7 @@ impl LavmfxApp {
                 };
                 if let Ok(m) = crate::objects::mesh(&map.path) {
                     map.frame(&m, w / h.max(1.0));
-                    if tab == "object-cal" {
+                    if tab == "object-cal" || tab == "object-pick" {
                         // Seven corners as picked on the real object, then solved.
                         let out = sl.output;
                         let hm = lavmfx_core::output::Homography::square_to_quad(&out);
@@ -3823,6 +4075,10 @@ impl LavmfxApp {
             ed.slice = Some(1);
             if tab == "bezier" {
                 ed.bmask = Some((1, 0));
+            }
+            if tab == "object-pick" {
+                ed.calib = Some((0, 1));
+                ed.calib_sel = Some(2);
             }
             if tab == "masks" {
                 ed.slice = None;
@@ -3887,6 +4143,41 @@ mod tests {
     }
 
     /// Reordering moves one item; the others keep their order.
+    #[test]
+    fn calibration_solves_live_from_six_points() {
+        use lavmfx_core::object3d::{CalPoint, ObjectMap};
+        let out = lavmfx_core::output::rect(0.0, 0.0, 1920.0, 1080.0);
+        let mut map = ObjectMap::default();
+        map.camera.position = [3.0, 2.0, 6.0];
+        let corners: Vec<[f32; 3]> = (0..7)
+            .map(|k| {
+                [
+                    if k & 1 == 0 { -1.0 } else { 1.0 },
+                    if k & 2 == 0 { -1.0 } else { 1.0 },
+                    if k & 4 == 0 { -1.0 } else { 1.0 },
+                ]
+            })
+            .collect();
+        let pt = |p: [f32; 3]| {
+            let (s, _) = map.camera.project(p, 16.0 / 9.0).unwrap();
+            CalPoint {
+                object: p,
+                screen: [s[0] * 1920.0, s[1] * 1080.0],
+            }
+        };
+        let pts: Vec<CalPoint> = corners.iter().map(|c| pt(*c)).collect();
+        map.points = pts[..5].to_vec();
+        assert_eq!(solve_live(&mut map, &out), "5 of 6 points");
+        assert!(map.projection.is_none());
+        map.points = pts;
+        assert!(solve_live(&mut map, &out).starts_with("Solved · error 0.0 px"));
+        assert!(map.projection.is_some());
+        // Back under six: the solved projection stays.
+        map.points.truncate(4);
+        solve_live(&mut map, &out);
+        assert!(map.projection.is_some());
+    }
+
     #[test]
     fn reorder_moves_one_item() {
         let mut v = vec!['a', 'b', 'c', 'd'];
