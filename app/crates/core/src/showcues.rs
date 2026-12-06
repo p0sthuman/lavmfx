@@ -8,6 +8,8 @@
 //! The fade changes the composition through [`control::apply`] like any
 //! controller, so it becomes one undo step once it has finished.
 
+use std::collections::HashMap;
+
 use serde::{Deserialize, Serialize};
 
 use crate::control::{self, Selection, Value};
@@ -178,6 +180,55 @@ pub fn capture(comp: &mut Composition, sel: &Selection, addresses: &[String]) ->
         .collect()
 }
 
+/// Value types a cue stores (names and other text, and events, aren't looks).
+fn recordable(p: &serde_json::Value) -> bool {
+    matches!(
+        p.get("valuetype").and_then(serde_json::Value::as_str),
+        Some("ParamRange" | "ParamBoolean" | "ParamChoice" | "ParamNumber" | "ParamColor")
+    )
+}
+
+/// Parameter values as edits see them (no animated values, play positions,
+/// selection: see [`crate::history::undo_json`]), by control address.
+/// Only the value itself counts (`value` / `index`).
+pub fn edit_values(comp: &Composition) -> HashMap<String, serde_json::Value> {
+    let mut v = crate::history::undo_json(comp);
+    if let Some(m) = v.as_object_mut() {
+        m.remove("decks");
+        m.remove("cuelist");
+    }
+    let mut out = HashMap::new();
+    control::walk_params(&v, "/composition".to_owned(), &mut |path, p| {
+        if recordable(p) {
+            let key = serde_json::json!([p.get("value"), p.get("index")]);
+            out.insert(path, key);
+        }
+    });
+    out
+}
+
+/// Addresses whose value differs between two [`edit_values`] (new ones too).
+pub fn changed(before: &HashMap<String, serde_json::Value>, after: &HashMap<String, serde_json::Value>) -> Vec<String> {
+    let mut out: Vec<String> = after
+        .iter()
+        .filter(|(a, v)| before.get(*a) != Some(*v))
+        .map(|(a, _)| a.clone())
+        .collect();
+    out.sort();
+    out
+}
+
+/// Everything that makes the look: composition, groups, layers and their
+/// effects, not each clip slot's own settings (a big grid has thousands).
+pub fn base_look(comp: &mut Composition, sel: &Selection) -> Vec<CueEntry> {
+    let mut addresses: Vec<String> = edit_values(comp)
+        .into_keys()
+        .filter(|a| !a.contains("/clips/"))
+        .collect();
+    addresses.sort();
+    capture(comp, sel, &addresses)
+}
+
 /// A running recall.
 #[derive(Debug, Clone)]
 pub struct Fade {
@@ -311,6 +362,32 @@ mod tests {
         assert!(f.step(&mut c, &sel, 0.0));
         assert!(cue.remove(MASTER));
         assert!(!cue.remove(MASTER));
+    }
+
+    #[test]
+    fn edits_are_found_and_base_look() {
+        let sel = Selection::default();
+        let mut c = comp();
+        let ids = &mut c.ids;
+        c.layers[0].clips[0].load_source(ids, "Solid Color");
+        let before = edit_values(&c);
+        assert!(before.contains_key(OPACITY));
+        assert!(!before.keys().any(|a| a.ends_with("/name")), "names aren't looks");
+        control::apply(&mut c, &sel, OPACITY, &Value::Float(0.3));
+        control::apply(&mut c, &sel, BYPASS, &Value::Bool(true));
+        assert_eq!(
+            changed(&before, &edit_values(&c)),
+            [OPACITY, BYPASS],
+            "sorted by address"
+        );
+        assert!(changed(&edit_values(&c), &edit_values(&c)).is_empty());
+        let look = base_look(&mut c, &sel);
+        assert!(
+            look.iter()
+                .any(|e| e.address == OPACITY && e.value == CueValue::Float(0.3))
+        );
+        assert!(look.iter().all(|e| !e.address.contains("/clips/")), "no clip slots");
+        assert!(look.len() > 20, "{} values", look.len());
     }
 
     #[test]
