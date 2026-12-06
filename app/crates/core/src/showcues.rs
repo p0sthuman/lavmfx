@@ -28,7 +28,7 @@ pub enum CueValue {
 }
 
 impl CueValue {
-    fn from_value(v: Value) -> Option<Self> {
+    pub fn from_value(v: Value) -> Option<Self> {
         Some(match v {
             Value::Bool(b) => CueValue::Bool(b),
             Value::Int(i) => CueValue::Int(i),
@@ -38,7 +38,7 @@ impl CueValue {
         })
     }
 
-    fn to_value(&self) -> Value {
+    pub fn to_value(&self) -> Value {
         match self {
             CueValue::Bool(b) => Value::Bool(*b),
             CueValue::Int(i) => Value::Int(*i),

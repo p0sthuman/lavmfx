@@ -20,6 +20,7 @@ const HEADER_W: f32 = 132.0;
 const RULER_H: f32 = 20.0;
 const CUES_H: f32 = 20.0;
 const TRACK_H: f32 = 44.0;
+const LANE_H: f32 = 36.0;
 /// Pointer distance (px) at which an edge or fade handle is grabbed.
 const EDGE_PX: f32 = 6.0;
 /// Pointer distance (px) at which snapping pulls.
@@ -80,6 +81,13 @@ enum Drag {
     Region {
         anchor: f64,
     },
+    /// A key of an animation lane (lane id, key index; `rect` = the lane's
+    /// area, for the value of range keys).
+    Key {
+        lane: u64,
+        key: usize,
+        rect: Rect,
+    },
 }
 
 /// Panel state (not saved).
@@ -96,6 +104,8 @@ pub struct TimelineView {
     /// Left edge and width of the track area last frame.
     x0: f32,
     width: f32,
+    /// "+ Lane" open: the search text and every parameter address.
+    lane_pick: Option<(String, Vec<String>)>,
 }
 
 impl Default for TimelineView {
@@ -109,6 +119,7 @@ impl Default for TimelineView {
             rows: Vec::new(),
             x0: 0.0,
             width: 600.0,
+            lane_pick: None,
         }
     }
 }
@@ -268,6 +279,7 @@ impl LavmfxApp {
 
     pub(super) fn timeline_panel(&mut self, ui: &mut egui::Ui) {
         self.timeline_bar(ui);
+        self.timeline_lane_picker(ui);
         ui.add_space(2.0);
         self.timeline_body(ui);
     }
@@ -376,6 +388,17 @@ impl LavmfxApp {
                 self.tl_view.scroll = 0.0;
             }
             if ui
+                .button("+ Lane")
+                .on_hover_text("A parameter animation lane: keyframes for one parameter")
+                .clicked()
+            {
+                let mut all: Vec<String> = lavmfx_core::control::param_addresses(&self.comp)
+                    .into_values()
+                    .collect();
+                all.sort();
+                self.tl_view.lane_pick = Some((String::new(), all));
+            }
+            if ui
                 .button("+ Track")
                 .on_hover_text("A new track, playing on the first layer no other track uses")
                 .clicked()
@@ -390,7 +413,8 @@ impl LavmfxApp {
     fn timeline_body(&mut self, ui: &mut egui::Ui) {
         let pal = theme::pal(ui);
         let ntracks = self.comp.timeline.tracks.len();
-        let want_h = RULER_H + CUES_H + TRACK_H * ntracks as f32 + TRACK_H;
+        let nlanes = self.comp.timeline.lanes.len();
+        let want_h = RULER_H + CUES_H + TRACK_H * ntracks as f32 + LANE_H * nlanes as f32 + TRACK_H;
         let avail = ui.available_size();
         let (outer, _) = ui.allocate_exact_size(vec2(avail.x, avail.y.max(want_h.min(240.0))), Sense::hover());
         let painter = ui.painter_at(outer);
@@ -462,6 +486,9 @@ impl LavmfxApp {
             );
         }
 
+        // Animation lanes, below the tracks.
+        let remove_lane = self.timeline_lanes(ui, &painter, outer, content, after, grid, tol);
+
         // Clips.
         let mut action: Option<ClipAction> = None;
         for &(row, ti) in &rows {
@@ -527,6 +554,11 @@ impl LavmfxApp {
             ui.ctx().request_repaint();
         }
 
+        if let Some(li) = remove_lane
+            && li < self.comp.timeline.lanes.len()
+        {
+            self.comp.timeline.lanes.remove(li);
+        }
         // Deleted at the end, so this frame's rows still match the tracks.
         if let Some(ti) = remove_track
             && ti < self.comp.timeline.tracks.len()
@@ -1119,6 +1151,23 @@ impl LavmfxApp {
                 let t = snapped(t, &points, grid, tol);
                 self.comp.timeline.move_mark(id, t);
             }
+            Drag::Key { lane, key, rect } => {
+                let Some(l) = self.comp.timeline.lanes.iter_mut().find(|l| l.id == lane) else {
+                    return;
+                };
+                let Some(k) = l.keys.get_mut(key) else { return };
+                if let lavmfx_core::showcues::CueValue::Float(v) = &mut k.value {
+                    *v = f64::from(1.0 - (p.y - rect.top() - 4.0) / (rect.height() - 8.0)).clamp(0.0, 1.0);
+                }
+                let mut points: Vec<f64> = vec![playhead, 0.0];
+                points.extend(self.comp.timeline.marks.iter().map(|m| m.time));
+                let t = snapped(t, &points, grid, tol);
+                if let Some(l) = self.comp.timeline.lanes.iter_mut().find(|l| l.id == lane)
+                    && let Some(j) = l.move_key(key, t)
+                {
+                    self.tl_view.drag = Some(Drag::Key { lane, key: j, rect });
+                }
+            }
             Drag::Region { anchor } => {
                 let t = snapped(t, &points_except(&self.comp.timeline, u64::MAX), grid, tol);
                 let (a, b) = if t < anchor { (t, anchor) } else { (anchor, t) };
@@ -1127,6 +1176,252 @@ impl LavmfxApp {
                 }
             }
         }
+    }
+}
+
+impl LavmfxApp {
+    /// "+ Lane": pick the parameter by searching its address.
+    fn timeline_lane_picker(&mut self, ui: &mut egui::Ui) {
+        let Some((text, all)) = &mut self.tl_view.lane_pick else {
+            return;
+        };
+        let mut chosen = None;
+        let mut close = false;
+        egui::Frame::group(ui.style()).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                let r = widgets::search_field(ui, text, "Parameter address, e.g. layers 1 opacity");
+                r.request_focus();
+                if ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                    close = true;
+                }
+            });
+            let words: Vec<String> = text.to_lowercase().split_whitespace().map(str::to_owned).collect();
+            let hits: Vec<&String> = all
+                .iter()
+                .filter(|a| {
+                    let a = a.to_lowercase();
+                    words.iter().all(|w| a.contains(w.as_str()))
+                })
+                .take(12)
+                .collect();
+            if hits.is_empty() {
+                ui.label(RichText::new("No parameter matches").weak());
+            }
+            for a in hits {
+                if ui.selectable_label(false, a.as_str()).clicked() {
+                    chosen = Some(a.clone());
+                }
+            }
+        });
+        if let Some(a) = chosen {
+            self.comp.timeline.add_lane(&a);
+            close = true;
+        }
+        if close {
+            self.tl_view.lane_pick = None;
+        }
+    }
+
+    /// The current value of `address` as a key value.
+    fn tl_current_value(&mut self, address: &str) -> Option<lavmfx_core::showcues::CueValue> {
+        let sel = self.control_selection();
+        let v = lavmfx_core::control::read(&mut self.comp, &sel, address)?;
+        lavmfx_core::showcues::CueValue::from_value(v)
+    }
+
+    /// Animation lane rows from `top`; the index of a lane whose × was pressed.
+    #[allow(clippy::too_many_arguments)]
+    fn timeline_lanes(
+        &mut self,
+        ui: &mut egui::Ui,
+        painter: &egui::Painter,
+        outer: Rect,
+        content: Rect,
+        top: f32,
+        grid: Option<(f64, f64)>,
+        tol: f64,
+    ) -> Option<usize> {
+        use lavmfx_core::showcues::{CueValue, Curve};
+        let pal = theme::pal(ui);
+        let mut remove = None;
+        for li in 0..self.comp.timeline.lanes.len() {
+            let y = top + LANE_H * li as f32;
+            if y > outer.max.y {
+                break;
+            }
+            let row = Rect::from_min_max(
+                pos2(content.min.x, y),
+                pos2(content.max.x, (y + LANE_H).min(outer.max.y)),
+            );
+            let head = Rect::from_min_max(pos2(outer.min.x, y), pos2(content.min.x, row.max.y));
+            let lane = self.comp.timeline.lanes[li].clone();
+            painter.rect_filled(row.shrink2(vec2(0.0, 1.0)), 0.0, pal.field);
+            painter.rect_filled(head.shrink2(vec2(0.0, 1.0)), 0.0, pal.band);
+            // Header: the address without "/composition/", in full on hover.
+            let short = lane.address.trim_start_matches("/composition/").replace('/', " ");
+            let g = fit_text(painter, &short, HEADER_W - 8.0, pal.text);
+            painter.galley(pos2(head.min.x + 4.0, head.min.y + 3.0), g, pal.text);
+            ui.interact(
+                Rect::from_min_size(head.min, vec2(HEADER_W, 16.0)),
+                ui.scope_id().with(("tl-lane-h", lane.id)),
+                Sense::hover(),
+            )
+            .on_hover_text(format!("Animation lane: {}", lane.address));
+            let mut child = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(Rect::from_min_max(pos2(head.min.x + 3.0, head.min.y + 16.0), head.max))
+                    .layout(egui::Layout::left_to_right(egui::Align::Center)),
+            );
+            let mut mute = lane.mute;
+            widgets::toggle_box(
+                &mut child,
+                &mut mute,
+                "M",
+                "Mute: the lane doesn't move the parameter",
+                vec2(20.0, 16.0),
+            );
+            if child
+                .add(egui::Button::new(RichText::new("+ key").small()))
+                .on_hover_text("A key at the playhead with the parameter's current value")
+                .clicked()
+                && let Some(v) = self.tl_current_value(&lane.address)
+            {
+                let t = self.tl_run.transport.time;
+                self.comp.timeline.lanes[li].add_key(t, v, Curve::Linear);
+            }
+            if child
+                .add(egui::Button::new(RichText::new("×").small()).frame(false))
+                .on_hover_text("Delete this lane")
+                .clicked()
+            {
+                remove = Some(li);
+            }
+            self.comp.timeline.lanes[li].mute = mute;
+
+            // Body: a range lane draws its curve; other kinds their steps.
+            let inner = row.shrink2(vec2(0.0, 4.0));
+            let y_of = |v: f64| inner.bottom() - (v as f32) * inner.height();
+            let is_range = lane.keys.iter().any(|k| matches!(k.value, CueValue::Float(_)));
+            let col = if lane.mute { pal.text_weak } else { pal.accent };
+            if is_range {
+                let mut pts = Vec::new();
+                let mut x = content.min.x;
+                while x <= content.max.x {
+                    if let Some(CueValue::Float(v)) = lane.value_at(self.tl_view.t_of(x)) {
+                        pts.push(pos2(x, y_of(v)));
+                    }
+                    x += 3.0;
+                }
+                painter.add(egui::Shape::line(pts, Stroke::new(1.5, col)));
+            }
+            let bg = ui.interact(row, ui.scope_id().with(("tl-lane", lane.id)), Sense::click());
+            if bg.double_clicked()
+                && let Some(p) = bg.interact_pointer_pos()
+            {
+                let t = snapped(
+                    self.tl_view.t_of(p.x).max(0.0),
+                    &[self.tl_run.transport.time],
+                    grid,
+                    tol,
+                );
+                let current = self.tl_current_value(&lane.address);
+                let range = is_range || (lane.keys.is_empty() && matches!(current, Some(CueValue::Float(_))));
+                let v = if range {
+                    Some(CueValue::Float(
+                        f64::from((inner.bottom() - p.y) / inner.height()).clamp(0.0, 1.0),
+                    ))
+                } else {
+                    lane.value_at(t).or(current)
+                };
+                if let Some(v) = v {
+                    self.comp.timeline.lanes[li].add_key(t, v, Curve::Linear);
+                }
+            }
+            bg.on_hover_text("Double-click: add a key (range parameters: at that height)");
+            for (ki, k) in lane.keys.iter().enumerate() {
+                let x = self.tl_view.x_of(k.time);
+                if x < content.min.x - 6.0 || x > content.max.x + 6.0 {
+                    continue;
+                }
+                let (c, label) = match &k.value {
+                    CueValue::Float(v) => (pos2(x, y_of(*v)), format!("{:.0} %", v * 100.0)),
+                    CueValue::Bool(b) => (pos2(x, inner.center().y), if *b { "on".into() } else { "off".into() }),
+                    CueValue::Int(i) => (pos2(x, inner.center().y), i.to_string()),
+                    CueValue::Text(t) => (pos2(x, inner.center().y), t.clone()),
+                };
+                painter.circle_filled(c, 4.0, col);
+                if !is_range {
+                    let g = fit_text(painter, &label, 80.0, pal.text);
+                    painter.galley(pos2(x + 6.0, c.y - g.size().y / 2.0), g, pal.text);
+                }
+                let r = ui
+                    .interact(
+                        Rect::from_center_size(c, vec2(10.0, 10.0)),
+                        ui.scope_id().with(("tl-key", lane.id, ki)),
+                        Sense::click_and_drag(),
+                    )
+                    .on_hover_text(format!(
+                        "{label} at {} · {} · drag to move · right-click for more",
+                        fmt_time(k.time),
+                        k.curve.name()
+                    ));
+                if r.drag_started() {
+                    self.tl_view.drag = Some(Drag::Key {
+                        lane: lane.id,
+                        key: ki,
+                        rect: row,
+                    });
+                }
+                let mut value = k.value.clone();
+                let mut curve = k.curve;
+                let mut delete = false;
+                r.context_menu(|ui| {
+                    ui.label(RichText::new("Curve into this key").weak());
+                    for (cv, name) in Curve::ALL {
+                        ui.radio_value(&mut curve, cv, name);
+                    }
+                    ui.separator();
+                    match &mut value {
+                        CueValue::Float(v) => {
+                            let mut pct = *v * 100.0;
+                            ui.add(
+                                egui::DragValue::new(&mut pct)
+                                    .range(0.0..=100.0)
+                                    .speed(0.5)
+                                    .suffix(" %"),
+                            );
+                            *v = pct / 100.0;
+                        }
+                        CueValue::Bool(b) => {
+                            ui.checkbox(b, "On");
+                        }
+                        CueValue::Int(i) => {
+                            ui.add(egui::DragValue::new(i).speed(0.1));
+                        }
+                        CueValue::Text(t) => {
+                            ui.text_edit_singleline(t);
+                        }
+                    }
+                    ui.separator();
+                    if ui.button("Delete key").clicked() {
+                        delete = true;
+                        ui.close();
+                    }
+                });
+                let l = &mut self.comp.timeline.lanes[li];
+                if delete {
+                    if ki < l.keys.len() {
+                        l.keys.remove(ki);
+                    }
+                } else if let Some(kk) = l.keys.get_mut(ki)
+                    && (kk.value != value || kk.curve != curve)
+                {
+                    kk.value = value;
+                    kk.curve = curve;
+                }
+            }
+        }
+        remove
     }
 }
 

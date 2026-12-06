@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::id::Id;
 use crate::model::{Clip, Composition};
+use crate::showcues::{CueValue, Curve};
 
 /// Shortest clip (seconds): trims and splits stop here.
 pub const MIN_CLIP_SECS: f64 = 0.04;
@@ -300,6 +301,86 @@ impl Track {
     }
 }
 
+/// Two keys closer than this (seconds) are the same key.
+pub const SAME_KEY_SECS: f64 = 0.001;
+
+/// A keyframe of an animation lane.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Key {
+    /// Show time (seconds).
+    pub time: f64,
+    /// Range parameters: their 0..1 position (as parameter cues store it).
+    pub value: CueValue,
+    /// How the value travels from the key before to this one.
+    #[serde(default)]
+    pub curve: Curve,
+}
+
+/// Parameter animation: keyframes for one control address
+/// (`/composition/layers/1/video/opacity`). Range parameters glide between
+/// keys along the curve of the key they travel to; switches, choices and
+/// text change when a key is reached.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Lane {
+    pub id: u64,
+    pub address: String,
+    pub mute: bool,
+    /// Sorted by time.
+    pub keys: Vec<Key>,
+}
+
+impl Lane {
+    /// Add a key (or replace the value and curve of the one at that time);
+    /// its index.
+    pub fn add_key(&mut self, time: f64, value: CueValue, curve: Curve) -> usize {
+        let time = if time.is_finite() { time.max(0.0) } else { 0.0 };
+        if let Some(i) = self.keys.iter().position(|k| (k.time - time).abs() < SAME_KEY_SECS) {
+            self.keys[i].value = value;
+            self.keys[i].curve = curve;
+            return i;
+        }
+        let i = self.keys.partition_point(|k| k.time < time);
+        self.keys.insert(i, Key { time, value, curve });
+        i
+    }
+
+    /// Move key `i` to `time`; its new index.
+    pub fn move_key(&mut self, i: usize, time: f64) -> Option<usize> {
+        if i >= self.keys.len() {
+            return None;
+        }
+        let mut k = self.keys.remove(i);
+        k.time = if time.is_finite() { time.max(0.0) } else { k.time };
+        let j = self.keys.partition_point(|x| x.time < k.time);
+        self.keys.insert(j, k);
+        Some(j)
+    }
+
+    /// The value at show time `t`: the first key's before it, the last
+    /// key's after it; between two range values a glide along the later
+    /// key's curve, otherwise the earlier key's value.
+    pub fn value_at(&self, t: f64) -> Option<CueValue> {
+        let first = self.keys.first()?;
+        if t <= first.time {
+            return Some(first.value.clone());
+        }
+        let n = self.keys.partition_point(|k| k.time <= t);
+        let a = &self.keys[n - 1];
+        let Some(b) = self.keys.get(n) else {
+            return Some(a.value.clone());
+        };
+        Some(match (&a.value, &b.value) {
+            (CueValue::Float(x), CueValue::Float(y)) => {
+                let span = b.time - a.time;
+                let p = if span > 0.0 { (t - a.time) / span } else { 1.0 };
+                CueValue::Float(x + (y - x) * b.curve.eval(p))
+            }
+            _ => a.value.clone(),
+        })
+    }
+}
+
 /// A timeline clip on screen (see [`Timeline::plan`]).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Shown {
@@ -543,6 +624,9 @@ pub struct Timeline {
     /// Parameter cue marks, sorted by time (one lane above the tracks).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub marks: Vec<CueMark>,
+    /// Parameter animation lanes (below the tracks).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub lanes: Vec<Lane>,
     /// Id source for tracks, clips and marks.
     pub next_id: u64,
     /// Runtime clips the playing timeline shows (not saved): one per
@@ -554,7 +638,28 @@ pub struct Timeline {
 
 impl Timeline {
     pub fn is_empty(&self) -> bool {
-        self.tracks.is_empty() && self.marks.is_empty()
+        self.tracks.is_empty() && self.marks.is_empty() && self.lanes.is_empty()
+    }
+
+    /// Add an animation lane for `address`; its index.
+    pub fn add_lane(&mut self, address: &str) -> usize {
+        let id = self.alloc();
+        self.lanes.push(Lane {
+            id,
+            address: address.to_owned(),
+            ..Lane::default()
+        });
+        self.lanes.len() - 1
+    }
+
+    /// What the animation lanes set at show time `t` (lanes not muted and
+    /// with keys), as control writes.
+    pub fn lane_values(&self, t: f64) -> Vec<(String, crate::control::Value)> {
+        self.lanes
+            .iter()
+            .filter(|l| !l.mute && !l.address.is_empty())
+            .filter_map(|l| Some((l.address.clone(), l.value_at(t)?.to_value())))
+            .collect()
     }
 
     /// Timeline clip by id.
@@ -774,6 +879,16 @@ impl Timeline {
             top = top.max(m.id);
         }
         self.marks.sort_by(|a, b| a.time.total_cmp(&b.time));
+        for l in &mut self.lanes {
+            top = top.max(l.id);
+            for k in &mut l.keys {
+                if !k.time.is_finite() {
+                    k.time = 0.0;
+                }
+                k.time = k.time.max(0.0);
+            }
+            l.keys.sort_by(|a, b| a.time.total_cmp(&b.time));
+        }
         if !self.offset.is_finite() {
             self.offset = 0.0;
         }
@@ -954,6 +1069,82 @@ mod tests {
         assert!(close(tl.wrap(9.0), 9.0), "empty region ignored");
         tl.offset = 3600.0;
         assert!(close(tl.from_external(3605.0), 5.0));
+    }
+
+    #[test]
+    fn lane_curves() {
+        let mut l = Lane::default();
+        assert_eq!(l.value_at(1.0), None, "no keys");
+        l.add_key(2.0, CueValue::Float(0.0), Curve::Linear);
+        l.add_key(4.0, CueValue::Float(1.0), Curve::Linear);
+        let f = |l: &Lane, t: f64| match l.value_at(t) {
+            Some(CueValue::Float(v)) => v,
+            v => panic!("{v:?}"),
+        };
+        assert!(close(f(&l, 0.0), 0.0), "before the first key");
+        assert!(close(f(&l, 3.0), 0.5));
+        assert!(close(f(&l, 9.0), 1.0), "after the last key");
+        // The curve of the key travelled to.
+        l.add_key(4.0, CueValue::Float(1.0), Curve::EaseIn);
+        assert_eq!(l.keys.len(), 2, "same time: replaced");
+        assert!(close(f(&l, 3.0), 0.25));
+        l.keys[1].curve = Curve::Smooth;
+        assert!(close(f(&l, 2.5), 0.15625));
+        l.keys[1].curve = Curve::EaseOut;
+        assert!(close(f(&l, 3.0), 0.75));
+        // Exactly on a key.
+        assert!(close(f(&l, 4.0), 1.0) && close(f(&l, 2.0), 0.0));
+        // Moving keys keeps them sorted.
+        assert_eq!(l.move_key(0, 6.0), Some(1));
+        assert!(close(l.keys[0].time, 4.0));
+    }
+
+    #[test]
+    fn lane_steps_and_values() {
+        let mut l = Lane {
+            address: "/composition/layers/1/bypassed".into(),
+            ..Lane::default()
+        };
+        l.add_key(1.0, CueValue::Bool(false), Curve::Linear);
+        l.add_key(3.0, CueValue::Bool(true), Curve::Linear);
+        l.add_key(5.0, CueValue::Int(2), Curve::Linear);
+        assert_eq!(l.value_at(2.9), Some(CueValue::Bool(false)), "switches don't glide");
+        assert_eq!(l.value_at(3.0), Some(CueValue::Bool(true)));
+        assert_eq!(l.value_at(4.0), Some(CueValue::Bool(true)), "mixed kinds: the earlier");
+        assert_eq!(l.value_at(5.5), Some(CueValue::Int(2)));
+        let mut tl = Timeline::default();
+        let i = tl.add_lane("/composition/master");
+        tl.lanes[i].add_key(0.0, CueValue::Float(0.2), Curve::Linear);
+        let j = tl.add_lane("/composition/layers/1/video/opacity");
+        tl.lanes[j].mute = true;
+        tl.lanes[j].add_key(0.0, CueValue::Float(0.9), Curve::Linear);
+        tl.add_lane("/composition/speed"); // no keys
+        assert!(!tl.is_empty(), "lanes alone are saved");
+        assert_eq!(
+            tl.lane_values(1.0),
+            vec![("/composition/master".to_owned(), crate::control::Value::Float(0.2))]
+        );
+        let back: Timeline = serde_json::from_str(&serde_json::to_string(&tl).unwrap()).unwrap();
+        assert_eq!(back.lanes, tl.lanes);
+    }
+
+    #[test]
+    fn lanes_drive_parameters() {
+        // Written through the control layer, like parameter cues.
+        let mut comp = Composition::new("T", 1, 1);
+        let i = comp.timeline.add_lane("/composition/master");
+        comp.timeline.lanes[i].add_key(0.0, CueValue::Float(0.0), Curve::Linear);
+        comp.timeline.lanes[i].add_key(2.0, CueValue::Float(1.0), Curve::Linear);
+        let writes = comp.timeline.lane_values(0.5);
+        let sel = crate::control::Selection::default();
+        assert_eq!(crate::control::apply_many(&mut comp, &sel, &writes), 1);
+        let min = comp.master.min;
+        let max = comp.master.max;
+        assert!(
+            close(comp.master.value, min + (max - min) * 0.25),
+            "{}",
+            comp.master.value
+        );
     }
 
     #[test]
