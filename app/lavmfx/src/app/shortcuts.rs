@@ -442,7 +442,12 @@ impl LavmfxApp {
     /// learn is open), DMX shortcuts, learning.
     pub(super) fn tick_dmx_in(&mut self) {
         let learning = self.learn.as_ref().is_some_and(|l| l.kind == LearnKind::Dmx);
-        let want = (learning || self.prefs.dmx.inputs.iter().any(|i| i.enabled))
+        let timecode = self
+            .prefs
+            .audio
+            .smpte_inputs
+            .contains(&super::prefs::SmpteInput::ArtNet);
+        let want = (learning || timecode || self.prefs.dmx.inputs.iter().any(|i| i.enabled))
             .then(|| (self.prefs.dmx.adapter_ip(), self.prefs.dmx.node_name.clone()));
         let st = &mut self.dmx_in;
         let retry = st.error.is_some() && st.retry_at.is_some_and(|t| Instant::now() >= t);

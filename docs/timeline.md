@@ -100,7 +100,8 @@ Each frame while the timeline plays:
 1. **Show time** comes from the time source:
    - `Internal`: the timeline's own clock, started and stopped from the
      panel. Speed follows the composition speed.
-   - `Smpte`: incoming timecode seconds − `offset`. The timeline stops
+   - `Smpte`: incoming timecode seconds − `offset` (SMPTE 1: LTC, MIDI
+     timecode or Art-Net timecode from a lighting desk). The timeline stops
      when the timecode stops.
    - `Beats`: tempo-clock beats × 60 / tempo − `offset`, so the show stays
      in phase with Ableton Link when Link is on.

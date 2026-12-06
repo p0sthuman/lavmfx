@@ -82,7 +82,7 @@ Status words used below:
   hit, an estimated tempo, and an optional mode where the BPM follows the
   detected tempo. *new*
 - Tap tempo, ×2 and /2, and Ableton Link tempo sync. *stable*
-- SMPTE timecode input (LTC and MTC). *stable*
+- SMPTE timecode input (LTC, MTC and Art-Net timecode from lighting desks). *stable*
 
 ## Projection mapping
 

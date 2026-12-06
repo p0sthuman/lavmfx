@@ -98,6 +98,8 @@ pub enum SmpteInput {
     Ltc(u32),
     /// MIDI Timecode from any enabled MIDI input.
     Mtc,
+    /// ArtTimeCode on the Art-Net input (Preferences › DMX network adapter).
+    ArtNet,
 }
 
 impl SmpteInput {
@@ -106,6 +108,7 @@ impl SmpteInput {
             SmpteInput::None => "No Input".into(),
             SmpteInput::Ltc(c) => format!("Input channel {} (LTC)", c + 1),
             SmpteInput::Mtc => "MIDI Timecode (MTC)".into(),
+            SmpteInput::ArtNet => "Art-Net Timecode".into(),
         }
     }
 }
@@ -1630,6 +1633,7 @@ pub fn smpte_input_combo(ui: &mut egui::Ui, k: usize, devs: &lavmfx_audio::Devic
                 ui.selectable_value(v, SmpteInput::Ltc(c), SmpteInput::Ltc(c).label());
             }
             ui.selectable_value(v, SmpteInput::Mtc, SmpteInput::Mtc.label());
+            ui.selectable_value(v, SmpteInput::ArtNet, SmpteInput::ArtNet.label());
         });
 }
 

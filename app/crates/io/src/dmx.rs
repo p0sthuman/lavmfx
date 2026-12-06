@@ -12,6 +12,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use lavmfx_core::dmx::{Protocol, UNIVERSE};
+use lavmfx_core::timecode::{Fps, Reading, SharedTimecode, Timecode};
 
 use crate::{DmxOutput, IoError, Result};
 
@@ -21,6 +22,38 @@ const ARTNET_ID: &[u8; 8] = b"Art-Net\0";
 const OP_DMX: u16 = 0x5000;
 const OP_POLL: u16 = 0x2000;
 const OP_POLL_REPLY: u16 = 0x2100;
+const OP_TIMECODE: u16 = 0x9700;
+
+/// ArtTimeCode packet (lighting desks and media servers send it to sync shows).
+pub fn artnet_timecode(tc: Timecode, fps: Fps) -> Vec<u8> {
+    let mut p = ARTNET_ID.to_vec();
+    p.extend_from_slice(&OP_TIMECODE.to_le_bytes());
+    p.extend_from_slice(&[0, 14, 0, 0]); // protocol 14, filler, stream id
+    let kind = match fps {
+        Fps::F24 => 0,
+        Fps::F25 => 1,
+        Fps::F2997Df => 2,
+        Fps::F30 => 3,
+    };
+    p.extend_from_slice(&[tc.f, tc.s, tc.m, tc.h, kind]);
+    p
+}
+
+/// Timecode and rate of an ArtTimeCode packet.
+pub fn parse_artnet_timecode(p: &[u8]) -> Option<(Timecode, Fps)> {
+    if p.len() < 19 || &p[..8] != ARTNET_ID || u16::from_le_bytes([p[8], p[9]]) != OP_TIMECODE {
+        return None;
+    }
+    let fps = match p[18] {
+        0 => Fps::F24,
+        1 => Fps::F25,
+        2 => Fps::F2997Df,
+        3 => Fps::F30,
+        _ => return None,
+    };
+    let tc = Timecode::new(p[17], p[16], p[15], p[14]);
+    tc.is_valid(fps).then_some((tc, fps))
+}
 
 /// ArtDmx packet for one universe (15-bit port address). Data is padded to
 /// an even length (2..=512) as the spec wants.
@@ -222,6 +255,8 @@ struct Shared {
 /// Listens for ArtDmx (and answers ArtPoll with the node name) on a thread.
 pub struct DmxReceiver {
     shared: Arc<Mutex<Shared>>,
+    /// Latest ArtTimeCode heard.
+    pub timecode: Arc<SharedTimecode>,
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
     pub port: u16,
@@ -236,7 +271,8 @@ impl DmxReceiver {
         let port = sock.local_addr()?.port();
         let shared = Arc::new(Mutex::new(Shared::default()));
         let stop = Arc::new(AtomicBool::new(false));
-        let (sh, st, name) = (shared.clone(), stop.clone(), node_name.to_owned());
+        let timecode = Arc::new(SharedTimecode::default());
+        let (sh, st, name, tcs) = (shared.clone(), stop.clone(), node_name.to_owned(), timecode.clone());
         let reply_ip = bind.unwrap_or(Ipv4Addr::LOCALHOST);
         let thread = std::thread::Builder::new().name("artnet in".into()).spawn(move || {
             let mut buf = [0u8; 1024];
@@ -247,6 +283,15 @@ impl DmxReceiver {
                 let p = &buf[..n];
                 if is_artnet_poll(p) {
                     let _ = sock.send_to(&artnet_poll_reply(reply_ip, &name), from);
+                    continue;
+                }
+                if let Some((tc, fps)) = parse_artnet_timecode(p) {
+                    tcs.store(Reading {
+                        secs: tc.seconds(fps),
+                        fps,
+                        at: Instant::now(),
+                        locate: false,
+                    });
                     continue;
                 }
                 let Some((u, data)) = parse_artnet_dmx(p) else { continue };
@@ -271,6 +316,7 @@ impl DmxReceiver {
         })?;
         Ok(Self {
             shared,
+            timecode,
             stop,
             thread: Some(thread),
             port,
@@ -380,6 +426,25 @@ mod tests {
     }
 
     #[test]
+    fn artnet_timecode_layout() {
+        let p = artnet_timecode(Timecode::new(10, 20, 30, 29), Fps::F2997Df);
+        assert_eq!(p.len(), 19);
+        assert_eq!(&p[8..10], [0x00, 0x97]);
+        assert_eq!(&p[14..19], [29, 30, 20, 10, 2]);
+        assert_eq!(
+            parse_artnet_timecode(&p),
+            Some((Timecode::new(10, 20, 30, 29), Fps::F2997Df))
+        );
+        let mut bad = p.clone();
+        bad[14] = 30; // frame 30 doesn't exist at 29.97
+        assert_eq!(parse_artnet_timecode(&bad), None);
+        bad = p.clone();
+        bad[18] = 9;
+        assert_eq!(parse_artnet_timecode(&bad), None);
+        assert_eq!(parse_artnet_timecode(&artnet_dmx(0, 0, &[1])), None);
+    }
+
+    #[test]
     fn sends_and_receives_on_loopback() {
         let rx = DmxReceiver::start(Some(Ipv4Addr::LOCALHOST), 0, "Test node").unwrap();
         let mut tx = DmxSender::new(Some(Ipv4Addr::LOCALHOST), "Test").unwrap();
@@ -410,6 +475,17 @@ mod tests {
         let (n, _) = s.recv_from(&mut buf).unwrap();
         assert_eq!(n, 239);
         assert_eq!(&buf[26..35], b"Test node");
+        // ArtTimeCode becomes a timecode reading.
+        let tc = Timecode::new(1, 2, 3, 12);
+        s.send_to(&artnet_timecode(tc, Fps::F25), (Ipv4Addr::LOCALHOST, rx.port))
+            .unwrap();
+        let t = Instant::now();
+        while rx.timecode.load().is_none() && t.elapsed() < Duration::from_secs(2) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let r = rx.timecode.load().expect("timecode heard");
+        assert_eq!(r.fps, Fps::F25);
+        assert!((r.secs - (3723.0 + 12.0 / 25.0)).abs() < 1e-9);
         let bad = DmxTarget {
             protocol: Protocol::ArtNet,
             ip: "nope".into(),
