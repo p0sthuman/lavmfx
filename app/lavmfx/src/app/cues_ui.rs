@@ -33,6 +33,12 @@ pub struct CueState {
     last_tick: Option<std::time::Instant>,
     /// Cue whose values are listed in the panel.
     pub open: Option<u64>,
+    /// Auto: recalls cues by itself every few bars.
+    pub auto: bool,
+    /// Beat position of Auto's next recall (on a downbeat).
+    auto_at: Option<f64>,
+    /// Recalls made by Auto (varies its random picks).
+    auto_count: u64,
 }
 
 impl LavmfxApp {
@@ -56,6 +62,7 @@ impl LavmfxApp {
                 self.cue_state.fade = Some(f);
             }
         }
+        self.tick_cue_auto();
         if let Some(rx) = &self.cue_state.rec_job
             && let Ok(base) = rx.try_recv()
         {
@@ -79,6 +86,54 @@ impl LavmfxApp {
             self.comp.cuelist.cues[i].name = "Base look".into();
             self.status = format!("Base look stored ({} values)", self.comp.cuelist.cues[i].values.len());
         }
+    }
+
+    /// Auto: on its beat, recall the next cue (in order or at random).
+    fn tick_cue_auto(&mut self) {
+        if !self.cue_state.auto {
+            return;
+        }
+        let n = self.comp.cuelist.cues.len();
+        if n == 0 {
+            self.set_cue_auto(false);
+            return;
+        }
+        let beats = self.clock.beats();
+        let every = 4.0 * f64::from(self.comp.cuelist.auto.bars.max(1));
+        let downbeat = |b: f64| (b / 4.0).ceil() * 4.0;
+        let at = *self.cue_state.auto_at.get_or_insert_with(|| downbeat(beats));
+        if beats < at {
+            return;
+        }
+        // Next time: a whole number of bars on; after a jump (resync, a long
+        // stall) from the next downbeat instead of catching up.
+        self.cue_state.auto_at = Some(if beats - at < every {
+            at + every
+        } else {
+            downbeat(beats) + every
+        });
+        let cur = self.cue_state.current.and_then(|id| self.comp.cuelist.index_of(id));
+        self.cue_state.auto_count += 1;
+        let seed = self.cue_state.auto_count
+            ^ std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos() as u64);
+        if let Some(i) = showcues::auto_next(n, cur, self.comp.cuelist.auto.random, seed) {
+            self.recall_cue(i);
+        }
+    }
+
+    /// Auto on (from the next downbeat) or off.
+    pub(super) fn set_cue_auto(&mut self, on: bool) {
+        self.cue_state.auto = on;
+        self.cue_state.auto_at = None;
+        self.status = if on { "Cues: Auto on" } else { "Cues: Auto off" }.into();
+    }
+
+    /// Bars until Auto's next recall (for the panel).
+    fn cue_auto_bars_left(&self) -> Option<f64> {
+        let at = self.cue_state.auto_at.filter(|_| self.cue_state.auto)?;
+        Some(((at - self.clock.beats()) / 4.0).max(0.0))
     }
 
     /// Whether edits are being recorded (a cue armed, no fade running).
@@ -174,7 +229,8 @@ impl LavmfxApp {
 
     pub(super) fn cues_panel(&mut self, ui: &mut egui::Ui) {
         let pal = super::theme::pal(ui);
-        ui.horizontal(|ui| {
+        // Wraps in a narrow panel rather than running under its neighbours.
+        ui.horizontal_wrapped(|ui| {
             use super::shortcuts::{LearnTarget, learn_target};
             let back = ui
                 .button("Back")
@@ -189,6 +245,41 @@ impl LavmfxApp {
             learn_target(ui, go.rect, LearnTarget::Address("/composition/cuelist/go".into()));
             if go.clicked() {
                 self.step_cue(lavmfx_core::control::CueTarget::Next);
+            }
+            let mut auto = self.cue_state.auto;
+            let r = widgets::toggle_box(
+                ui,
+                &mut auto,
+                "AUTO",
+                "Recall the cues by themselves, one every few bars (in order or at random)",
+                egui::vec2(44.0, 20.0),
+            );
+            learn_target(ui, r.rect, LearnTarget::Address("/composition/cuelist/auto".into()));
+            if r.clicked() {
+                self.set_cue_auto(auto);
+            }
+            let a = &mut self.comp.cuelist.auto;
+            egui::ComboBox::from_id_salt("cue-auto-order")
+                .width(80.0)
+                .selected_text(if a.random { "Random" } else { "In order" })
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut a.random, false, "In order");
+                    ui.selectable_value(&mut a.random, true, "Random");
+                })
+                .response
+                .on_hover_text("Auto: the next cue in the list (back to the first after the last), or any other");
+            let unit = if a.bars == 1 { " bar" } else { " bars" };
+            ui.add(
+                egui::DragValue::new(&mut a.bars)
+                    .range(1..=64)
+                    .speed(0.1)
+                    .prefix("every ")
+                    .suffix(unit),
+            )
+            .on_hover_text("Auto: bars between recalls (at the tempo, on a downbeat)");
+            if let Some(left) = self.cue_auto_bars_left() {
+                ui.label(RichText::new(format!("next in {left:.1}")).small().weak())
+                    .on_hover_text("Bars until Auto recalls the next cue");
             }
             ui.separator();
             if ui

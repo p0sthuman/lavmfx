@@ -139,8 +139,47 @@ pub struct CueList {
     pub cues: Vec<ShowCue>,
     /// Id source for cues (kept apart from the composition's object ids).
     pub next_id: u64,
+    /// How Auto steps through the cues (whether it runs isn't saved).
+    pub auto: AutoPlay,
 }
 
+/// Auto: recall the next cue by itself every few bars.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AutoPlay {
+    /// A random other cue each time, not the next in the list.
+    pub random: bool,
+    /// Bars between recalls (4 beats each).
+    pub bars: u32,
+}
+
+impl Default for AutoPlay {
+    fn default() -> Self {
+        Self { random: false, bars: 4 }
+    }
+}
+
+/// The cue Auto recalls next among `n`: in order after `current` (wrapping;
+/// the first when none was recalled), or with `random` any other one, picked
+/// by `seed`.
+pub fn auto_next(n: usize, current: Option<usize>, random: bool, seed: u64) -> Option<usize> {
+    if n == 0 {
+        return None;
+    }
+    if !random || n == 1 {
+        return Some(current.map_or(0, |c| (c + 1) % n));
+    }
+    // xorshift64* of the seed, then a pick among the others.
+    let mut x = seed ^ 0x9E37_79B9_7F4A_7C15;
+    x ^= x >> 12;
+    x ^= x << 25;
+    x ^= x >> 27;
+    let r = (x.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 32) as usize;
+    Some(match current.filter(|&c| c < n) {
+        Some(c) => (c + 1 + r % (n - 1)) % n,
+        None => r % n,
+    })
+}
 
 impl CueList {
     pub fn is_empty(&self) -> bool {
@@ -327,6 +366,33 @@ mod tests {
         assert!(!addrs.iter().any(|a| canvas_size(a)));
         assert!(addrs.iter().any(|a| a == OPACITY), "looks still in");
         let _ = base_look(&mut c, &crate::control::Selection::default());
+    }
+
+    #[test]
+    fn auto_in_order_wraps() {
+        assert_eq!(auto_next(3, None, false, 0), Some(0));
+        assert_eq!(auto_next(3, Some(0), false, 0), Some(1));
+        assert_eq!(auto_next(3, Some(2), false, 0), Some(0));
+        assert_eq!(auto_next(0, None, false, 0), None);
+    }
+
+    #[test]
+    fn auto_random_never_repeats_and_reaches_every_other_cue() {
+        let mut seen = [false; 4];
+        for seed in 0..200 {
+            let i = auto_next(4, Some(1), true, seed).unwrap();
+            assert_ne!(i, 1, "not the cue already showing");
+            seen[i] = true;
+        }
+        assert_eq!(seen, [true, false, true, true]);
+        assert_eq!(auto_next(1, Some(0), true, 5), Some(0), "one cue: that one");
+    }
+
+    #[test]
+    fn auto_settings_load_from_old_files() {
+        let l: CueList = serde_json::from_str(r#"{"cues": [], "next_id": 3}"#).unwrap();
+        assert_eq!(l.auto, AutoPlay::default());
+        assert_eq!(l.auto.bars, 4);
     }
 
     const OPACITY: &str = "/composition/layers/1/video/opacity";

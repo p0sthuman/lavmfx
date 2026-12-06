@@ -98,6 +98,8 @@ pub enum Action {
     /// Recall a show cue (`/composition/cuelist/…`): cue n, or GO / back
     /// through the list.
     RecallCue(CueTarget),
+    /// Show cues' Auto on / off (`/composition/cuelist/auto`).
+    ToggleCueAuto,
     /// Set cue `cue` at the playhead (None, or past the last: a new one).
     SetCue {
         layer: usize,
@@ -212,6 +214,7 @@ fn action(segs: &[&str]) -> Option<Action> {
         ["tempocontroller", "resync"] => Resync,
         ["cuelist", "go"] => RecallCue(CueTarget::Next),
         ["cuelist", "back"] => RecallCue(CueTarget::Prev),
+        ["cuelist", "auto"] => ToggleCueAuto,
         ["cuelist", n, "go"] => RecallCue(CueTarget::Index(index(n)?)),
         ["columns", n, "connect"] => ConnectColumn(index(n)?),
         ["decks", n, "select"] => SelectDeck(index(n)?),
@@ -1245,6 +1248,10 @@ mod tests {
             "a release"
         );
         assert_eq!(a("/composition/cuelist/0/go", Value::Trigger), Outcome::Unknown);
+        assert_eq!(
+            a("/composition/cuelist/auto", Value::Trigger),
+            Outcome::Action(Action::ToggleCueAuto)
+        );
         let mut c = Composition::new("T", 1, 1);
         c.cuelist.add(Vec::new());
         let j = owner_json(&c, &s, "/composition/cuelist").unwrap();
