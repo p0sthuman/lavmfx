@@ -174,6 +174,8 @@ pub struct Inputs {
     pub crossfader: f64,
     /// Audio input spectrum (External FFT).
     pub external: Spectrum,
+    /// Audio input spectrum per channel (External FFT with a Channel).
+    pub external_channels: fft::ChannelSpectra,
     /// Composition audio spectrum.
     pub composition: Spectrum,
     /// Spectrum of the param's layer (the composition's above layer level).
@@ -302,7 +304,7 @@ impl Drive {
             Source::BpmRate => self.phase = bpm_rate_phase(i.tempo, self.min_bpm, self.max_bpm),
             Source::ExternalFft | Source::CompositionFft | Source::LayerFft => {
                 self.seen = match self.source {
-                    Source::ExternalFft => i.external,
+                    Source::ExternalFft => *self.fft.pick(&i.external, &i.external_channels),
                     Source::CompositionFft => i.composition,
                     _ => i.layer,
                 };
@@ -547,6 +549,8 @@ pub struct DriveFrame {
     pub transitions: Vec<f64>,
     /// Audio input spectrum.
     pub external: Spectrum,
+    /// Audio input spectrum per channel.
+    pub external_channels: fft::ChannelSpectra,
     /// Composition audio spectrum.
     pub composition: Spectrum,
     /// Audio spectrum per layer (missing = silent).
@@ -560,6 +564,7 @@ impl Default for DriveFrame {
             beats: 0.0,
             transitions: Vec::new(),
             external: fft::SILENT,
+            external_channels: [fft::SILENT; fft::MAX_CHANNELS],
             composition: fft::SILENT,
             layers: Vec::new(),
         }
@@ -599,6 +604,7 @@ impl Composition {
             tempo: self.tempo_controller.tempo.value,
             crossfader: (self.crossfader.phase.value + 1.0) * 0.5,
             external: f.external,
+            external_channels: f.external_channels,
             composition: f.composition,
             layer: f.composition,
             ..Default::default()
@@ -890,6 +896,29 @@ mod tests {
         let json = serde_json::to_string(&c).unwrap();
         let back: Composition = serde_json::from_str(&json).unwrap();
         assert_eq!(back.master.drive.unwrap().fft.preset(), Some(fft::Preset::High));
+    }
+
+    #[test]
+    fn external_fft_reads_its_channel() {
+        let mut c = Composition::new("t", 1, 1);
+        c.master.set_source(Source::ExternalFft);
+        c.master.drive.as_mut().unwrap().fft.channel = 2;
+        let mut f = DriveFrame {
+            dt: 0.1,
+            ..Default::default()
+        };
+        f.external[1] = 0.9;
+        f.external_channels[0][1] = 0.9;
+        f.external_channels[1][1] = 0.4;
+        c.drive(&f);
+        assert!(
+            (c.master.value - 0.4).abs() < 1e-6,
+            "channel 2, not the mix: {}",
+            c.master.value
+        );
+        let json = serde_json::to_string(&c).unwrap();
+        let back: Composition = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.master.drive.unwrap().fft.channel, 2);
     }
 
     #[test]
