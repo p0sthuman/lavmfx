@@ -132,6 +132,9 @@ When a check needs sound, start at a low volume.
   - Ask an AI assistant (MCP) to build a short show on the timeline and
     play it; the panel shows its edits, and Ctrl+Z undoes them.
 - **Parameter cues:**
+  - Record a cue that changes an effect's values (REC), bypass that effect
+    by hand, then recall the cue: the effect comes back on. The same for
+    clip effects and audio effects.
   - Record with REC, then press GO with a fade. On a big composition (1000+
     clips) the frame rate should hold while REC is armed and during the fade.
   - Ctrl+Z undoes a whole recall in one step.
