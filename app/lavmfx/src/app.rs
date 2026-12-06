@@ -981,6 +981,7 @@ impl LavmfxApp {
                 self.tl_view.selected = None;
                 self.comp = c;
                 self.history_job = None;
+                self.comp.sync_dmx(&self.outputs.setup.lumiverses);
                 self.history.reset(&self.comp);
                 self.launch_queue.clear();
                 self.ensure_layers();
@@ -1002,6 +1003,7 @@ impl LavmfxApp {
                 let missing = found.values().filter(|e| !**e).count();
                 // Sequences find this setup's slices (not an unsaved change either).
                 self.chase_loaded();
+                self.comp.sync_dmx(&self.outputs.setup.lumiverses);
                 self.history.reset(&self.comp);
                 self.mark_saved();
                 if self.media.is_some() {
@@ -1386,6 +1388,7 @@ impl LavmfxApp {
         self.comp = Composition::new("New Composition", 3, 8);
         self.chase_loaded();
         self.history_job = None;
+        self.comp.sync_dmx(&self.outputs.setup.lumiverses);
         self.history.reset(&self.comp);
         self.launch_queue.clear();
         self.path = None;

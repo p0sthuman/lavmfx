@@ -116,6 +116,10 @@ Status words used below:
 - A live preview of what each fixture outputs, and a warning for channel
   clashes.
 - Art-Net input, learnable as shortcuts.
+- **Live fixture channels**: a fixture's plain channels (dimmer, strobe,
+  pan / tilt, modes…) are composition parameters at
+  `/composition/dmx/<fixture>/channels/<channel>`: move them from the fixture
+  panel, OSC / MIDI / REST, parameter cues and timeline lanes. *new*
 
 ## Live control
 

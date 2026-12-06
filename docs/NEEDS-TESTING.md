@@ -85,6 +85,10 @@ When a check needs sound, start at a low volume.
   - Add, jump to, rename and move cue points.
   - Jump while the clip plays backward or is paused.
   - On a clip that isn't playing, a jump starts it at that cue.
+- **Live fixture channels** (Advanced Output › DMX fixture › Live Channels):
+  with a real fixture that has plain channels (dimmer, strobe, pan / tilt),
+  move them from the sliders, a timeline lane and a parameter cue, and check
+  the fixture follows smoothly.
 - **3D object mapping** (Advanced Output › slice › 3D Object):
   - Load OBJ files exported from different modelling apps (with and without
     texture coordinates, triangles and polygons, big meshes) and report any

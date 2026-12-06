@@ -499,6 +499,7 @@ pub fn owner_json(comp: &Composition, sel: &Selection, address: &str) -> Option<
         m.remove("chase");
         m.remove("cuelist");
         m.remove("timeline");
+        m.remove("dmx");
     }
     Some(v)
 }

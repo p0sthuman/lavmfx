@@ -3972,8 +3972,21 @@ impl LavmfxApp {
             quad::rotate(&mut l.fixtures[b].input, 15.0);
             l.fixtures[c].input = lavmfx_core::output::rect(w * 0.8, h * 0.7, w * 0.05, h * 0.08);
             l.fixtures[c].start_channel = l.fixtures[b].start_channel + 10;
+            // dmx-par: a dimmer + RGB par with a strobe channel, selected
+            // (its Live Channels section).
+            let mut pick = b;
+            if tab == "dmx-par" {
+                let mut par = by("RGB Par");
+                par.blocks.push(lavmfx_core::dmx::Block::Param {
+                    name: "Strobe".into(),
+                    value: 0,
+                });
+                let d = setup.add_fixture(li, comp, par);
+                setup.lumiverses[li].fixtures[d].name = "Par Left".into();
+                pick = d;
+            }
             if let Some(ed) = &mut self.screens_editor {
-                ed.dmx = Some((li, Some(b)));
+                ed.dmx = Some((li, Some(pick)));
                 ed.tab = if tab == "dmx-output" { Tab::Output } else { Tab::Input };
             }
             return;

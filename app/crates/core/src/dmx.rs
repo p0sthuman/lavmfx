@@ -495,6 +495,138 @@ impl Lumiverse {
     }
 }
 
+/// One fixture's plain channels (its personality's [`Block::Param`]s) as
+/// composition parameters.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FixtureControls {
+    /// The fixture's id in the Advanced Output setup.
+    pub fixture: u64,
+    /// The fixture's name (the address segment).
+    pub name: String,
+    pub channels: Vec<ChannelParam>,
+}
+
+/// A plain channel's value, 0..255.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ChannelParam {
+    pub name: String,
+    #[serde(flatten)]
+    pub param: crate::param::RangeParam,
+}
+
+impl crate::model::Composition {
+    /// Bring [`Composition::dmx`] in step with the fixtures: one entry per
+    /// fixture with plain channels, one parameter per channel (new ones start
+    /// at the personality's value; values of channels that stay are kept,
+    /// matched by name, else position). Fixtures gone from the setup are
+    /// dropped. True when something changed.
+    pub fn sync_dmx(&mut self, lumiverses: &[Lumiverse]) -> bool {
+        let wanted: Vec<(&Fixture, Vec<(&str, u8)>)> = lumiverses
+            .iter()
+            .flat_map(|l| &l.fixtures)
+            .map(|f| (f, plain_channels(&f.personality)))
+            .filter(|(_, ch)| !ch.is_empty())
+            .collect();
+        let same = self.dmx.len() == wanted.len()
+            && self.dmx.iter().zip(&wanted).all(|(c, (f, ch))| {
+                c.fixture == f.id
+                    && c.name == f.name
+                    && c.channels.len() == ch.len()
+                    && c.channels.iter().zip(ch).all(|(a, b)| a.name == b.0)
+            });
+        if same {
+            return false;
+        }
+        let mut old = std::mem::take(&mut self.dmx);
+        for (f, ch) in wanted {
+            let prev = old.iter().position(|c| c.fixture == f.id).map(|i| old.remove(i));
+            let channels = ch
+                .iter()
+                .enumerate()
+                .map(|(k, (name, value))| {
+                    let kept = prev.as_ref().and_then(|p| {
+                        p.channels
+                            .iter()
+                            .find(|c| c.name == *name)
+                            .or_else(|| p.channels.get(k))
+                    });
+                    match kept {
+                        Some(c) => ChannelParam {
+                            name: (*name).to_string(),
+                            param: c.param.clone(),
+                        },
+                        None => ChannelParam {
+                            name: (*name).to_string(),
+                            param: crate::param::RangeParam::new(self.ids.alloc(), 0.0, 255.0, f64::from(*value)),
+                        },
+                    }
+                })
+                .collect();
+            self.dmx.push(FixtureControls {
+                fixture: f.id,
+                name: f.name.clone(),
+                channels,
+            });
+        }
+        true
+    }
+}
+
+impl crate::model::Composition {
+    /// Control address of plain channel `ch` of `dmx[fixture]` (the name when
+    /// it is unique in its list, else the 1-based position).
+    pub fn dmx_address(&self, fixture: usize, ch: usize) -> Option<String> {
+        fn seg<'a>(names: impl Iterator<Item = &'a str> + Clone, i: usize) -> String {
+            let me = names.clone().nth(i).map(crate::control::norm).unwrap_or_default();
+            let unique = names.filter(|n| crate::control::norm(n) == me).count() == 1;
+            if unique && !me.is_empty() && me.parse::<usize>().is_err() {
+                me
+            } else {
+                (i + 1).to_string()
+            }
+        }
+        let f = self.dmx.get(fixture)?;
+        f.channels.get(ch)?;
+        Some(format!(
+            "/composition/dmx/{}/channels/{}",
+            seg(self.dmx.iter().map(|f| f.name.as_str()), fixture),
+            seg(f.channels.iter().map(|c| c.name.as_str()), ch)
+        ))
+    }
+}
+
+/// A personality's plain channels: (name, fixed value), in channel order.
+fn plain_channels(p: &Personality) -> Vec<(&str, u8)> {
+    p.blocks
+        .iter()
+        .filter_map(|b| match b {
+            Block::Param { name, value } => Some((name.as_str(), *value)),
+            Block::Pixels(_) => None,
+        })
+        .collect()
+}
+
+/// Lumiverses with each fixture's plain channels set from the composition's
+/// parameters (what is sent).
+pub fn with_levels(lumiverses: &[Lumiverse], controls: &[FixtureControls]) -> Vec<Lumiverse> {
+    let mut out = lumiverses.to_vec();
+    for f in out.iter_mut().flat_map(|l| &mut l.fixtures) {
+        let Some(c) = controls.iter().find(|c| c.fixture == f.id) else {
+            continue;
+        };
+        let mut k = 0;
+        for b in &mut f.personality.blocks {
+            if let Block::Param { value, .. } = b {
+                if let Some(p) = c.channels.get(k) {
+                    *value = p.param.value.round().clamp(0.0, 255.0) as u8;
+                }
+                k += 1;
+            }
+        }
+    }
+    out
+}
+
 /// Bilinear sample of an RGBA8 image (rows `stride` bytes apart) at an image
 /// pixel point; outside = black.
 pub fn sample_rgba(data: &[u8], w: u32, h: u32, stride: u32, p: Pt) -> [f32; 3] {
@@ -521,6 +653,113 @@ pub fn sample_rgba(data: &[u8], w: u32, h: u32, stride: u32, p: Pt) -> [f32; 3] 
 
 #[cfg(test)]
 mod tests {
+
+    fn par(id: u64, name: &str) -> Fixture {
+        let mut p = Personality::builtin().remove(3);
+        p.blocks.push(Block::Param {
+            name: "Strobe".into(),
+            value: 0,
+        });
+        Fixture {
+            id,
+            name: name.into(),
+            personality: p,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn plain_channels_become_composition_params() {
+        use crate::control::{self, Selection, Value};
+        let mut comp = crate::model::Composition::new("T", 1, 1);
+        let mut lumi = Lumiverse {
+            fixtures: vec![
+                par(7, "Par Left"),
+                Fixture {
+                    start_channel: 20,
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        assert!(comp.sync_dmx(std::slice::from_ref(&lumi)));
+        assert!(
+            !comp.sync_dmx(std::slice::from_ref(&lumi)),
+            "nothing to do the second time"
+        );
+        assert_eq!(comp.dmx.len(), 1, "pixel-only fixtures have no plain channels");
+        assert_eq!(
+            comp.dmx[0].channels[0].param.value, 255.0,
+            "starts at the personality's value"
+        );
+        // Reachable by address, and listed for lanes / cues.
+        let sel = Selection::default();
+        let a = "/composition/dmx/parleft/channels/strobe";
+        assert_eq!(
+            control::apply(&mut comp, &sel, a, &Value::Int(200)),
+            control::Outcome::Changed
+        );
+        assert_eq!(comp.dmx[0].channels[1].param.value, 200.0);
+        let id = comp.dmx[0].channels[1].param.id;
+        assert_eq!(control::param_addresses(&comp).get(&id).map(String::as_str), Some(a));
+        assert_eq!(comp.dmx_address(0, 1).as_deref(), Some(a));
+        // Timeline lanes and cue fades write through apply_many.
+        let n = control::apply_many(&mut comp, &sel, &[(a.to_string(), Value::Float(100.0 / 255.0))]);
+        assert_eq!(n, 1);
+        assert!((comp.dmx[0].channels[1].param.value - 100.0).abs() < 1e-9);
+        control::apply(&mut comp, &sel, a, &Value::Int(200));
+        assert!(crate::showcues::edit_values(&comp).contains_key(a), "cues record it");
+        // Sent values follow the params.
+        control::apply(
+            &mut comp,
+            &sel,
+            "/composition/dmx/parleft/channels/dimmer",
+            &Value::Float(0.5),
+        );
+        let sent = with_levels(std::slice::from_ref(&lumi), &comp.dmx);
+        let ch = sent[0].render(&mut |_| [0.0; 3]);
+        assert_eq!(ch[0], 128, "dimmer");
+        assert_eq!(ch[4], 200, "strobe after R G B");
+        // Renaming the fixture keeps values; a new channel joins at its value;
+        // a removed fixture is dropped.
+        lumi.fixtures[0].name = "Par L".into();
+        if let Block::Param { name, .. } = &mut lumi.fixtures[0].personality.blocks[0] {
+            *name = "Master".into();
+        }
+        assert!(comp.sync_dmx(std::slice::from_ref(&lumi)));
+        assert_eq!(comp.dmx[0].name, "Par L");
+        assert_eq!(
+            comp.dmx[0].channels[0].param.value, 127.5,
+            "renamed channel keeps its value by position"
+        );
+        assert_eq!(comp.dmx[0].channels[1].param.value, 200.0);
+        // Two fixtures with one name: addressed by position.
+        let mut twin = lumi.clone();
+        twin.fixtures.push(Fixture {
+            id: 9,
+            start_channel: 40,
+            ..par(9, "Par L")
+        });
+        comp.sync_dmx(std::slice::from_ref(&twin));
+        let addrs = control::param_addresses(&comp);
+        for f in 0..2 {
+            for c in 0..2 {
+                let id = comp.dmx[f].channels[c].param.id;
+                assert_eq!(addrs.get(&id), comp.dmx_address(f, c).as_ref());
+            }
+        }
+        assert_eq!(
+            comp.dmx_address(1, 1).as_deref(),
+            Some("/composition/dmx/2/channels/strobe")
+        );
+        comp.sync_dmx(std::slice::from_ref(&lumi));
+        lumi.fixtures.remove(0);
+        assert!(comp.sync_dmx(std::slice::from_ref(&lumi)));
+        assert!(comp.dmx.is_empty());
+        // Saved only when used, and not in the REST view.
+        let j = serde_json::to_value(&comp).unwrap();
+        assert!(j.get("dmx").is_none());
+    }
     use super::*;
 
     #[test]

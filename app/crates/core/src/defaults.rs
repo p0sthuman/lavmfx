@@ -245,6 +245,7 @@ impl Composition {
             chase: Default::default(),
             cuelist: Default::default(),
             timeline: Default::default(),
+            dmx: Vec::new(),
             ids,
         };
         c.decks.push(Deck::new(&mut c.ids, "Deck 1"));
