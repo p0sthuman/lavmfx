@@ -2894,6 +2894,10 @@ impl LavmfxApp {
             ui.add(egui::Label::new(RichText::new("Drop video or audio files on clip slots (or Composition › Open video…). Click a clip's name strip to play it live, its thumbnail to preview it; click a column header to launch the column.").weak()).wrap());
             return;
         };
+        // A click anywhere in the Clip panel selects the clip's layer.
+        if widgets::pressed_in(ui, ui.max_rect()) {
+            self.selected_layer = Some(li);
+        }
         let deck = self.comp.active_deck();
         let Some(clip) = self.comp.layers.get(li).and_then(|l| l.clips.get(ci)) else {
             return;
@@ -3761,6 +3765,12 @@ impl LavmfxApp {
                     let menu_ctx = self.layer_menu_ctx(Some(li));
                     let any_playing = self.playing[li].is_some();
                     let layer_selected = self.selected_layer == Some(li);
+                    // The whole header (buttons, blend menu, faders, transition):
+                    // a click anywhere on it selects the layer.
+                    let cell = egui::Rect::from_min_size(ui.cursor().min + vec2(sx, 0.0), vec2(pin_w, CLIP_H));
+                    if widgets::pressed_in(ui, cell) {
+                        self.selected_layer = Some(li);
+                    }
                     let ids = &mut self.comp.ids;
                     let layer = &mut self.comp.layers[li];
                     let h = pinned_cell(ui, vec2(pin_w, CLIP_H), sx, |ui| {

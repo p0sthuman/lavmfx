@@ -2057,6 +2057,16 @@ pub fn bool_row(ui: &mut egui::Ui, label: &str, value: &mut bool, hover: &str) -
     r
 }
 
+/// A mouse button went down this frame inside `rect` of this `ui`'s layer
+/// (not on a popup or window over it). For "click anywhere here selects"
+/// areas that are full of other widgets.
+pub fn pressed_in(ui: &egui::Ui, rect: egui::Rect) -> bool {
+    let Some(p) = ui.input(|i| i.pointer.press_origin().filter(|_| i.pointer.any_pressed())) else {
+        return false;
+    };
+    rect.contains(p) && ui.is_rect_visible(rect) && ui.ctx().layer_id_at(p) == Some(ui.layer_id())
+}
+
 /// Header of a collapsible section, drawn as a full-width band.
 pub struct Section {
     pub open: bool,
