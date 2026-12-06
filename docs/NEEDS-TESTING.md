@@ -93,6 +93,8 @@ When a check needs sound, start at a low volume.
   - Try SMPTE timecode and Ableton Link as the time source.
   - Animation lanes on different kinds of parameters: opacity, effect
     values, switches and choices.
+  - Ask an AI assistant (MCP) to build a short show on the timeline and
+    play it; the panel shows its edits, and Ctrl+Z undoes them.
 - **Parameter cues:**
   - Record with REC, then press GO with a fade. On a big composition (1000+
     clips) the frame rate should hold while REC is armed and during the fade.

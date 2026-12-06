@@ -25,6 +25,10 @@
 //! | GET  | `outputs` | | output mode, displays, screens and slices |
 //! | POST | `outputs/set` | `{"mode"?, "display"?, "test_card"?, "screen"?, "slice"?, "enabled"?}` | the new state |
 //! | POST | `snapshot` | `{"width"?}` | `{"width", "height", "png_base64"}` of the composition |
+//! | GET  | `timeline` | | the show timeline (tracks, clips, marks, lanes), `playing`, `time` |
+//! | POST | `timeline/play`, `timeline/stop` | | 204 |
+//! | POST | `timeline/seek` | `{"time"}` | 204 |
+//! | POST | `timeline/<edit>` | see `lavmfx_core::timeline_api` | `{"track"}`, `{"id"}`, … |
 //!
 //! Layers, columns and effect indices are 1-based, as in control addresses.
 //! Every change to the composition goes through the undo history like a
@@ -262,6 +266,39 @@ impl LavmfxApp {
             }
             ("POST", "outputs/set") => self.api_set_outputs(r, &body),
             ("POST", "snapshot") => self.api_snapshot(r, &body),
+            ("GET", "timeline") => {
+                let mut v = lavmfx_core::timeline_api::view(&self.comp);
+                v["playing"] = json!(self.tl_run.playing());
+                v["time"] = json!(self.tl_run.transport.time);
+                r.json(&v)
+            }
+            ("POST", "timeline/play") => {
+                if self.comp.timeline.is_empty() {
+                    return bad(r, "the timeline is empty");
+                }
+                self.timeline_play();
+                done(r)
+            }
+            ("POST", "timeline/stop") => {
+                self.timeline_stop();
+                done(r)
+            }
+            ("POST", "timeline/seek") => match body.get("time").and_then(J::as_f64).filter(|t| t.is_finite()) {
+                Some(t) => {
+                    self.timeline_seek(t.max(0.0));
+                    done(r)
+                }
+                None => bad(r, "'time' (show seconds) is needed"),
+            },
+            ("POST", p) if p.starts_with("timeline/") => {
+                match lavmfx_core::timeline_api::edit(&mut self.comp, &p["timeline/".len()..], &body) {
+                    Ok(v) => {
+                        self.changed();
+                        r.json(&v)
+                    }
+                    Err((code, msg)) => r.respond(code, "text/plain", msg.into_bytes()),
+                }
+            }
             _ => not_found(r, "unknown lavmfx endpoint"),
         }
     }

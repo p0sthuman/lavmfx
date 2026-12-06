@@ -1,8 +1,8 @@
 # Show timeline: design
 
 Status: model (18a), engine (18b, 18b2), panel (18c) and parameter
-animation (18d) built. Show rendering and REST / MCP follow in step 18e
-(`docs/feature-roadmap.md`).
+animation (18d), REST + MCP (18e1) built. Show rendering (18e2) and proxies
+(18e3) follow (`docs/feature-roadmap.md`).
 
 ## What it is for
 
@@ -79,8 +79,8 @@ Composition.timeline: Timeline          saved only when it has tracks or marks
 - Files are checked when they load (`Timeline::sanitize`): values out of
   range are clamped, clips are put back in order, ids stay unique.
 - The timeline isn't part of the REST composition view, so the
-  controller-compatible JSON shape stays as it is. Step 18e adds its own
-  endpoints.
+  controller-compatible JSON shape stays as it is. It has its own endpoints
+  (18e1).
 
 ### Edits (all through the history, so every edit is undoable)
 
@@ -225,9 +225,12 @@ Timeline.lanes: [Lane]                 rows below the tracks
 - **Proxies:** an optional low-resolution copy of heavy files (made in the
   background with FFmpeg), used while editing. The originals are used for
   rendering and for shows.
-- **REST + MCP:** endpoints under `/api/v1/lavmfx/timeline` to list,
-  add, move and remove tracks and clips and to play / stop / seek, plus the
-  matching MCP tools. Every one goes through the history.
+- **REST + MCP (18e1, built):** `GET /api/v1/lavmfx/timeline` and
+  `POST /api/v1/lavmfx/timeline/…` (`core::timeline_api`, listed in
+  `docs/mcp.md`) add, change and remove tracks, clips, marks, lanes and keys,
+  set the time source and loop region, and play / stop / seek. Tracks,
+  layers, lanes and cues are 1-based; clips and marks go by id. Each edit is
+  an undo step. MCP: `get_timeline`, `edit_timeline`, `timeline_transport`.
 - OSC / MIDI learn targets: play, stop, loop on/off, go to region start.
 
 ## Decided (2026-12-06, the user)

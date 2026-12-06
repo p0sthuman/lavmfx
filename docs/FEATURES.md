@@ -146,7 +146,8 @@ Status words used below:
   recall parameter cues, and animation lanes move any parameter between
   keyframes along curves. Time comes from the timeline's own clock, SMPTE
   timecode or the tempo clock (Ableton Link), with a loop region. Play,
-  stop, restart and loop over OSC / REST. *new*
+  stop, restart and loop over OSC / REST; REST and MCP can also build
+  and edit the whole show (tracks, clips, marks, lanes). *new*
 
 ## Interop
 
