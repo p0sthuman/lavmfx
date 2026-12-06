@@ -567,7 +567,7 @@ impl LavmfxApp {
                             dock::focus_tab(&mut app.dock, dock::Tab::ExternalFft);
                         }
                         Ok("layer") => dock::focus_tab(&mut app.dock, dock::Tab::Layer),
-                        // `=cues`: the Cues panel next to the Clip panel, with a base look,
+                        // `=cues`: the Parameter Cues panel next to the Clip panel, with a base look,
                         // a recorded cue (armed, values shown) and a slow recall running.
                         Ok("cues") => {
                             if let Some(p) = app.dock.find_tab(&dock::Tab::Clip) {
@@ -5640,7 +5640,7 @@ fn cue_row(
     let mut move_here = None;
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 2.0;
-        ui.label(RichText::new("Cues").weak().small());
+        ui.label(RichText::new("Cue points").weak().small());
         let some = playing && !cues.is_empty();
         let r = ui
             .add_enabled(some, egui::Button::new(RichText::new("◀").small()))

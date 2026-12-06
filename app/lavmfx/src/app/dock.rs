@@ -72,7 +72,7 @@ impl Tab {
             Tab::Slices => "Slices",
             Tab::Smpte => "SMPTE",
             Tab::Render => "Render Queue",
-            Tab::Cues => "Cues",
+            Tab::Cues => "Parameter Cues",
             Tab::Clip => "Clip",
         }
     }

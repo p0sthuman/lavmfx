@@ -127,13 +127,13 @@ Status words used below:
 - A tablet layout for Open Stage Control (`remote/`): grid, mixer,
   dashboards and Slice Chase. *stable*
 - An MCP server (`lavmfx-mcp`) so AI assistants can run a show: clips,
-  parameters, effects, layers, outputs, cue points, show cues, snapshots and
-  undo. See [mcp.md](mcp.md). *stable*
-- **Show cues**: a cue stores a look (values of any parameters) and recalls
-  it with a fade and a curve. "REC" records your edits into a cue, and "Base
-  look" captures the whole look at once. Next and Back step through the cue
-  list from the Cues panel, MIDI, keys, gamepad, OSC, REST or MCP. "AUTO"
-  recalls the cues by itself every few bars, in order, in reverse or at
+  parameters, effects, layers, outputs, cue points, parameter cues,
+  snapshots and undo. See [mcp.md](mcp.md). *stable*
+- **Parameter cues**: a cue stores a look (values of any parameters) and
+  recalls it with a fade and a curve. "REC" records your edits into a cue,
+  and "Base look" captures the whole look at once. Next and Back step through
+  the cue list from the Parameter Cues panel, MIDI, keys, gamepad, OSC, REST
+  or MCP. "AUTO" recalls the cues by itself every few bars, in order, in reverse or at
   random. *new*
 - **Scheduled playback**: at set times and weekdays, the app opens a
   composition, launches a column or stops everything. Entries can be

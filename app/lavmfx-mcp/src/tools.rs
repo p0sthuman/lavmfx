@@ -167,8 +167,9 @@ fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "show_cue",
-            title: "Recall a show cue",
-            description: "Show cues are stored looks (Cues panel). action 'list' answers the cue list (names, \
+            title: "Recall a parameter cue",
+            description: "Parameter cues are stored looks: parameter values recalled with a fade (Parameter Cues \
+                panel). action 'list' answers the cue list (names, \
                 fade seconds, stored values); 'go' recalls cue n (1-based) with its fade, or without n the next \
                 one after the last recalled (the first when none was); 'back' recalls the one before.",
             read_only: false,

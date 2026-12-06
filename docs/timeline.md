@@ -129,7 +129,7 @@ clips (step 6b) open their next item, so cuts land on time.
 ## Parameter animation (step 18d)
 
 Animation tracks hold keyframes for **control addresses**, the same
-addresses show cues use (17a), so anything a cue or OSC can set can be
+addresses parameter cues use (17a), so anything a cue or OSC can set can be
 animated:
 
 ```
