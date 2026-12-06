@@ -22,6 +22,9 @@ pub struct SliceVertex {
     pub local: [f32; 2],
     /// Index into the slice params.
     pub slice: u32,
+    /// 3D object slices: depth 0..1 and the perspective divisor; (0, 0) =
+    /// a flat slice (no depth, no perspective).
+    pub depth: [f32; 2],
 }
 
 /// Per-slice look (matches `SliceP` in `slices.wgsl`).
@@ -106,8 +109,8 @@ impl Default for ScreenLook {
     }
 }
 
-/// Stencil format for masks (bit 0 = inside the current mask).
-const STENCIL: wgpu::TextureFormat = wgpu::TextureFormat::Stencil8;
+/// Depth (3D object slices) + stencil for masks (bit 0 = inside the current mask).
+const STENCIL: wgpu::TextureFormat = wgpu::TextureFormat::Depth24PlusStencil8;
 
 /// One draw step of a screen (indices into the frame's index buffer).
 #[derive(Clone, Debug, PartialEq)]
@@ -119,6 +122,14 @@ pub enum ScreenOp {
         mask: Option<Range<u32>>,
         invert: bool,
         /// Index into the `inputs` textures (0 = the composition).
+        tex: u32,
+    },
+    /// A 3D object slice: like `Slice`, but depth-tested against the other
+    /// object slices of the screen (nearer surfaces hide farther ones).
+    Object {
+        indices: Range<u32>,
+        mask: Option<Range<u32>>,
+        invert: bool,
         tex: u32,
     },
     /// Render a slice into the key texture (luma × alpha); the next slice
@@ -212,6 +223,7 @@ impl ScreenTarget {
 
 pub struct SlicePass {
     slice: wgpu::RenderPipeline,
+    object: wgpu::RenderPipeline,
     stencil: wgpu::RenderPipeline,
     black: wgpu::RenderPipeline,
     key: wgpu::RenderPipeline,
@@ -302,7 +314,8 @@ impl SlicePass {
             bind_group_layouts: &[Some(&bgl)],
             immediate_size: 0,
         });
-        let attrs = wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Float32x2, 3 => Uint32];
+        let attrs =
+            wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Float32x2, 3 => Uint32, 4 => Float32x2];
         let alpha_over = wgpu::BlendState {
             color: wgpu::BlendComponent {
                 src_factor: wgpu::BlendFactor::SrcAlpha,
@@ -359,6 +372,17 @@ impl SlicePass {
             W::ALL,
             Some(stencil_state(C::Equal, S::Keep, 0)),
         );
+        let object = pipeline(
+            "object slices",
+            "fs_main",
+            Some(alpha_over),
+            W::ALL,
+            Some(wgpu::DepthStencilState {
+                depth_write_enabled: Some(true),
+                depth_compare: Some(C::Less),
+                ..stencil_state(C::Equal, S::Keep, 0)
+            }),
+        );
         let stencil = pipeline(
             "slice mask",
             "fs_black",
@@ -412,6 +436,7 @@ impl SlicePass {
         .create_view(&Default::default());
         Self {
             slice,
+            object,
             stencil,
             black,
             key,
@@ -537,7 +562,14 @@ impl SlicePass {
                     })],
                     depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                         view: &target.stencil,
-                        depth_ops: None,
+                        depth_ops: Some(wgpu::Operations {
+                            load: if first {
+                                wgpu::LoadOp::Clear(1.0)
+                            } else {
+                                wgpu::LoadOp::Load
+                            },
+                            store: wgpu::StoreOp::Store,
+                        }),
                         stencil_ops: Some(wgpu::Operations {
                             load: if first {
                                 wgpu::LoadOp::Clear(0)
@@ -557,18 +589,28 @@ impl SlicePass {
                 pass.set_index_buffer(ibuf.slice(..), wgpu::IndexFormat::Uint32);
                 while i < ops.len() && !matches!(ops[i], ScreenOp::Key { .. } | ScreenOp::MaskKey { .. }) {
                     match &ops[i] {
-                        ScreenOp::Slice {
+                        op @ (ScreenOp::Slice {
                             indices,
                             mask,
                             invert,
                             tex,
-                        } => {
+                        }
+                        | ScreenOp::Object {
+                            indices,
+                            mask,
+                            invert,
+                            tex,
+                        }) => {
                             pass.set_bind_group(0, &group(tex).0, &[]);
                             if let Some(m) = mask {
                                 pass.set_pipeline(&self.stencil);
                                 pass.draw_indexed(m.clone(), 0, 0..1);
                             }
-                            pass.set_pipeline(&self.slice);
+                            pass.set_pipeline(if matches!(op, ScreenOp::Object { .. }) {
+                                &self.object
+                            } else {
+                                &self.slice
+                            });
                             pass.set_stencil_reference(u32::from(mask.is_some() && !invert));
                             pass.draw_indexed(indices.clone(), 0, 0..1);
                             if let Some(m) = mask {
@@ -696,9 +738,59 @@ mod tests {
                 uv: uv[i],
                 local: local[i],
                 slice: 0,
+                depth: [0.0; 2],
             })
             .collect();
         (v, vec![0, 1, 2, 0, 2, 3])
+    }
+
+    #[test]
+    fn object_slices_hide_what_is_behind() {
+        let Some((device, queue)) = gpu() else { return };
+        let src = source(&device, &queue);
+        let pass = SlicePass::new(&device);
+        let target = ScreenTarget::new(&device, 64, 64);
+        let full = [[0.0, 0.0], [64.0, 0.0], [64.0, 64.0], [0.0, 64.0]];
+        // Near quad shows green (drawn first), far quad red (drawn after).
+        let (mut v, mut i) = quad(full, [[0.75, 0.5]; 4]);
+        let (far, fi) = quad(full, [[0.25, 0.5]; 4]);
+        v.iter_mut().for_each(|p| p.depth = [0.2, 2.0]);
+        v.extend(far.into_iter().map(|p| SliceVertex { depth: [0.8, 3.0], ..p }));
+        i.extend(fi.iter().map(|k| k + 4));
+        let draw = |object: bool| {
+            let op = |indices| {
+                if object {
+                    ScreenOp::Object {
+                        indices,
+                        mask: None,
+                        invert: false,
+                        tex: 0,
+                    }
+                } else {
+                    ScreenOp::Slice {
+                        indices,
+                        mask: None,
+                        invert: false,
+                        tex: 0,
+                    }
+                }
+            };
+            pass.render(
+                &device,
+                &queue,
+                &[&src],
+                &target,
+                ScreenLook::default(),
+                &v,
+                &i,
+                &[SliceParams::default()],
+                &[op(0..6), op(6..12)],
+            );
+            let px = read(&device, &queue, &target);
+            px[(32 * 64 + 32) * 4..(32 * 64 + 32) * 4 + 4].to_vec()
+        };
+        assert_eq!(draw(true), [0, 255, 0, 255], "the nearer surface stays in front");
+        assert_eq!(draw(false), [255, 0, 0, 255], "flat slices draw in order");
     }
 
     #[test]

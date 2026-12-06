@@ -131,7 +131,8 @@ hardware). Ask, record the answer under the step, then go.
 - [ ] 22a AJA input as a live source (`media/capture.rs` pattern); 22b output; 22c DeckLink if allowed. Hardware tests by the user only; logic tests skip without a card.
 
 ### 23. 3D object mapping
-- [ ] 23a Load OBJ (`tobj`, MIT), render the mesh with the composition as its texture in a slice (`crates/render`).
+- [x] (2026-12-06, `feat/23a-object-mesh`; no new crate: `core/src/object3d.rs` reads OBJ itself (`v` / `vt` / `f`, polygons as fans, negative indices; box-mapped texture coordinates when the file has none) and holds `ObjectMap` (path, object position / rotation / scale, `Camera` position / look at / field of view / roll) in `Slice.object` (saved only when set); `Slice::object_mesh` projects on the CPU into the output quad (the camera picture fills it, so the quad corners keystone afterwards), depth + perspective divisor per vertex; renderer: `SliceVertex.depth`, screen depth-stencil now `Depth24PlusStencil8`, `ScreenOp::Object` draws depth-tested (nearer surfaces win, also across object slices) with perspective-correct texture; app `objects.rs` caches meshes per file and reloads when the file changes; Advanced Output › Output › 3D Object section (Load OBJ…, Change…, Frame, Remove, Object and Projector rows); warp and soft edge are off on object slices; hook `LAVMFX_SCREENSHOT_AO=object`) 23a Load OBJ (`tobj`, MIT), render the mesh with the composition as its texture in a slice (`crates/render`).
+  - Left for later: triangles crossing the camera plane are dropped, not clipped; no lens distortion; normals / materials ignored.
 - [ ] 23b Camera calibration: pick 6+ mesh points ↔ projector pixels, solve the projection (nalgebra). Tests with synthetic cameras.
 - [ ] 23c UI for point picking and live adjust on the projector.
 

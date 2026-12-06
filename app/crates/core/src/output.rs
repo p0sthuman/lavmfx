@@ -461,6 +461,10 @@ pub struct Slice {
     /// Bezier masks on the input (several; feathered), drawn in order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub bezier_masks: Vec<crate::bezier_mask::BezierMask>,
+    /// 3D object mapping: draw this mesh (textured with the input
+    /// selection) as a projector at its camera sees it, in place of the quad.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub object: Option<crate::object3d::ObjectMap>,
 }
 
 impl Default for Slice {
@@ -482,6 +486,7 @@ impl Default for Slice {
             polygon: None,
             input_source: Default::default(),
             bezier_masks: Vec::new(),
+            object: None,
         }
     }
 }

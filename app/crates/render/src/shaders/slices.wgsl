@@ -46,6 +46,8 @@ struct VsIn {
     @location(1) uv: vec2<f32>,
     @location(2) local: vec2<f32>,
     @location(3) slice: u32,
+    // 3D object slices: depth 0..1, perspective divisor (0 = flat slice)
+    @location(4) depth: vec2<f32>,
 };
 
 struct VsOut {
@@ -59,7 +61,15 @@ struct VsOut {
 fn vs_main(v: VsIn) -> VsOut {
     var o: VsOut;
     let ndc = v.pos / screen.size.xy * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0);
-    o.pos = vec4<f32>(ndc, 0.0, 1.0);
+    // Object slices: the CPU did the divide; multiplying back by w gives
+    // perspective-correct texture interpolation.
+    var w = 1.0;
+    var z = 0.0;
+    if (v.depth.y > 0.0) {
+        w = v.depth.y;
+        z = v.depth.x;
+    }
+    o.pos = vec4<f32>(ndc * w, z * w, w);
     o.uv = v.uv;
     o.local = v.local;
     o.slice = v.slice;

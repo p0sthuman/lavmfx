@@ -31,6 +31,7 @@ pub mod isf;
 pub mod media;
 pub mod mix;
 pub mod model;
+pub mod object3d;
 pub mod oscquery;
 pub mod output;
 pub mod param;

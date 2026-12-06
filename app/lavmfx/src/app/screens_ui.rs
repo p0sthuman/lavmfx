@@ -2984,6 +2984,124 @@ fn soft_edge_rows(ui: &mut egui::Ui, e: &mut lavmfx_core::output::SoftEdge) -> b
     ch
 }
 
+/// 3D Object section: load an OBJ, its placement and the projector camera.
+fn object_rows(ui: &mut egui::Ui, sl: &mut Slice) -> bool {
+    use lavmfx_core::object3d::ObjectMap;
+    let mut ch = false;
+    let pick = || {
+        rfd::FileDialog::new()
+            .add_filter("3D object (OBJ)", &["obj"])
+            .pick_file()
+            .map(|p| p.to_string_lossy().to_string())
+    };
+    let aspect = {
+        let (lo, hi) = lavmfx_core::output::bounds(&sl.output);
+        (hi[0] - lo[0]).max(1.0) / (hi[1] - lo[1]).max(1.0)
+    };
+    section(ui, "3D Object", |ui| {
+        let Some(map) = &mut sl.object else {
+            ui.label(RichText::new("Show a 3D mesh, textured with this slice's input, as a projector sees it.").weak());
+            if ui.button("Load OBJ…").clicked()
+                && let Some(path) = pick()
+            {
+                let mut map = ObjectMap {
+                    path,
+                    ..Default::default()
+                };
+                if let Ok(mesh) = crate::objects::mesh(&map.path) {
+                    map.frame(&mesh, aspect);
+                }
+                sl.object = Some(map);
+                ch = true;
+            }
+            return;
+        };
+        let mesh = crate::objects::mesh(&map.path);
+        let mut remove = false;
+        ui.horizontal(|ui| {
+            if ui.button("Change…").clicked()
+                && let Some(path) = pick()
+            {
+                map.path = path;
+                ch = true;
+            }
+            if ui
+                .add_enabled(mesh.is_ok(), egui::Button::new("Frame"))
+                .on_hover_text("Point the camera at the object so all of it is in the picture")
+                .clicked()
+                && let Ok(m) = &mesh
+            {
+                map.frame(m, aspect);
+                ch = true;
+            }
+            if ui.button("Remove").on_hover_text("Back to a flat slice").clicked() {
+                remove = true;
+            }
+        });
+        let name = std::path::Path::new(&map.path)
+            .file_name()
+            .map_or_else(|| map.path.clone(), |n| n.to_string_lossy().to_string());
+        ui.add(egui::Label::new(RichText::new(name).weak()).truncate())
+            .on_hover_text(&map.path);
+        match &mesh {
+            Ok(m) => {
+                ui.label(
+                    RichText::new(format!(
+                        "{} vertices · {} triangles",
+                        m.positions.len(),
+                        m.indices.len() / 3
+                    ))
+                    .weak(),
+                );
+            }
+            Err(e) => {
+                let c = ui.visuals().error_fg_color;
+                ui.add(egui::Label::new(RichText::new(format!("Can't load: {e}")).color(c)).wrap());
+            }
+        }
+        let v3 = |ui: &mut egui::Ui, label: &str, v: &mut [f32; 3], default: f32| {
+            let mut c = false;
+            for (k, axis) in ["X", "Y", "Z"].iter().enumerate() {
+                c |= value_row(
+                    ui,
+                    &format!("{label} {axis}"),
+                    &mut v[k],
+                    -10000.0..=10000.0,
+                    0.05,
+                    default,
+                    false,
+                );
+            }
+            c
+        };
+        ui.label(RichText::new("Object").strong());
+        ch |= v3(ui, "Position", &mut map.position, 0.0);
+        for (k, axis) in ["X", "Y", "Z"].iter().enumerate() {
+            ch |= value_row(
+                ui,
+                &format!("Rotation {axis}"),
+                &mut map.rotation[k],
+                -180.0..=180.0,
+                1.0,
+                0.0,
+                true,
+            );
+        }
+        ch |= value_row(ui, "Scale", &mut map.scale, 0.001..=1000.0, 0.01, 1.0, false);
+        ui.label(RichText::new("Projector").strong());
+        let cam = &mut map.camera;
+        ch |= v3(ui, "Position", &mut cam.position, 0.0);
+        ch |= v3(ui, "Look at", &mut cam.target, 0.0);
+        ch |= value_row(ui, "Field of view", &mut cam.fov, 5.0..=150.0, 1.0, 40.0, true);
+        ch |= value_row(ui, "Roll", &mut cam.roll, -180.0..=180.0, 1.0, 0.0, true);
+        if remove {
+            sl.object = None;
+            ch = true;
+        }
+    });
+    ch
+}
+
 /// Bezier masks of a slice: add a rectangle / ellipse, then one row each
 /// (pick to edit its points on the canvas; mode, feather, smooth, remove).
 fn bezier_mask_rows(ui: &mut egui::Ui, sl: &mut Slice, li: usize, ed: &mut Editor) -> bool {
@@ -3317,8 +3435,11 @@ fn slice_props(
         "Transparent parts of the composition show black instead of the slices below",
     );
     ch |= color_rows(ui, &mut sl.color, false);
-    ch |= soft_edge_rows(ui, &mut sl.soft_edge);
-    if ed.mode == OutMode::Points {
+    ch |= object_rows(ui, sl);
+    if sl.object.is_none() {
+        ch |= soft_edge_rows(ui, &mut sl.soft_edge);
+    }
+    if ed.mode == OutMode::Points && sl.object.is_none() {
         section(ui, "Warping", |ui| {
             let w = &mut sl.warp;
             ui.horizontal(|ui| {
@@ -3532,6 +3653,53 @@ impl LavmfxApp {
             cut.mode = MaskMode::Subtract;
             smooth_points(&mut cut.points);
             sl.bezier_masks.push(cut);
+        }
+        if tab == "object" {
+            // Slice 2: two stacked boxes (written to the temp folder), turned
+            // so three faces show; full screen output, whole composition.
+            let mut obj = String::new();
+            let mut base = 0;
+            for (c, h) in [([0.0f32, 0.0, 0.0], 1.0f32), ([0.3, 1.5, 0.2], 0.5)] {
+                for k in 0..8 {
+                    let p = [
+                        c[0] + if k & 1 == 0 { -h } else { h },
+                        c[1] + if k & 2 == 0 { -h } else { h },
+                        c[2] + if k & 4 == 0 { -h } else { h },
+                    ];
+                    obj += &format!("v {} {} {}\n", p[0], p[1], p[2]);
+                }
+                for f in [
+                    [1, 2, 4, 3],
+                    [6, 5, 7, 8],
+                    [5, 1, 3, 7],
+                    [2, 6, 8, 4],
+                    [3, 4, 8, 7],
+                    [5, 6, 2, 1],
+                ] {
+                    let f = f.map(|i| i + base);
+                    obj += &format!("f {} {} {} {}\n", f[0], f[1], f[2], f[3]);
+                }
+                base += 8;
+            }
+            let path = std::env::temp_dir().join("lavmfx-object-shot.obj");
+            if std::fs::write(&path, obj).is_ok() {
+                let (w, h) = (setup.screens[0].width as f32, setup.screens[0].height as f32);
+                let sl = &mut setup.screens[0].slices[1];
+                sl.input = lavmfx_core::output::rect(0.0, 0.0, comp.0 as f32, comp.1 as f32);
+                sl.output = lavmfx_core::output::rect(0.0, 0.0, w, h);
+                sl.warp = Default::default();
+                sl.soft_edge.enabled = false;
+                let mut map = lavmfx_core::object3d::ObjectMap {
+                    path: path.to_string_lossy().into(),
+                    rotation: [20.0, -35.0, 0.0],
+                    ..Default::default()
+                };
+                if let Ok(m) = crate::objects::mesh(&map.path) {
+                    map.frame(&m, w / h.max(1.0));
+                }
+                sl.object = Some(map);
+                setup.screens[0].slices[0].enabled = false;
+            }
         }
         if let Some(ed) = &mut self.screens_editor {
             ed.screen = 0;

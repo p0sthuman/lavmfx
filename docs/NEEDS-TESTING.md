@@ -85,6 +85,12 @@ When a check needs sound, start at a low volume.
   - Add, jump to, rename and move cue points.
   - Jump while the clip plays backward or is paused.
   - On a clip that isn't playing, a jump starts it at that cue.
+- **3D object mapping** (Advanced Output › slice › 3D Object):
+  - Load OBJ files exported from different modelling apps (with and without
+    texture coordinates, triangles and polygons, big meshes) and report any
+    that don't load or look wrong.
+  - Try it on a real object with a projector: line the picture up with the
+    Object and Projector rows.
 - **Show timeline** (View › Panels › Timeline):
   - Build a show of a few minutes from files, grid clips and generators on
     two or three tracks, with fades and overlaps; save, reopen and play it.

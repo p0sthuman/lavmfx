@@ -6,6 +6,7 @@ mod audio;
 mod dirs;
 mod dmx;
 mod live_out;
+mod objects;
 mod output;
 mod playback;
 mod sysload;
