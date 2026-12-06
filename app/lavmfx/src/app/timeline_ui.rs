@@ -21,6 +21,8 @@ const RULER_H: f32 = 20.0;
 const CUES_H: f32 = 20.0;
 const TRACK_H: f32 = 44.0;
 const LANE_H: f32 = 36.0;
+/// The row under the tracks where a drop makes a new track.
+const NEW_TRACK_H: f32 = 22.0;
 /// Pointer distance (px) at which an edge or fade handle is grabbed.
 const EDGE_PX: f32 = 6.0;
 /// Pointer distance (px) at which snapping pulls.
@@ -99,13 +101,25 @@ pub struct TimelineView {
     pub snap: Snap,
     drag: Option<Drag>,
     pub selected: Option<u64>,
-    /// Track rows on screen last frame (for drops from the grid and the system).
+    /// Track rows on screen (for drops from the grid and the system); the
+    /// last one may be the new-track row, with index = number of tracks.
     rows: Vec<(Rect, usize)>,
+    /// Frame the rows were laid out in: older rows mean the panel is hidden.
+    rows_frame: u64,
     /// Left edge and width of the track area last frame.
     x0: f32,
     width: f32,
-    /// "+ Lane" open: the search text and every parameter address.
-    lane_pick: Option<(String, Vec<String>)>,
+    /// "+ Lane" open.
+    lane_pick: Option<LanePick>,
+}
+
+/// "+ Lane" picker state.
+struct LanePick {
+    text: String,
+    /// Every parameter address, sorted.
+    all: Vec<String>,
+    /// Narrow the list to the selected clip's parameters.
+    narrow: bool,
 }
 
 impl Default for TimelineView {
@@ -117,6 +131,7 @@ impl Default for TimelineView {
             drag: None,
             selected: None,
             rows: Vec::new(),
+            rows_frame: 0,
             x0: 0.0,
             width: 600.0,
             lane_pick: None,
@@ -140,8 +155,13 @@ impl TimelineView {
         self.scroll = (t - f64::from(x - self.x0) / f64::from(self.px_per_sec)).max(0.0);
     }
 
-    /// (track, show time) under a screen point, from last frame's layout.
-    pub fn drop_at(&self, p: Pos2) -> Option<(usize, f64)> {
+    /// (track, show time) under a screen point, from the latest layout
+    /// (this frame's or last frame's; none while the panel is hidden). The
+    /// track index may be one past the last track: the new-track row.
+    pub fn drop_at(&self, p: Pos2, frame: u64) -> Option<(usize, f64)> {
+        if self.rows_frame + 1 < frame {
+            return None;
+        }
         let &(_, track) = self.rows.iter().find(|(r, _)| r.contains(p))?;
         Some((track, self.t_of(p.x).max(0.0)))
     }
@@ -238,6 +258,9 @@ impl LavmfxApp {
             Ok(i) if i.duration.as_secs_f64() > 0.0 => i.duration.as_secs_f64(),
             _ => 10.0,
         };
+        let Some(track) = self.timeline_track_for_drop(track) else {
+            return false;
+        };
         let clip = TlClip {
             source: TlSource::File(path.to_string_lossy().into_owned()),
             start: at,
@@ -251,14 +274,32 @@ impl LavmfxApp {
         added.is_some()
     }
 
-    /// Put grid clip (layer, column) of the active deck on track `track` at `at`.
-    pub(super) fn timeline_add_grid(&mut self, track: usize, at: f64, (li, ci): (usize, usize)) {
-        let Some(g) = self.comp.layers.get(li).and_then(|l| l.clips.get(ci)) else {
-            return;
-        };
-        if g.video_path().is_none() && g.source().is_none() {
-            return;
+    /// Put grid clips (layer, column) of the active deck on track `track`,
+    /// one after another from `at` (empty slots are skipped).
+    pub(super) fn timeline_add_grid_clips(&mut self, mut track: usize, mut at: f64, slots: &[(usize, usize)]) {
+        let mut added = 0;
+        for &slot in slots {
+            if let Some((ti, end)) = self.timeline_add_grid(track, at, slot) {
+                (track, at) = (ti, end);
+                added += 1;
+            }
         }
+        self.status = match added {
+            0 => "Empty slots can't go on the timeline".into(),
+            1 => "Grid clip added to the timeline".into(),
+            n => format!("{n} grid clips added to the timeline"),
+        };
+    }
+
+    /// Put grid clip (layer, column) of the active deck on track `track` at
+    /// `at`; the track it went on and the clip's end.
+    fn timeline_add_grid(&mut self, track: usize, at: f64, (li, ci): (usize, usize)) -> Option<(usize, f64)> {
+        let g = self.comp.layers.get(li).and_then(|l| l.clips.get(ci))?;
+        if g.video_path().is_none() && g.source().is_none() {
+            return None;
+        }
+        let track = self.timeline_track_for_drop(track)?;
+        let g = self.comp.layers.get(li).and_then(|l| l.clips.get(ci))?;
         let secs = g.file_seconds();
         let length = if g.source().is_some() || secs <= 0.0 {
             10.0
@@ -271,10 +312,41 @@ impl LavmfxApp {
             length,
             ..TlClip::default()
         };
-        if let Some((_, id)) = self.comp.timeline.add_clip(track, clip) {
-            self.tl_view.selected = Some(id);
-            self.status = "Grid clip added to the timeline".into();
+        let end = at + length;
+        let (_, id) = self.comp.timeline.add_clip(track, clip)?;
+        self.tl_view.selected = Some(id);
+        Some((track, end))
+    }
+
+    /// A new track, playing on the first layer no other track uses (none
+    /// when every layer has one); its index.
+    fn timeline_new_track(&mut self) -> usize {
+        let used: Vec<_> = self.comp.timeline.tracks.iter().filter_map(|t| t.layer).collect();
+        let layer = self.comp.layers.iter().map(|l| l.id).find(|id| !used.contains(id));
+        self.comp.timeline.add_track(layer)
+    }
+
+    /// The track a drop lands on: `track`, or a new one for the new-track row.
+    fn timeline_track_for_drop(&mut self, track: usize) -> Option<usize> {
+        let n = self.comp.timeline.tracks.len();
+        match track.cmp(&n) {
+            std::cmp::Ordering::Less => Some(track),
+            std::cmp::Ordering::Equal => Some(self.timeline_new_track()),
+            std::cmp::Ordering::Greater => None,
         }
+    }
+
+    /// Open the "+ Lane" picker.
+    pub(super) fn timeline_open_lane_pick(&mut self) {
+        let mut all: Vec<String> = lavmfx_core::control::param_addresses(&self.comp)
+            .into_values()
+            .collect();
+        all.sort();
+        self.tl_view.lane_pick = Some(LanePick {
+            text: String::new(),
+            all,
+            narrow: true,
+        });
     }
 
     pub(super) fn timeline_panel(&mut self, ui: &mut egui::Ui) {
@@ -432,23 +504,20 @@ impl LavmfxApp {
             }
             if ui
                 .button("+ Lane")
-                .on_hover_text("A parameter animation lane: keyframes for one parameter")
+                .on_hover_text(
+                    "A parameter animation lane: keyframes for one parameter. With a clip selected on the \
+                 timeline, the list shows that clip's parameters.",
+                )
                 .clicked()
             {
-                let mut all: Vec<String> = lavmfx_core::control::param_addresses(&self.comp)
-                    .into_values()
-                    .collect();
-                all.sort();
-                self.tl_view.lane_pick = Some((String::new(), all));
+                self.timeline_open_lane_pick();
             }
             if ui
                 .button("+ Track")
                 .on_hover_text("A new track, playing on the first layer no other track uses")
                 .clicked()
             {
-                let used: Vec<_> = self.comp.timeline.tracks.iter().filter_map(|t| t.layer).collect();
-                let layer = self.comp.layers.iter().map(|l| l.id).find(|id| !used.contains(id));
-                self.comp.timeline.add_track(layer);
+                self.timeline_new_track();
             }
         });
     }
@@ -457,7 +526,7 @@ impl LavmfxApp {
         let pal = theme::pal(ui);
         let ntracks = self.comp.timeline.tracks.len();
         let nlanes = self.comp.timeline.lanes.len();
-        let want_h = RULER_H + CUES_H + TRACK_H * ntracks as f32 + LANE_H * nlanes as f32 + TRACK_H;
+        let want_h = RULER_H + CUES_H + TRACK_H * ntracks as f32 + NEW_TRACK_H + LANE_H * nlanes as f32 + TRACK_H;
         let avail = ui.available_size();
         let (outer, _) = ui.allocate_exact_size(vec2(avail.x, avail.y.max(want_h.min(240.0))), Sense::hover());
         let painter = ui.painter_at(outer);
@@ -516,21 +585,48 @@ impl LavmfxApp {
                 remove_track = Some(ti);
             }
         }
-        self.tl_view.rows = rows.clone();
-        // "+ Track" row hint.
+        // The new-track row: a drop there makes a track.
         let after = tracks_top + TRACK_H * ntracks as f32;
-        if after + 16.0 < outer.max.y && ntracks == 0 {
-            painter.text(
-                pos2(content.min.x + 8.0, after + 10.0),
-                egui::Align2::LEFT_TOP,
-                "+ Track adds a track; drop files or grid clips on it",
-                egui::FontId::proportional(12.0),
-                pal.text_weak,
+        let dragging = self.clip_drag.is_some() || ui.input(|i| !i.raw.hovered_files.is_empty());
+        if after < outer.max.y {
+            let new_row = Rect::from_min_max(
+                pos2(content.min.x, after),
+                pos2(content.max.x, (after + NEW_TRACK_H).min(outer.max.y)),
             );
+            let mut drop_rows = rows.clone();
+            drop_rows.push((new_row, ntracks));
+            self.tl_view.rows = drop_rows;
+            let hint = if dragging {
+                "Drop here for a new track"
+            } else if ntracks == 0 {
+                "+ Track adds a track; drop files or grid clips on it, or here"
+            } else {
+                ""
+            };
+            if dragging {
+                painter.rect_stroke(
+                    new_row.shrink(1.0),
+                    theme::RADIUS as f32,
+                    Stroke::new(1.0, pal.drop.gamma_multiply(0.6)),
+                    egui::StrokeKind::Inside,
+                );
+            }
+            if !hint.is_empty() {
+                painter.text(
+                    pos2(content.min.x + 8.0, new_row.center().y),
+                    egui::Align2::LEFT_CENTER,
+                    hint,
+                    egui::FontId::proportional(12.0),
+                    pal.text_weak,
+                );
+            }
+        } else {
+            self.tl_view.rows = rows.clone();
         }
+        self.tl_view.rows_frame = ui.ctx().cumulative_frame_nr();
 
         // Animation lanes, below the tracks.
-        let remove_lane = self.timeline_lanes(ui, &painter, outer, content, after, grid, tol);
+        let remove_lane = self.timeline_lanes(ui, &painter, outer, content, after + NEW_TRACK_H, grid, tol);
 
         // Clips.
         let mut action: Option<ClipAction> = None;
@@ -559,11 +655,12 @@ impl LavmfxApp {
 
         // Grid clip being dragged over a track: where it would land.
         if self.clip_drag.is_some()
-            && let Some(p) = ui.input(|i| i.pointer.hover_pos())
-            && let Some((ti, t)) = self.tl_view.drop_at(p)
+            && let Some(p) = ui.input(|i| i.pointer.latest_pos())
+            && let Some((ti, t)) = self.tl_view.drop_at(p, ui.ctx().cumulative_frame_nr())
         {
             let x = self.tl_view.x_of(t);
-            if let Some(&(row, _)) = rows.iter().find(|(_, i)| *i == ti) {
+            if let Some(&(row, _)) = self.tl_view.rows.iter().find(|(_, i)| *i == ti) {
+                painter.rect_filled(row, 0.0, pal.drop.gamma_multiply(0.12));
                 painter.line_segment([pos2(x, row.min.y), pos2(x, row.max.y)], Stroke::new(2.0, pal.drop));
             }
         }
@@ -1158,7 +1255,12 @@ impl LavmfxApp {
                 } else {
                     s3.unwrap_or(start)
                 };
-                let to = self.tl_view.drop_at(p).map_or(ti, |(t2, _)| t2);
+                let to = self
+                    .tl_view
+                    .drop_at(p, ui.ctx().cumulative_frame_nr())
+                    .map(|(t2, _)| t2)
+                    .filter(|t2| *t2 < self.comp.timeline.tracks.len())
+                    .unwrap_or(ti);
                 self.comp.timeline.move_to_track(id, to, new_start.max(0.0));
             }
             Drag::TrimStart(id) | Drag::TrimEnd(id) => {
@@ -1223,38 +1325,96 @@ impl LavmfxApp {
 }
 
 impl LavmfxApp {
-    /// "+ Lane": pick the parameter by searching its address.
+    /// "+ Lane": pick the parameter by searching its address. With a clip
+    /// selected on the timeline, only that clip's parameters are listed
+    /// (its track's layer for file and generator clips), unless "All" is on.
     fn timeline_lane_picker(&mut self, ui: &mut egui::Ui) {
-        let Some((text, all)) = &mut self.tl_view.lane_pick else {
+        use lavmfx_core::timeline::{ParamScope, in_scope, param_scope};
+        let scope = self
+            .tl_view
+            .selected
+            .map_or(ParamScope::None, |id| param_scope(&self.comp, id));
+        let clip_name = self
+            .tl_view
+            .selected
+            .and_then(|id| self.comp.timeline.clip(id))
+            .map(|c| self.tl_clip_label(c).0);
+        let Some(pick) = &mut self.tl_view.lane_pick else {
             return;
         };
         let mut chosen = None;
         let mut close = false;
         egui::Frame::group(ui.style()).show(ui, |ui| {
             ui.horizontal(|ui| {
-                let r = widgets::search_field(ui, text, "Parameter address, e.g. layers 1 opacity");
+                // Room for the scope switch and Cancel on the right.
+                let w = (ui.available_width() - 160.0).max(120.0);
+                let r = ui
+                    .allocate_ui(vec2(w, ui.spacing().interact_size.y), |ui| {
+                        widgets::search_field(ui, &mut pick.text, "Parameter address, e.g. opacity")
+                    })
+                    .inner;
                 r.request_focus();
+                if scope != ParamScope::None {
+                    let (label, tip) = match &scope {
+                        ParamScope::Clip(_) => (
+                            "This clip",
+                            "List only the parameters of the clip selected on the timeline (its grid clip)",
+                        ),
+                        _ => (
+                            "This layer",
+                            "The selected clip is a file or generator: it has no parameters of its own, so \
+                             the list shows those of its track's layer",
+                        ),
+                    };
+                    let mut narrow = pick.narrow;
+                    if widgets::toggle_box(ui, &mut narrow, label, tip, vec2(78.0, 20.0)).clicked() {
+                        pick.narrow = narrow;
+                    }
+                }
                 if ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
                     close = true;
                 }
             });
-            let words: Vec<String> = text.to_lowercase().split_whitespace().map(str::to_owned).collect();
-            let hits: Vec<&String> = all
+            let scope = if pick.narrow { scope.clone() } else { ParamScope::None };
+            let words: Vec<String> = pick.text.to_lowercase().split_whitespace().map(str::to_owned).collect();
+            let hits: Vec<&String> = pick
+                .all
                 .iter()
-                .filter(|a| {
-                    let a = a.to_lowercase();
-                    words.iter().all(|w| a.contains(w.as_str()))
-                })
-                .take(12)
+                .filter(|a| in_scope(a, &scope) && address_matches(a, &words))
                 .collect();
+            let what = match (&scope, &clip_name) {
+                (ParamScope::Clip(_), Some(n)) => format!(" of {n}"),
+                (ParamScope::Layer(p), _) => format!(" of {}", p.trim_matches('/').replace('/', " ")),
+                _ => String::new(),
+            };
+            ui.label(RichText::new(format!("{} parameters{what}", hits.len())).small().weak());
             if hits.is_empty() {
                 ui.label(RichText::new("No parameter matches").weak());
+                return;
             }
-            for a in hits {
-                if ui.selectable_label(false, a.as_str()).clicked() {
-                    chosen = Some(a.clone());
-                }
-            }
+            // The scope's part of the address is the same on every row: shown once above.
+            let prefix = match &scope {
+                ParamScope::Clip(p) | ParamScope::Layer(p) => p.as_str(),
+                ParamScope::None => "/composition/",
+            };
+            let row_h = ui.spacing().interact_size.y;
+            egui::ScrollArea::vertical()
+                .id_salt("tl-lane-pick")
+                .max_height(180.0)
+                .auto_shrink([false, true])
+                .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
+                .show_rows(ui, row_h, hits.len(), |ui, range| {
+                    for a in &hits[range] {
+                        let short = a.strip_prefix(prefix).unwrap_or(a).replace('/', " › ");
+                        if ui
+                            .add(egui::Button::selectable(false, short).truncate())
+                            .on_hover_text(a.as_str())
+                            .clicked()
+                        {
+                            chosen = Some((*a).clone());
+                        }
+                    }
+                });
         });
         if let Some(a) = chosen {
             self.comp.timeline.add_lane(&a);
@@ -1301,7 +1461,18 @@ impl LavmfxApp {
             painter.rect_filled(row.shrink2(vec2(0.0, 1.0)), 0.0, pal.field);
             painter.rect_filled(head.shrink2(vec2(0.0, 1.0)), 0.0, pal.band);
             // Header: the address without "/composition/", in full on hover.
-            let short = lane.address.trim_start_matches("/composition/").replace('/', " ");
+            // A grid clip's lane: its name and the parameter.
+            let sel = lavmfx_core::control::Selection::default();
+            let clip_lane = lavmfx_core::control::split_clip_address(&lane.address, &sel).and_then(|(l, c, rest)| {
+                let g = self.comp.layers.get(l)?.clips.get(c)?;
+                let name = if g.name.value.is_empty() {
+                    format!("Clip {}", c + 1)
+                } else {
+                    g.name.value.clone()
+                };
+                Some(format!("{name} › {}", rest.join(" ")))
+            });
+            let short = clip_lane.unwrap_or_else(|| lane.address.trim_start_matches("/composition/").replace('/', " "));
             let g = fit_text(painter, &short, HEADER_W - 8.0, pal.text);
             painter.galley(pos2(head.min.x + 4.0, head.min.y + 3.0), g, pal.text);
             ui.interact(
@@ -1481,6 +1652,12 @@ enum ClipAction {
     },
 }
 
+/// Whether an address holds every search word (case ignored).
+fn address_matches(address: &str, words: &[String]) -> bool {
+    let a = address.to_lowercase();
+    words.iter().all(|w| a.contains(w.to_lowercase().as_str()))
+}
+
 /// A one-line label cut to `width` with "…".
 fn fit_text(painter: &egui::Painter, text: &str, width: f32, color: Color32) -> std::sync::Arc<egui::Galley> {
     let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), egui::FontId::proportional(12.0), color);
@@ -1508,8 +1685,29 @@ mod tests {
         v.zoom_at(100.0, 1e6);
         assert!((v.px_per_sec - MAX_PX_PER_SEC).abs() < 1e-4);
         v.rows = vec![(Rect::from_min_max(pos2(100.0, 50.0), pos2(500.0, 94.0)), 3)];
-        assert_eq!(v.drop_at(pos2(120.0, 60.0)).map(|d| d.0), Some(3));
-        assert_eq!(v.drop_at(pos2(120.0, 20.0)), None);
+        v.rows_frame = 10;
+        assert_eq!(v.drop_at(pos2(120.0, 60.0), 10).map(|d| d.0), Some(3));
+        assert_eq!(
+            v.drop_at(pos2(120.0, 60.0), 11).map(|d| d.0),
+            Some(3),
+            "last frame's rows"
+        );
+        assert_eq!(v.drop_at(pos2(120.0, 60.0), 12), None, "panel hidden: no drops");
+        assert_eq!(v.drop_at(pos2(120.0, 20.0), 10), None);
+    }
+
+    #[test]
+    fn address_search() {
+        let w = |s: &str| s.split_whitespace().map(str::to_owned).collect::<Vec<_>>();
+        assert!(address_matches(
+            "/composition/layers/1/video/opacity",
+            &w("Opac layers")
+        ));
+        assert!(!address_matches(
+            "/composition/layers/1/video/opacity",
+            &w("opacity blur")
+        ));
+        assert!(address_matches("/composition/x", &[]));
     }
 
     #[test]

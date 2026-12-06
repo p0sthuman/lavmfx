@@ -243,6 +243,8 @@ impl LavmfxApp {
         if !fresh.is_empty() {
             let sel = self.control_selection();
             lavmfx_core::control::apply_many(&mut self.comp, &sel, &fresh);
+            // Grid clips on screen play as staged copies: they get the values too.
+            timeline::mirror_to_staged(&mut self.comp, &sel, &fresh);
             self.tl_run.written.extend(fresh);
         }
         // Layers.

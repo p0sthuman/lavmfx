@@ -558,6 +558,46 @@ pub fn stage(comp: &mut Composition, id: u64) -> Option<usize> {
     Some(comp.timeline.staged.len() - 1)
 }
 
+/// Pass control writes aimed at grid clips (animation lanes on
+/// `/composition/layers/L/clips/C/…`) on to the staged copies of those clips,
+/// which are what plays while the timeline shows them; how many parameters
+/// changed.
+pub fn mirror_to_staged(
+    comp: &mut Composition,
+    sel: &crate::control::Selection,
+    entries: &[(String, crate::control::Value)],
+) -> usize {
+    if comp.timeline.staged.is_empty() {
+        return 0;
+    }
+    // Grid clip id → writes (path inside the clip, value).
+    type Writes = Vec<(Vec<String>, crate::control::Value)>;
+    let mut by_grid: Vec<(Id, Writes)> = Vec::new();
+    for (address, v) in entries {
+        let Some((l, c, rest)) = crate::control::split_clip_address(address, sel) else {
+            continue;
+        };
+        let Some(gid) = comp.layers.get(l).and_then(|x| x.clips.get(c)).map(|x| x.id) else {
+            continue;
+        };
+        match by_grid.iter_mut().find(|(g, _)| *g == gid) {
+            Some((_, w)) => w.push((rest, v.clone())),
+            None => by_grid.push((gid, vec![(rest, v.clone())])),
+        }
+    }
+    let mut n = 0;
+    for i in 0..comp.timeline.staged.len() {
+        let tl_id = comp.timeline.staged[i].id.unsigned_abs();
+        let Some(TlSource::Grid(gid)) = comp.timeline.clip(tl_id).map(|c| c.source.clone()) else {
+            continue;
+        };
+        if let Some((_, writes)) = by_grid.iter().find(|(g, _)| *g == gid) {
+            n += crate::control::write_clip_params(&mut comp.timeline.staged[i], writes);
+        }
+    }
+    n
+}
+
 /// Drop staged clips not in `keep` (staged ids).
 pub fn unstage_except(comp: &mut Composition, keep: &[Id]) {
     comp.timeline.staged.retain(|c| keep.contains(&c.id));
@@ -572,6 +612,54 @@ pub fn find_grid_clip(comp: &Composition, id: Id) -> Option<&Clip> {
         .filter_map(|d| d.stash.as_ref())
         .flat_map(|s| s.clips.iter().flatten());
     active.chain(stashed).find(|c| c.id == id)
+}
+
+/// Where the parameters of a timeline clip live, for picking what to animate:
+/// a grid clip of the active deck has its own (`/composition/layers/2/clips/3/`);
+/// a file or generator clip, or a grid clip of another deck, only its track's
+/// layer (`/composition/layers/1/`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ParamScope {
+    /// Address prefix of the grid clip's parameters.
+    Clip(String),
+    /// Address prefix of the track's layer.
+    Layer(String),
+    /// Nothing to narrow to (no such clip, or a track without a layer).
+    None,
+}
+
+/// [`ParamScope`] of timeline clip `id`.
+pub fn param_scope(comp: &Composition, id: u64) -> ParamScope {
+    let Some((ti, ci)) = comp.timeline.find_clip(id) else {
+        return ParamScope::None;
+    };
+    let track = &comp.timeline.tracks[ti];
+    if let TlSource::Grid(gid) = &track.clips[ci].source {
+        let slot = comp
+            .layers
+            .iter()
+            .enumerate()
+            .find_map(|(li, l)| l.clips.iter().position(|c| c.id == *gid).map(|c| (li, c)));
+        if let Some((li, c)) = slot {
+            return ParamScope::Clip(format!("/composition/layers/{}/clips/{}/", li + 1, c + 1));
+        }
+    }
+    match track.layer.and_then(|lid| comp.layers.iter().position(|l| l.id == lid)) {
+        Some(li) => ParamScope::Layer(format!("/composition/layers/{}/", li + 1)),
+        None => ParamScope::None,
+    }
+}
+
+/// Whether parameter `address` belongs to `scope`. A layer scope leaves out
+/// the layer's grid clips (they have scopes of their own).
+pub fn in_scope(address: &str, scope: &ParamScope) -> bool {
+    match scope {
+        ParamScope::Clip(p) => address.starts_with(p.as_str()),
+        ParamScope::Layer(p) => address
+            .strip_prefix(p.as_str())
+            .is_some_and(|rest| !rest.starts_with("clips/")),
+        ParamScope::None => true,
+    }
 }
 
 /// A marker that recalls a parameter cue (with the cue's own fade) when the
@@ -1509,5 +1597,72 @@ mod tests {
         assert_eq!(tl.marks.iter().map(|m| m.id).collect::<Vec<_>>(), [11, 12]);
         assert!(close(tl.marks[0].time, 0.0));
         assert_eq!(tl.next_id, 13, "ids stay unique");
+    }
+
+    #[test]
+    fn param_scopes() {
+        let mut comp = Composition::new("T", 2, 3);
+        let grid_id = comp.layers[1].clips[2].id;
+        let t = comp.timeline.add_track(Some(comp.layers[1].id));
+        let bare = comp.timeline.add_track(None);
+        let grid = TlClip {
+            source: TlSource::Grid(grid_id),
+            ..TlClip::default()
+        };
+        let (_, g) = comp.timeline.add_clip(t, grid).unwrap();
+        let (_, f) = comp.timeline.add_clip(t, clip(20.0, 5.0)).unwrap();
+        let (_, n) = comp.timeline.add_clip(bare, clip(0.0, 5.0)).unwrap();
+        let s = param_scope(&comp, g);
+        assert_eq!(s, ParamScope::Clip("/composition/layers/2/clips/3/".into()));
+        assert!(in_scope("/composition/layers/2/clips/3/video/opacity", &s));
+        assert!(!in_scope("/composition/layers/2/clips/31/video/opacity", &s));
+        assert!(!in_scope("/composition/layers/2/video/opacity", &s));
+        let s = param_scope(&comp, f);
+        assert_eq!(s, ParamScope::Layer("/composition/layers/2/".into()));
+        assert!(in_scope("/composition/layers/2/video/opacity", &s));
+        assert!(!in_scope("/composition/layers/2/clips/1/video/opacity", &s));
+        assert!(!in_scope("/composition/layers/1/video/opacity", &s));
+        assert_eq!(param_scope(&comp, n), ParamScope::None);
+        assert_eq!(param_scope(&comp, 999), ParamScope::None);
+        assert!(in_scope("/composition/video/opacity", &ParamScope::None));
+    }
+
+    #[test]
+    fn lanes_reach_staged_grid_clips() {
+        use crate::control::{Selection, Value};
+        let mut comp = Composition::new("T", 2, 3);
+        let grid_id = comp.layers[1].clips[2].id;
+        comp.layers[1].clips[2].load_source(&mut comp.ids, "Solid Color");
+        let t = comp.timeline.add_track(Some(comp.layers[1].id));
+        let grid = TlClip {
+            source: TlSource::Grid(grid_id),
+            ..TlClip::default()
+        };
+        let (_, g) = comp.timeline.add_clip(t, grid).unwrap();
+        let i = stage(&mut comp, g).unwrap();
+        let opacity = |c: &Clip| c.video.as_ref().map(|v| v.track.opacity.value);
+        assert_eq!(opacity(&comp.timeline.staged[i]), Some(1.0));
+        let sel = Selection::default();
+        let writes = vec![
+            (
+                "/composition/layers/2/clips/3/video/opacity".to_owned(),
+                Value::Float(0.25),
+            ),
+            ("/composition/layers/1/video/opacity".to_owned(), Value::Float(0.5)),
+        ];
+        crate::control::apply_many(&mut comp, &sel, &writes);
+        assert_eq!(mirror_to_staged(&mut comp, &sel, &writes), 1);
+        assert_eq!(
+            opacity(&comp.timeline.staged[i]),
+            Some(0.25),
+            "the playing copy follows"
+        );
+        assert_eq!(opacity(&comp.layers[1].clips[2]), Some(0.25), "and the grid clip");
+        // Another clip's address leaves the copy alone.
+        let other = vec![(
+            "/composition/layers/2/clips/1/video/opacity".to_owned(),
+            Value::Float(0.9),
+        )];
+        assert_eq!(mirror_to_staged(&mut comp, &sel, &other), 0);
     }
 }
