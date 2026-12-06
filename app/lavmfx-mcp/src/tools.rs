@@ -418,8 +418,99 @@ fn tools() -> Vec<Tool> {
                 }})
             },
         },
+        Tool {
+            name: "get_timeline",
+            title: "Show timeline",
+            description: "The show timeline: tracks (each plays on a layer, 1-based) holding clips (id, source: \
+                File / Grid clip id / Generator, start, length, in_point, speed, fade_in, fade_out, all in \
+                seconds), cue marks (time, parameter cue number) and animation lanes (control address, keys of \
+                time / value / curve), plus the time source, loop region, end, playing and the playhead time.",
+            read_only: true,
+            schema: no_args,
+        },
+        Tool {
+            name: "edit_timeline",
+            title: "Edit the show timeline",
+            description: "Edit the show timeline (undoable). Tracks, layers, columns, lanes and cues are 1-based; \
+                clips and marks by the id get_timeline shows. Actions and their fields:\n\
+                add_track {layer?, name?} → {track}; set_track {track, layer? (null = none), name?, mute?}; \
+                remove_track {track};\n\
+                add_clip {track, one of file / source (generator name) / grid {layer, column}, start?, length?, \
+                in_point?, speed?, fade_in?, fade_out?, name?} → {id}; set_clip {id, any clip field, track? to \
+                move it}; remove_clip {id}; split_clip {id, time} → {id of the right half};\n\
+                add_mark {time, cue} → {id}; remove_mark {id};\n\
+                add_lane {address} → {lane}; set_lane {lane, mute}; remove_lane {lane}; \
+                add_key {lane, time, value (0..1 for range parameters, true / false, text; int: true for a \
+                choice index), curve? (Linear, Smooth, Ease In, Ease Out)}; remove_key {lane, time};\n\
+                set {source? (internal, smpte, beats), offset?, looping?, region? {start, end} or null}.",
+            read_only: false,
+            schema: || {
+                json!({ "type": "object", "required": ["action"], "properties": {
+                    "action": { "type": "string", "enum": TIMELINE_EDITS.iter().map(|(a, _)| *a).collect::<Vec<_>>() },
+                    "track": { "type": "integer", "minimum": 1 },
+                    "layer": { "type": ["integer", "null"], "minimum": 1 },
+                    "lane": { "type": "integer", "minimum": 1 },
+                    "cue": { "type": "integer", "minimum": 1 },
+                    "id": { "type": "integer" },
+                    "name": { "type": "string" },
+                    "mute": { "type": "boolean" },
+                    "file": { "type": "string" },
+                    "source": { "type": "string" },
+                    "grid": { "type": "object", "properties": {
+                        "layer": { "type": "integer", "minimum": 1 },
+                        "column": { "type": "integer", "minimum": 1 }
+                    }},
+                    "start": { "type": "number", "minimum": 0 },
+                    "length": { "type": "number", "minimum": 0 },
+                    "in_point": { "type": "number", "minimum": 0 },
+                    "speed": { "type": "number" },
+                    "fade_in": { "type": "number", "minimum": 0 },
+                    "fade_out": { "type": "number", "minimum": 0 },
+                    "time": { "type": "number" },
+                    "address": { "type": "string" },
+                    "value": {},
+                    "int": { "type": "boolean" },
+                    "curve": { "type": "string" },
+                    "offset": { "type": "number" },
+                    "looping": { "type": "boolean" },
+                    "region": { "type": ["object", "null"] }
+                }})
+            },
+        },
+        Tool {
+            name: "timeline_transport",
+            title: "Play or stop the show",
+            description: "Play, stop or seek the show timeline (time = show seconds). Playing the show takes over \
+                the layers its tracks play on, in front of the audience: only do it when the user asked.",
+            read_only: false,
+            schema: || {
+                json!({ "type": "object", "required": ["action"], "properties": {
+                    "action": { "type": "string", "enum": ["play", "stop", "seek"] },
+                    "time": { "type": "number", "minimum": 0 }
+                }})
+            },
+        },
     ]
 }
+
+/// edit_timeline actions → REST paths below `/api/v1/lavmfx/timeline/`.
+const TIMELINE_EDITS: [(&str, &str); 15] = [
+    ("add_track", "tracks/add"),
+    ("set_track", "tracks/set"),
+    ("remove_track", "tracks/remove"),
+    ("add_clip", "clips/add"),
+    ("set_clip", "clips/set"),
+    ("remove_clip", "clips/remove"),
+    ("split_clip", "clips/split"),
+    ("add_mark", "marks/add"),
+    ("remove_mark", "marks/remove"),
+    ("add_lane", "lanes/add"),
+    ("set_lane", "lanes/set"),
+    ("remove_lane", "lanes/remove"),
+    ("add_key", "lanes/keys/add"),
+    ("remove_key", "lanes/keys/remove"),
+    ("set", "set"),
+];
 
 fn position_schema() -> J {
     json!({ "type": "object", "properties": {
@@ -429,7 +520,8 @@ fn position_schema() -> J {
 
 /// Tools that throw away work (still undoable in the app, except opening /
 /// new, which drop unsaved changes only when told to).
-const DESTRUCTIVE: [&str; 6] = [
+const DESTRUCTIVE: [&str; 7] = [
+    "edit_timeline",
     "remove_effect",
     "remove_layer",
     "remove_column",
@@ -646,6 +738,31 @@ fn run(api: &dyn Api, name: &str, args: &J) -> Result<String, String> {
             None => send(api, "GET", "/api/v1/composition/cuelist", None),
         },
         "disconnect_all" => press("/composition/disconnectall".into()),
+        "get_timeline" => lav("GET", "timeline", None),
+        "edit_timeline" => {
+            let action = str_arg(args, "action")?;
+            let (_, path) = TIMELINE_EDITS
+                .iter()
+                .find(|(a, _)| *a == action)
+                .ok_or_else(|| format!("unknown timeline action '{action}'"))?;
+            let mut body = args.clone();
+            if let Some(o) = body.as_object_mut() {
+                o.remove("action");
+            }
+            lav("POST", &format!("timeline/{path}"), Some(&body))
+        }
+        "timeline_transport" => match str_arg(args, "action")? {
+            a @ ("play" | "stop") => lav("POST", &format!("timeline/{a}"), None).map(|_| "ok".into()),
+            "seek" => {
+                let t = args
+                    .get("time")
+                    .and_then(J::as_f64)
+                    .filter(|t| t.is_finite() && *t >= 0.0)
+                    .ok_or("'time' (show seconds, 0 or more) is required")?;
+                lav("POST", "timeline/seek", Some(&json!({ "time": t }))).map(|_| "ok".into())
+            }
+            a => Err(format!("unknown action '{a}' (play, stop, seek)")),
+        },
         "list_effects" => {
             let all: J = serde_json::from_str(&lav("GET", "effects", None)?).map_err(|e| e.to_string())?;
             Ok(pretty(&filter_names(all, args)))
@@ -959,6 +1076,51 @@ mod tests {
         let r = call(&api, "trigger", &json!({ "address": "/composition/x" }));
         assert_eq!(r["isError"], true);
         assert!(text(&r).contains("404") && text(&r).contains("unknown address"));
+    }
+
+    #[test]
+    fn timeline_tools() {
+        let api = fake(|_| (200, r#"{"id":7}"#.into()));
+        let r = call(
+            &api,
+            "edit_timeline",
+            &json!({ "action": "add_clip", "track": 1, "file": "a.mp4", "start": 2 }),
+        );
+        assert_eq!(r["isError"], false);
+        call(
+            &api,
+            "edit_timeline",
+            &json!({ "action": "add_key", "lane": 1, "time": 0, "value": 0.5 }),
+        );
+        call(&api, "timeline_transport", &json!({ "action": "seek", "time": 12.5 }));
+        call(&api, "timeline_transport", &json!({ "action": "play" }));
+        call(&api, "get_timeline", &json!({}));
+        let seen = api.seen.borrow();
+        let paths: Vec<(&str, &str)> = seen.iter().map(|(m, p, _)| (m.as_str(), p.as_str())).collect();
+        assert_eq!(
+            paths,
+            [
+                ("POST", "/api/v1/lavmfx/timeline/clips/add"),
+                ("POST", "/api/v1/lavmfx/timeline/lanes/keys/add"),
+                ("POST", "/api/v1/lavmfx/timeline/seek"),
+                ("POST", "/api/v1/lavmfx/timeline/play"),
+                ("GET", "/api/v1/lavmfx/timeline"),
+            ]
+        );
+        assert_eq!(
+            seen[0].2,
+            Some(json!({ "track": 1, "file": "a.mp4", "start": 2 })),
+            "the action isn't sent"
+        );
+        assert_eq!(seen[2].2, Some(json!({ "time": 12.5 })));
+        drop(seen);
+        for args in [json!({ "action": "dance" }), json!({ "action": "" }), json!({})] {
+            assert_eq!(call(&api, "edit_timeline", &args)["isError"], true, "{args}");
+        }
+        assert_eq!(
+            call(&api, "timeline_transport", &json!({ "action": "seek" }))["isError"],
+            true
+        );
     }
 
     #[test]

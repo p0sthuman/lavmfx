@@ -39,6 +39,7 @@ pub mod showcues;
 pub mod sources;
 pub mod timecode;
 pub mod timeline;
+pub mod timeline_api;
 pub mod transport;
 pub mod trigger;
 
