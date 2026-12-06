@@ -42,6 +42,10 @@ pub struct Composition {
     #[serde(default, skip_serializing_if = "crate::chase::ChaseSetup::is_empty")]
     pub chase: crate::chase::ChaseSetup,
 
+    /// Show cues: stored looks to recall (not part of the REST schema).
+    #[serde(default, skip_serializing_if = "crate::showcues::CueList::is_empty")]
+    pub cuelist: crate::showcues::CueList,
+
     /// Id source for new objects. Not part of the REST schema; the REST
     /// layer (M7) serialises a view without it.
     #[serde(default)]

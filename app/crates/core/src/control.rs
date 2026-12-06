@@ -465,6 +465,7 @@ pub fn owner_json(comp: &Composition, sel: &Selection, address: &str) -> Option<
     if let Some(m) = v.as_object_mut() {
         m.remove("ids");
         m.remove("chase");
+        m.remove("cuelist");
     }
     Some(v)
 }

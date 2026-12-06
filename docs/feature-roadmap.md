@@ -96,7 +96,7 @@ hardware). Ask, record the answer under the step, then go.
 ## Phase 3 — large (several sessions each)
 
 ### 17. Cues / macros
-- [ ] 17a Model: `Cue { name, values: [(control address, value)], transition s, curve }` in the composition; apply with interpolation through history. Tests.
+- [x] (2026-12-06, `feat/17a-cue-model`; `crates/core/src/showcues.rs` (named apart from clip cue points): `CueList { cues, next_id }` in `Composition.cuelist` (saved only when not empty, left out of the REST view), `ShowCue { id, name, values: [CueEntry { address, value }], fade, curve }`, `CueValue` Bool / Int / Float (0..1 position) / Text, `Curve` Linear / Smooth / Ease In / Ease Out, `capture`, `Fade::start / step` through `control::apply` (ranges glide, the rest change at the start; a fade becomes one undo step when it settles). Tests) 17a Model: `Cue { name, values: [(control address, value)], transition s, curve }` in the composition; apply with interpolation through history. Tests.
 - [ ] 17b Record: arm a slot, every parameter change (from the history diff) is captured; "base look" cue. Cues panel (`app/` new `cues_ui.rs`, docked).
 - [ ] 17c Control: MIDI / OSC / REST / MCP recall; cue list stepping (GO / back).
 
