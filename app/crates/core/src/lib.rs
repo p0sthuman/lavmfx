@@ -18,6 +18,7 @@ pub mod edit;
 pub mod effects;
 pub mod ffgl;
 pub mod fft;
+pub mod folder;
 pub mod grid;
 pub mod groups;
 pub mod history;

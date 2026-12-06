@@ -51,7 +51,7 @@ hardware). Ask, record the answer under the step, then go.
   - From 5a: pre-seek the second player to the overlap start (`crossfade_head`) before the playhead reaches it; at the wrap (playhead `lap` grows) swap it in as the main player instead of seeking. Crossfade length slider (`crossfade` param, Seconds) under Play mode, only for Loop Crossfade. Autopilot `due_secs` counts Loops × file length; in this mode a lap after the first is `dur − xf`.
 
 ### 6. Folder clip
-- [ ] 6a Model + scan: new clip source "Folder" (`crates/core/src/sources.rs`): folder path, order (name / random / date), step every N beats (images) or at each file's end (videos); scan with the media extension lists. Tests: ordering, filtering.
+- [x] (2026-12-06, `feat/06a-folder-clip-model`; `core/src/folder.rs`: `scan` (files directly in the folder, no hidden ones, filter passed in), `sort` (natural name order, date, seeded shuffle), `item_secs`, `Playlist` (advance, reshuffle per pass without repeating a file across the seam, `refresh` for watch folder); `ClipSource::Folder(path)` + `Clip::load_folder` / `FOLDER/` prefix; params Order, Image Beats in `sourceparams`; grid badge "FOLDER") 6a Model + scan: new clip source "Folder" (`crates/core/src/sources.rs`): folder path, order (name / random / date), step every N beats (images) or at each file's end (videos); scan with the media extension lists. Tests: ordering, filtering.
 - [ ] 6b Playback: swap the player per item (`playback.rs`), reuse still / video timing; *watch folder* by polling every 2 s (no new crate); drop a folder on a slot → Folder clip (`app.rs` `put_file`).
 
 ### 7. Per-channel FFT

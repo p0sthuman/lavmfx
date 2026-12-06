@@ -32,6 +32,8 @@ pub enum ClipSource {
     /// Capture device opened directly (webcam / capture card): its device id
     /// (`/dev/video0`, `video=Name`, …).
     Capture(String),
+    /// The media files of a folder (its path), played in turn (see [`crate::folder`]).
+    Folder(String),
 }
 
 /// Length of a source / effect clip's timeline (5 s).
@@ -118,6 +120,8 @@ pub const NDI_PREFIX: &str = "NDI/";
 pub const SHARE_PREFIX: &str = "SHARE/";
 /// Source-browser name of a capture device: `CAPTURE/<device id>\u{1f}<label>`.
 pub const CAPTURE_PREFIX: &str = "CAPTURE/";
+/// `load_source` name of a folder clip: the prefix, then the folder path.
+pub const FOLDER_PREFIX: &str = "FOLDER/";
 pub const FEEDBACK: &str = "Feedback";
 /// Drawn by the outputs on each slice, nothing in the composition.
 pub const SLICE_OUTLINE: &str = "Slice Outline";
@@ -464,6 +468,10 @@ impl Clip {
             self.load_virtual(ids, label, v);
             return true;
         }
+        if let Some(dir) = name.strip_prefix(FOLDER_PREFIX) {
+            self.load_folder(ids, dir);
+            return true;
+        }
         if let Some(sh) = name.strip_prefix(SHARE_PREFIX) {
             // `<source>\u{1f}<label>` or just `<source>`.
             let (src, label) = sh.split_once('\u{1f}').unwrap_or((sh, sh));
@@ -502,6 +510,17 @@ impl Clip {
         self.load_virtual(ids, label, v);
     }
 
+    /// Make this slot a folder clip playing the media files in `dir`, named
+    /// after the folder.
+    pub fn load_folder(&mut self, ids: &mut IdGen, dir: &str) {
+        let params = crate::folder::params(ids);
+        let v = VideoTrackClip::without_file(ids, ClipSource::Folder(dir.to_owned()), Some(params));
+        let label = std::path::Path::new(dir)
+            .file_name()
+            .map_or_else(|| dir.to_owned(), |n| n.to_string_lossy().into_owned());
+        self.load_virtual(ids, &label, v);
+    }
+
     /// Make this slot an effect clip with `effect` (internal or display name).
     pub fn load_effect_clip(&mut self, ids: &mut IdGen, effect: &str) -> bool {
         let Some(fx) = VideoEffect::from_catalog(ids, effect) else {
@@ -537,6 +556,20 @@ mod tests {
         assert!(clip.load_source(&mut ids, "SHARE/v4l2_input.usb-0\u{1f}HD Webcam"));
         assert_eq!(clip.source(), Some(&ClipSource::Share("v4l2_input.usb-0".into())));
         assert_eq!(clip.name.value, "HD Webcam");
+    }
+
+    #[test]
+    fn folder_clips_load_and_save() {
+        let mut ids = IdGen::new();
+        let mut clip = Clip::empty(&mut ids);
+        assert!(clip.load_source(&mut ids, "FOLDER//shows/loops/Night"));
+        assert_eq!(clip.source(), Some(&ClipSource::Folder("/shows/loops/Night".into())));
+        assert_eq!(clip.name.value, "Night");
+        assert!(clip.video_path().is_none());
+        let p = clip.video.as_ref().unwrap().sourceparams.as_ref();
+        assert_eq!(crate::folder::settings(p), (crate::folder::Order::Name, 4.0));
+        let back: Clip = serde_json::from_str(&serde_json::to_string(&clip).unwrap()).unwrap();
+        assert_eq!(back, clip);
     }
 
     #[test]
