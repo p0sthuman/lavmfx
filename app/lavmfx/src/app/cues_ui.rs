@@ -88,7 +88,7 @@ impl LavmfxApp {
         }
     }
 
-    /// Auto: on its beat, recall the next cue (in order or at random).
+    /// Auto: on its beat, recall the next cue (in order, reverse or at random).
     fn tick_cue_auto(&mut self) {
         if !self.cue_state.auto {
             return;
@@ -118,7 +118,7 @@ impl LavmfxApp {
             ^ std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |d| d.as_nanos() as u64);
-        if let Some(i) = showcues::auto_next(n, cur, self.comp.cuelist.auto.random, seed) {
+        if let Some(i) = showcues::auto_next(n, cur, self.comp.cuelist.auto, seed) {
             self.recall_cue(i);
         }
     }
@@ -240,7 +240,7 @@ impl LavmfxApp {
                 self.step_cue(lavmfx_core::control::CueTarget::Prev);
             }
             let go = ui
-                .button(RichText::new("GO ▶").strong())
+                .button("Next")
                 .on_hover_text("Recall the next cue (the first when none was recalled yet)");
             learn_target(ui, go.rect, LearnTarget::Address("/composition/cuelist/go".into()));
             if go.clicked() {
@@ -251,7 +251,7 @@ impl LavmfxApp {
                 ui,
                 &mut auto,
                 "AUTO",
-                "Recall the cues by themselves, one every few bars (in order or at random)",
+                "Recall the cues by themselves, one every few bars (in order, reverse or at random)",
                 egui::vec2(44.0, 20.0),
             );
             learn_target(ui, r.rect, LearnTarget::Address("/composition/cuelist/auto".into()));
@@ -261,13 +261,28 @@ impl LavmfxApp {
             let a = &mut self.comp.cuelist.auto;
             egui::ComboBox::from_id_salt("cue-auto-order")
                 .width(80.0)
-                .selected_text(if a.random { "Random" } else { "In order" })
+                .selected_text(match (a.random, a.reverse) {
+                    (true, _) => "Random",
+                    (false, true) => "Reverse",
+                    (false, false) => "In order",
+                })
                 .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut a.random, false, "In order");
-                    ui.selectable_value(&mut a.random, true, "Random");
+                    for (label, random, reverse) in [
+                        ("In order", false, false),
+                        ("Reverse", false, true),
+                        ("Random", true, false),
+                    ] {
+                        let on = a.random == random && (random || a.reverse == reverse);
+                        if ui.selectable_label(on, label).clicked() {
+                            (a.random, a.reverse) = (random, reverse);
+                        }
+                    }
                 })
                 .response
-                .on_hover_text("Auto: the next cue in the list (back to the first after the last), or any other");
+                .on_hover_text(
+                    "Auto: the next cue (back to the first after the last), the one before (back to \
+                     the last before the first), or any other",
+                );
             let unit = if a.bars == 1 { " bar" } else { " bars" };
             ui.add(
                 egui::DragValue::new(&mut a.bars)

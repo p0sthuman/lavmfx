@@ -149,25 +149,36 @@ pub struct CueList {
 pub struct AutoPlay {
     /// A random other cue each time, not the next in the list.
     pub random: bool,
+    /// The cue before instead of the next (when not `random`).
+    pub reverse: bool,
     /// Bars between recalls (4 beats each).
     pub bars: u32,
 }
 
 impl Default for AutoPlay {
     fn default() -> Self {
-        Self { random: false, bars: 4 }
+        Self {
+            random: false,
+            reverse: false,
+            bars: 4,
+        }
     }
 }
 
 /// The cue Auto recalls next among `n`: in order after `current` (wrapping;
-/// the first when none was recalled), or with `random` any other one, picked
-/// by `seed`.
-pub fn auto_next(n: usize, current: Option<usize>, random: bool, seed: u64) -> Option<usize> {
+/// the first when none was recalled), backward with `reverse` (wrapping to
+/// the last; the last first), or with `random` any other one, picked by `seed`.
+pub fn auto_next(n: usize, current: Option<usize>, a: AutoPlay, seed: u64) -> Option<usize> {
     if n == 0 {
         return None;
     }
-    if !random || n == 1 {
-        return Some(current.map_or(0, |c| (c + 1) % n));
+    if !a.random || n == 1 {
+        let current = current.filter(|&c| c < n);
+        return Some(if a.reverse {
+            current.map_or(n - 1, |c| (c + n - 1) % n)
+        } else {
+            current.map_or(0, |c| (c + 1) % n)
+        });
     }
     // xorshift64* of the seed, then a pick among the others.
     let mut x = seed ^ 0x9E37_79B9_7F4A_7C15;
@@ -370,22 +381,39 @@ mod tests {
 
     #[test]
     fn auto_in_order_wraps() {
-        assert_eq!(auto_next(3, None, false, 0), Some(0));
-        assert_eq!(auto_next(3, Some(0), false, 0), Some(1));
-        assert_eq!(auto_next(3, Some(2), false, 0), Some(0));
-        assert_eq!(auto_next(0, None, false, 0), None);
+        let a = AutoPlay::default();
+        assert_eq!(auto_next(3, None, a, 0), Some(0));
+        assert_eq!(auto_next(3, Some(0), a, 0), Some(1));
+        assert_eq!(auto_next(3, Some(2), a, 0), Some(0));
+        assert_eq!(auto_next(0, None, a, 0), None);
+    }
+
+    #[test]
+    fn auto_reverse_wraps_to_the_last() {
+        let a = AutoPlay {
+            reverse: true,
+            ..Default::default()
+        };
+        assert_eq!(auto_next(3, None, a, 0), Some(2), "starts at the last");
+        assert_eq!(auto_next(3, Some(2), a, 0), Some(1));
+        assert_eq!(auto_next(3, Some(0), a, 0), Some(2));
+        assert_eq!(auto_next(1, Some(0), a, 0), Some(0));
     }
 
     #[test]
     fn auto_random_never_repeats_and_reaches_every_other_cue() {
         let mut seen = [false; 4];
+        let a = AutoPlay {
+            random: true,
+            ..Default::default()
+        };
         for seed in 0..200 {
-            let i = auto_next(4, Some(1), true, seed).unwrap();
+            let i = auto_next(4, Some(1), a, seed).unwrap();
             assert_ne!(i, 1, "not the cue already showing");
             seen[i] = true;
         }
         assert_eq!(seen, [true, false, true, true]);
-        assert_eq!(auto_next(1, Some(0), true, 5), Some(0), "one cue: that one");
+        assert_eq!(auto_next(1, Some(0), a, 5), Some(0), "one cue: that one");
     }
 
     #[test]

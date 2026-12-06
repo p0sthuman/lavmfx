@@ -91,10 +91,11 @@ When a check needs sound, start at a low volume.
   - Ctrl+Z undoes a whole recall in one step.
   - Base look restores many changes at once. It no longer stores render
     sizes (composition, group and layer width / height).
-  - GO and Back step through the list.
+  - Next and Back step through the list.
   - AUTO recalls the cues by itself every few bars, on the downbeat: try In
-    order (back to the first after the last) and Random (never the same cue
-    twice in a row), and change the number of bars while it runs.
+    order (back to the first after the last), Reverse (back to the last
+    before the first) and Random (never the same cue twice in a row), and
+    change the number of bars while it runs.
   - `/composition/cuelist/go` and `/composition/cuelist/auto` work over OSC
     and REST, and AUTO can be learnt to a MIDI pad.
   - The cue list survives save and reopen.
