@@ -131,9 +131,10 @@ Status words used below:
   undo. See [mcp.md](mcp.md). *stable*
 - **Show cues**: a cue stores a look (values of any parameters) and recalls
   it with a fade and a curve. "REC" records your edits into a cue, and "Base
-  look" captures the whole look at once. GO and Back step through the cue
+  look" captures the whole look at once. Next and Back step through the cue
   list from the Cues panel, MIDI, keys, gamepad, OSC, REST or MCP. "AUTO"
-  recalls the cues by itself every few bars, in order or at random. *new*
+  recalls the cues by itself every few bars, in order, in reverse or at
+  random. *new*
 - **Scheduled playback**: at set times and weekdays, the app opens a
   composition, launches a column or stops everything. Entries can be
   imported from an `.ics` calendar. *new*
