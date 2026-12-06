@@ -216,7 +216,8 @@ pub struct LavmfxApp {
     /// Last user input or control message not yet committed to `history`.
     history_poke: Option<Instant>,
     /// Snapshot whose undo key a worker thread is computing (see `track_history`).
-    history_job: Option<mpsc::Receiver<(lavmfx_core::Composition, u64)>>,
+    /// Snapshot, its undo key, and its parameter values when a cue is armed (REC).
+    history_job: Option<mpsc::Receiver<(lavmfx_core::Composition, u64, Option<cues_ui::CueValues>)>>,
     /// Launches waiting for their Beat Snap boundary (beat, launch).
     launch_queue: Vec<(f64, live::Launch)>,
     /// Deck the queue belongs to.
