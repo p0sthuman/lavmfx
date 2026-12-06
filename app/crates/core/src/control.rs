@@ -98,6 +98,8 @@ pub enum Action {
     /// Recall a show cue (`/composition/cuelist/…`): cue n, or GO / back
     /// through the list.
     RecallCue(CueTarget),
+    /// Show cues' Auto on / off (`/composition/cuelist/auto`).
+    ToggleCueAuto,
     /// Set cue `cue` at the playhead (None, or past the last: a new one).
     SetCue {
         layer: usize,
@@ -212,6 +214,7 @@ fn action(segs: &[&str]) -> Option<Action> {
         ["tempocontroller", "resync"] => Resync,
         ["cuelist", "go"] => RecallCue(CueTarget::Next),
         ["cuelist", "back"] => RecallCue(CueTarget::Prev),
+        ["cuelist", "auto"] => ToggleCueAuto,
         ["cuelist", n, "go"] => RecallCue(CueTarget::Index(index(n)?)),
         ["columns", n, "connect"] => ConnectColumn(index(n)?),
         ["decks", n, "select"] => SelectDeck(index(n)?),
@@ -426,11 +429,13 @@ fn owner_light_json(comp: &mut Composition, owner: &[&str]) -> Option<J> {
             let layers = std::mem::take(&mut comp.layers);
             let columns = std::mem::take(&mut comp.columns);
             let groups = std::mem::take(&mut comp.layergroups);
+            let cues = std::mem::take(&mut comp.cuelist);
             let v = serde_json::to_value(&*comp).ok();
             comp.decks = decks;
             comp.layers = layers;
             comp.columns = columns;
             comp.layergroups = groups;
+            comp.cuelist = cues;
             v
         }
         _ => None,
@@ -725,28 +730,33 @@ pub(crate) fn skip_runtime<T>(_: &T) -> bool {
 
 /// Serialise `t`, let `f` find the param at `path` and change it, and write
 /// the JSON back into `t` when `f` says it changed something.
-fn round_trip<T: Serialize + DeserializeOwned, R>(
-    t: &mut T,
-    path: &[&str],
-    write_back: bool,
-    f: impl FnOnce(&mut Map<String, J>) -> (R, bool),
-) -> Option<R> {
-    ROUND_TRIP.with(|r| r.set(true));
-    let json = serde_json::to_value(&*t);
-    ROUND_TRIP.with(|r| r.set(false));
-    let mut json = json.ok()?;
+/// `f` on the param at `path` inside an owner's JSON.
+fn param_in<R>(json: &mut J, path: &[&str], f: impl FnOnce(&mut Map<String, J>) -> (R, bool)) -> Option<(R, bool)> {
     let mut steps = Vec::new();
-    if !locate(&json, path, &mut steps) {
+    if !locate(json, path, &mut steps) {
         return None;
     }
-    let mut p = &mut json;
+    let mut p = json;
     for s in &steps {
         p = match s {
             Step::Key(k) => p.get_mut(k.as_str())?,
             Step::Idx(i) => p.get_mut(*i)?,
         };
     }
-    let (r, changed) = f(p.as_object_mut()?);
+    Some(f(p.as_object_mut()?))
+}
+
+/// `t` as JSON for `g`, and back into `t` when `g` changed it (and `write_back`).
+fn round_trip_json<T: Serialize + DeserializeOwned, R>(
+    t: &mut T,
+    write_back: bool,
+    g: impl FnOnce(&mut J) -> Option<(R, bool)>,
+) -> Option<R> {
+    ROUND_TRIP.with(|r| r.set(true));
+    let json = serde_json::to_value(&*t);
+    ROUND_TRIP.with(|r| r.set(false));
+    let mut json = json.ok()?;
+    let (r, changed) = g(&mut json)?;
     if changed && write_back {
         match serde_json::from_value(json) {
             Ok(back) => *t = back,
@@ -764,36 +774,92 @@ fn with_param<R>(
     write_back: bool,
     f: impl FnOnce(&mut Map<String, J>) -> (R, bool),
 ) -> Option<R> {
+    with_owner(comp, path, write_back, |json, rest| param_in(json, rest, f))
+}
+
+/// `g` on the JSON of the object owning `path`, with the rest of the path
+/// (see [`owner_len`]). The composition goes without its child lists and cue
+/// list (they'd make every write cost as much as the whole show).
+fn with_owner<R>(
+    comp: &mut Composition,
+    path: &[&str],
+    write_back: bool,
+    g: impl FnOnce(&mut J, &[&str]) -> Option<(R, bool)>,
+) -> Option<R> {
     match path {
         ["layers", l, "clips", c, rest @ ..] => {
             let clip = comp.layers.get_mut(index(l)?)?.clips.get_mut(index(c)?)?;
-            round_trip(clip, rest, write_back, f)
+            round_trip_json(clip, write_back, |j| g(j, rest))
         }
         ["layers", l, rest @ ..] => {
             let layer = comp.layers.get_mut(index(l)?)?;
             let clips = std::mem::take(&mut layer.clips);
-            let r = round_trip(layer, rest, write_back, f);
+            let r = round_trip_json(layer, write_back, |j| g(j, rest));
             layer.clips = clips;
             r
         }
-        ["groups" | "layergroups", g, rest @ ..] => {
-            round_trip(comp.layergroups.get_mut(index(g)?)?, rest, write_back, f)
+        ["groups" | "layergroups", g_, rest @ ..] => {
+            round_trip_json(comp.layergroups.get_mut(index(g_)?)?, write_back, |j| g(j, rest))
         }
-        ["columns", c, rest @ ..] => round_trip(comp.columns.get_mut(index(c)?)?, rest, write_back, f),
-        ["decks", d, rest @ ..] => round_trip(comp.decks.get_mut(index(d)?)?, rest, write_back, f),
+        ["columns", c, rest @ ..] => round_trip_json(comp.columns.get_mut(index(c)?)?, write_back, |j| g(j, rest)),
+        ["decks", d, rest @ ..] => round_trip_json(comp.decks.get_mut(index(d)?)?, write_back, |j| g(j, rest)),
         _ => {
             let decks = std::mem::take(&mut comp.decks);
             let layers = std::mem::take(&mut comp.layers);
             let columns = std::mem::take(&mut comp.columns);
             let groups = std::mem::take(&mut comp.layergroups);
-            let r = round_trip(comp, path, write_back, f);
+            let cues = std::mem::take(&mut comp.cuelist);
+            let r = round_trip_json(comp, write_back, |j| g(j, path));
             comp.decks = decks;
             comp.layers = layers;
             comp.columns = columns;
             comp.layergroups = groups;
+            comp.cuelist = cues;
             r
         }
     }
+}
+
+/// Write many params at once (a cue fade's glides): each owner (layer,
+/// clip, composition…) is converted once for all of its params, not once per
+/// param. Commands among the addresses go through [`apply`]. Returns how
+/// many params changed.
+pub fn apply_many(comp: &mut Composition, sel: &Selection, entries: &[(String, Value)]) -> usize {
+    // Owner path → (rest of path, value), in first-seen order.
+    type Writes<'a> = Vec<(Vec<String>, &'a Value)>;
+    let mut groups: Vec<(Vec<String>, Writes)> = Vec::new();
+    let mut changed = 0;
+    for (address, v) in entries {
+        let Some(segs) = segments(address, sel) else { continue };
+        let refs: Vec<&str> = segs.iter().map(String::as_str).collect();
+        if action(&refs).is_some() {
+            if apply(comp, sel, address, v) == Outcome::Changed {
+                changed += 1;
+            }
+            continue;
+        }
+        let n = owner_len(&refs);
+        let (owner, rest) = segs.split_at(n);
+        match groups.iter_mut().find(|(o, _)| o.as_slice() == owner) {
+            Some((_, list)) => list.push((rest.to_vec(), v)),
+            None => groups.push((owner.to_vec(), vec![(rest.to_vec(), v)])),
+        }
+    }
+    for (owner, list) in &groups {
+        let owner_refs: Vec<&str> = owner.iter().map(String::as_str).collect();
+        let n = with_owner(comp, &owner_refs, true, |json, _| {
+            let mut n = 0;
+            for (rest, v) in list {
+                let rest: Vec<&str> = rest.iter().map(String::as_str).collect();
+                if param_in(json, &rest, |p| write(p, v)).is_some_and(|(c, _)| c) {
+                    n += 1;
+                }
+            }
+            Some((n, n > 0))
+        });
+        changed += n.unwrap_or(0);
+    }
+    changed
 }
 
 enum Step {
@@ -978,6 +1044,42 @@ mod tests {
         }
     }
 
+    /// A batch write (cue fades) gives the same composition as writing each
+    /// address on its own, on every kind of owner.
+    #[test]
+    fn apply_many_matches_one_by_one() {
+        use crate::effects::FxTarget;
+        let mut c = Composition::new("T", 3, 4);
+        c.new_group(&[0, 1], "G");
+        c.add_effect(FxTarget::Composition, "Blur", None).unwrap();
+        c.add_effect(FxTarget::Layer(1), "Tint", None).unwrap();
+        c.add_effect(FxTarget::Layer(2), "Kaleidoscope", None).unwrap();
+        c.cuelist.add(Vec::new()); // must survive the composition's round trip
+        let s = Selection::default();
+        let mut addrs: Vec<String> = crate::showcues::edit_values(&c).into_keys().collect();
+        addrs.sort();
+        let entries: Vec<(String, Value)> = addrs
+            .iter()
+            .enumerate()
+            .filter_map(|(i, a)| match read(&mut c, &s, a)? {
+                Value::Float(_) => Some((a.clone(), Value::Float((i % 7) as f64 / 7.0))),
+                Value::Bool(b) => Some((a.clone(), Value::Bool(!b))),
+                _ => None,
+            })
+            .collect();
+        assert!(entries.len() > 40, "covers many params ({})", entries.len());
+        let mut one = c.clone();
+        for (a, v) in &entries {
+            apply(&mut one, &s, a, v);
+        }
+        let mut many = c.clone();
+        let n = apply_many(&mut many, &s, &entries);
+        assert!(n > 0);
+        let json = |c: &Composition| serde_json::to_value(c).unwrap();
+        assert_eq!(json(&many), json(&one));
+        assert_eq!(many.cuelist.cues.len(), 1);
+    }
+
     #[test]
     fn fast_reads_match_the_json_path() {
         use crate::param::Param;
@@ -1146,6 +1248,10 @@ mod tests {
             "a release"
         );
         assert_eq!(a("/composition/cuelist/0/go", Value::Trigger), Outcome::Unknown);
+        assert_eq!(
+            a("/composition/cuelist/auto", Value::Trigger),
+            Outcome::Action(Action::ToggleCueAuto)
+        );
         let mut c = Composition::new("T", 1, 1);
         c.cuelist.add(Vec::new());
         let j = owner_json(&c, &s, "/composition/cuelist").unwrap();

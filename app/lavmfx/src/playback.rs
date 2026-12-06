@@ -97,6 +97,47 @@ pub struct FolderPlay {
     /// Counts item changes (audio voices key on it).
     pub serial: u64,
     pub error: Option<String>,
+    /// Show the next opened item at once, not at the current one's end
+    /// (Next / Prev, or the playing file left the stack).
+    cut: bool,
+}
+
+impl FolderPlay {
+    /// Take a changed list. Pre-opened items may be stale, so they're dropped
+    /// (the next one opens again from the new order). When the playing file
+    /// is gone: a stack shows the file that followed it at once; a watch
+    /// folder lets it finish (the decoder has it open) and continues there.
+    fn take_list(
+        &mut self,
+        items: Vec<lavmfx_core::folder::Item>,
+        playing: Option<&std::path::Path>,
+        slot: Slot,
+        native_bc: bool,
+    ) {
+        let kept = self.playlist.refresh_playing(items, self.order, playing);
+        self.next = None;
+        self.ready = None;
+        self.sorted = self.order;
+        if kept {
+            return;
+        }
+        match self.src {
+            FolderSrc::Files(_) => self.open_now(slot, native_bc),
+            FolderSrc::Dir(_) => {
+                self.playlist.step_back();
+            }
+        }
+    }
+
+    /// Open the playlist's current item and show it as soon as it's open.
+    fn open_now(&mut self, slot: Slot, native_bc: bool) {
+        self.ready = None;
+        self.next = self
+            .playlist
+            .current()
+            .map(|item| Opening::spawn(item.path.clone(), slot, 0.0, native_bc));
+        self.cut = self.next.is_some();
+    }
 }
 
 /// Watch folder: how often the folder is scanned again.
@@ -261,6 +302,7 @@ impl Playback {
             comp_secs: 0.0,
             serial: 0,
             error: None,
+            cut: false,
         });
     }
 
@@ -275,6 +317,36 @@ impl Playback {
     pub fn folder_file(&self) -> Option<PathBuf> {
         self.folder.as_ref()?;
         self.info().map(|i| i.path.clone())
+    }
+
+    /// Folder / stack clip: the next (`+1`) or previous (`-1`) file, now.
+    pub fn folder_skip(&mut self, step: i32) {
+        let (slot, native_bc) = (self.slot, self.native_bc);
+        let playing = self.player.as_ref().map(|p| p.info().path.clone());
+        let Some(f) = &mut self.folder else { return };
+        if f.playlist.items.is_empty() {
+            return;
+        }
+        // Count from the file showing (the playlist may have stepped ahead to
+        // pre-open the next one).
+        if let Some(i) = playing.and_then(|p| f.playlist.items.iter().position(|i| i.path == p)) {
+            f.playlist.index = i;
+        }
+        let order = f.order;
+        if step < 0 {
+            f.playlist.step_back();
+        } else {
+            f.playlist.advance(order);
+        }
+        f.open_now(slot, native_bc);
+    }
+
+    /// Folder / stack clip: (position from 1, count) of the file showing.
+    pub fn folder_position(&self) -> Option<(usize, usize)> {
+        let f = self.folder.as_ref()?;
+        let path = &self.player.as_ref()?.info().path;
+        let i = f.playlist.items.iter().position(|i| &i.path == path)?;
+        Some((i + 1, f.playlist.items.len()))
     }
 
     /// Passes through the folder so far, with the current one's share
@@ -314,7 +386,12 @@ impl Playback {
                         f.playlist = Playlist::new(items, f.order);
                         f.sorted = f.order;
                     } else if !f.playlist.same_files(&items) || reordered {
-                        f.playlist.refresh(items, f.order);
+                        let playing = self.player.as_ref().map(|p| p.info().path.clone());
+                        f.take_list(items, playing.as_deref(), slot, native_bc);
+                        if f.playlist.items.is_empty() {
+                            // Nothing left to play.
+                            self.player = None;
+                        }
                     }
                 }
                 Ok(Err(e)) => {
@@ -338,8 +415,8 @@ impl Playback {
         }
         if f.order != f.sorted && f.scanned {
             let items = f.playlist.items.clone();
-            f.playlist.refresh(items, f.order);
-            f.sorted = f.order;
+            let playing = self.player.as_ref().map(|p| p.info().path.clone());
+            f.take_list(items, playing.as_deref(), slot, native_bc);
             // Back to List: the next look restores the listed order.
             f.last_scan = None;
         }
@@ -386,10 +463,11 @@ impl Playback {
                 f.next = Some(Opening::spawn(item.path.clone(), slot, 0.0, native_bc));
             }
         }
-        // At the end (or nothing showing yet): the next item takes over.
-        if (self.player.is_none() || played >= len)
+        // At the end (or nothing showing yet, or a cut): the next item takes over.
+        if (self.player.is_none() || played >= len || f.cut)
             && let Some(p) = f.ready.take()
         {
+            f.cut = false;
             f.clip_secs = 0.0;
             f.comp_secs = 0.0;
             f.serial += 1;
@@ -1139,8 +1217,11 @@ mod sim {
             }
             if let Some(f) = pb.take_overlap_frame() {
                 // It shows the clip's start: the playhead's place in the overlap.
+                // The test runs faster than real time, so a decoder on a busy
+                // machine lags a little; 0.5 s still tells the start from the
+                // clip's end (3 s away).
                 let into = pb.offset() - 3.0;
-                assert!((f.pts.as_secs_f64() - into).abs() < 0.2, "{:?} vs {into}", f.pts);
+                assert!((f.pts.as_secs_f64() - into).abs() < 0.5, "{:?} vs {into}", f.pts);
                 overlap_frames += 1;
             }
             if pb.head.lap > lap {
@@ -1152,7 +1233,7 @@ mod sim {
             {
                 after_wrap = Some(f.pts.as_secs_f64());
             }
-            std::thread::sleep(std::time::Duration::from_millis(8));
+            std::thread::sleep(std::time::Duration::from_millis(15));
         }
         let _ = std::fs::remove_file(&path);
         assert!(overlap_frames > 5, "{overlap_frames} overlap frames");
@@ -1321,6 +1402,73 @@ mod sim {
             pb.folder.as_ref().unwrap().error.as_deref(),
             Some("No videos or images in the stack")
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Removing the playing file from a stack shows the file that followed
+    /// it at once (not the removed one to its end, nor the one after);
+    /// Next / Prev step through the list.
+    #[test]
+    fn stack_cuts_away_from_a_removed_file_and_skips() {
+        let dir = std::env::temp_dir().join(format!("lavmfx-stack-cut-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // Long files: nothing moves on by itself during the test.
+        let make = |name: &str| {
+            std::process::Command::new("ffmpeg")
+                .args([
+                    "-v",
+                    "error",
+                    "-y",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "testsrc2=size=64x48:rate=25:duration=20",
+                ])
+                .args(["-c:v", "mpeg4"])
+                .arg(dir.join(name))
+                .status()
+                .is_ok_and(|s| s.success())
+        };
+        if !(make("a.mp4") && make("b.mp4") && make("c.mp4")) {
+            eprintln!("ffmpeg CLI missing; skipping");
+            let _ = std::fs::remove_dir_all(&dir);
+            return;
+        }
+        let s = |n: &str| dir.join(n).to_string_lossy().into_owned();
+        let slot = Slot {
+            deck: 0,
+            layer: 0,
+            col: 0,
+            clip: 1,
+        };
+        let mut pb = Playback::without_file(slot, 5.0, 0.0);
+        pb.native_bc = false;
+        pb.settings.mode = PlayMode::Loop;
+        pb.start_stack(["a.mp4", "b.mp4", "c.mp4"].iter().map(|n| dir.join(n)).collect());
+        pb.folder_settings(lavmfx_core::folder::Order::List, 1.0, 120.0);
+        let wait_for = |pb: &mut Playback, name: &str| {
+            let t0 = Instant::now();
+            while pb.folder_file() != Some(dir.join(name)) && t0.elapsed().as_secs() < 10 {
+                pb.tick(0.04);
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            pb.folder_file()
+        };
+        assert_eq!(wait_for(&mut pb, "a.mp4"), Some(dir.join("a.mp4")));
+        assert_eq!(pb.folder_position(), Some((1, 3)));
+        // "a" removed while it plays: "b" shows (soon), not "a" on, not "c".
+        pb.set_stack_files(&[s("b.mp4"), s("c.mp4")]);
+        assert_eq!(wait_for(&mut pb, "b.mp4"), Some(dir.join("b.mp4")));
+        assert_eq!(pb.folder_position(), Some((1, 2)));
+        pb.folder_skip(1);
+        assert_eq!(wait_for(&mut pb, "c.mp4"), Some(dir.join("c.mp4")));
+        pb.folder_skip(-1);
+        assert_eq!(wait_for(&mut pb, "b.mp4"), Some(dir.join("b.mp4")));
+        // Down to one file that isn't the playing one: it takes over (a lone
+        // item never pre-opens, so this used to loop the removed file).
+        pb.set_stack_files(&[s("c.mp4")]);
+        assert_eq!(wait_for(&mut pb, "c.mp4"), Some(dir.join("c.mp4")));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -4,7 +4,7 @@
 //! disarmed. "Base look" stores the whole look as a new cue.
 
 use std::collections::HashMap;
-use std::time::Instant;
+use std::sync::mpsc;
 
 use eframe::egui::{self, RichText};
 use lavmfx_core::showcues::{self, CueValue, Curve, Fade};
@@ -12,30 +12,42 @@ use lavmfx_core::showcues::{self, CueValue, Curve, Fade};
 use super::LavmfxApp;
 use super::widgets::{self, Icon};
 
-/// How often an armed cue looks for edits (reading every value has a cost
-/// on big compositions).
-const RECORD_EVERY_SECS: f32 = 0.5;
+/// Parameter values by control address ([`showcues::edit_values`]).
+pub type CueValues = HashMap<String, serde_json::Value>;
 
 #[derive(Default)]
 pub struct CueState {
     /// Cue (id) that takes edits.
     pub armed: Option<u64>,
     /// Values when armed / last looked, to find what changed.
-    rec_base: Option<HashMap<String, serde_json::Value>>,
-    rec_at: Option<Instant>,
+    rec_base: Option<CueValues>,
+    /// Those values being read on a worker (reading every value of a big
+    /// composition takes a few hundred ms).
+    rec_job: Option<mpsc::Receiver<CueValues>>,
+    /// Base look: the addresses being collected on a worker.
+    look_job: Option<mpsc::Receiver<Vec<String>>>,
     /// Running recall.
     pub fade: Option<Fade>,
     /// Last recalled cue (id).
     pub current: Option<u64>,
-    last_tick: Option<Instant>,
+    last_tick: Option<std::time::Instant>,
     /// Cue whose values are listed in the panel.
     pub open: Option<u64>,
+    /// Auto: recalls cues by itself every few bars.
+    pub auto: bool,
+    /// Beat position of Auto's next recall (on a downbeat).
+    auto_at: Option<f64>,
+    /// Recalls made by Auto (varies its random picks).
+    auto_count: u64,
 }
 
 impl LavmfxApp {
-    /// Once per frame: the running fade, and recording into the armed cue.
+    /// Once per frame: the running fade and the cue workers' answers. Edits
+    /// reach an armed cue through the undo history's snapshots
+    /// ([`cue_take_values`](Self::cue_take_values)): every kind of edit
+    /// (mouse, MIDI, OSC, REST) makes one, so nothing is polled here.
     pub(super) fn tick_cues(&mut self) {
-        let now = Instant::now();
+        let now = std::time::Instant::now();
         let dt = self
             .cue_state
             .last_tick
@@ -43,27 +55,102 @@ impl LavmfxApp {
         self.cue_state.last_tick = Some(now);
         if let Some(mut f) = self.cue_state.fade.take() {
             let sel = self.control_selection();
-            if !f.step(&mut self.comp, &sel, dt) {
+            if f.step(&mut self.comp, &sel, dt) {
+                // The fade's own changes aren't edits: look again from here.
+                self.cue_rebase();
+            } else {
                 self.cue_state.fade = Some(f);
             }
-            // The fade's own changes aren't edits to record.
-            self.cue_state.rec_base = None;
+        }
+        self.tick_cue_auto();
+        if let Some(rx) = &self.cue_state.rec_job
+            && let Ok(base) = rx.try_recv()
+        {
+            self.cue_state.rec_job = None;
+            match self.cue_state.rec_base.take() {
+                None => self.cue_state.rec_base = Some(base),
+                // An edit's snapshot came in first: it's newer than this base.
+                Some(newer) => {
+                    self.cue_state.rec_base = Some(base);
+                    self.cue_take_values(newer);
+                }
+            }
+        }
+        if let Some(rx) = &self.cue_state.look_job
+            && let Ok(addresses) = rx.try_recv()
+        {
+            self.cue_state.look_job = None;
+            let sel = self.control_selection();
+            let look = showcues::capture(&mut self.comp, &sel, &addresses);
+            let i = self.comp.cuelist.add(look);
+            self.comp.cuelist.cues[i].name = "Base look".into();
+            self.status = format!("Base look stored ({} values)", self.comp.cuelist.cues[i].values.len());
+        }
+    }
+
+    /// Auto: on its beat, recall the next cue (in order or at random).
+    fn tick_cue_auto(&mut self) {
+        if !self.cue_state.auto {
             return;
         }
-        let Some(armed) = self.cue_state.armed else { return };
-        let Some(ci) = self.comp.cuelist.index_of(armed) else {
+        let n = self.comp.cuelist.cues.len();
+        if n == 0 {
+            self.set_cue_auto(false);
+            return;
+        }
+        let beats = self.clock.beats();
+        let every = 4.0 * f64::from(self.comp.cuelist.auto.bars.max(1));
+        let downbeat = |b: f64| (b / 4.0).ceil() * 4.0;
+        let at = *self.cue_state.auto_at.get_or_insert_with(|| downbeat(beats));
+        if beats < at {
+            return;
+        }
+        // Next time: a whole number of bars on; after a jump (resync, a long
+        // stall) from the next downbeat instead of catching up.
+        self.cue_state.auto_at = Some(if beats - at < every {
+            at + every
+        } else {
+            downbeat(beats) + every
+        });
+        let cur = self.cue_state.current.and_then(|id| self.comp.cuelist.index_of(id));
+        self.cue_state.auto_count += 1;
+        let seed = self.cue_state.auto_count
+            ^ std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos() as u64);
+        if let Some(i) = showcues::auto_next(n, cur, self.comp.cuelist.auto.random, seed) {
+            self.recall_cue(i);
+        }
+    }
+
+    /// Auto on (from the next downbeat) or off.
+    pub(super) fn set_cue_auto(&mut self, on: bool) {
+        self.cue_state.auto = on;
+        self.cue_state.auto_at = None;
+        self.status = if on { "Cues: Auto on" } else { "Cues: Auto off" }.into();
+    }
+
+    /// Bars until Auto's next recall (for the panel).
+    fn cue_auto_bars_left(&self) -> Option<f64> {
+        let at = self.cue_state.auto_at.filter(|_| self.cue_state.auto)?;
+        Some(((at - self.clock.beats()) / 4.0).max(0.0))
+    }
+
+    /// Whether edits are being recorded (a cue armed, no fade running).
+    pub(super) fn cue_recording(&self) -> bool {
+        self.cue_state.armed.is_some() && self.cue_state.fade.is_none()
+    }
+
+    /// Values of a snapshot taken after an edit: what differs from the last
+    /// ones goes into the armed cue (read from the composition now).
+    pub(super) fn cue_take_values(&mut self, values: CueValues) {
+        if !self.cue_recording() {
+            return;
+        }
+        let Some(ci) = self.cue_state.armed.and_then(|id| self.comp.cuelist.index_of(id)) else {
             self.cue_state.armed = None;
             return;
         };
-        if self
-            .cue_state
-            .rec_at
-            .is_some_and(|t| t.elapsed().as_secs_f32() < RECORD_EVERY_SECS)
-        {
-            return;
-        }
-        self.cue_state.rec_at = Some(now);
-        let values = showcues::edit_values(&self.comp);
         if let Some(base) = &self.cue_state.rec_base {
             let addrs = showcues::changed(base, &values);
             if !addrs.is_empty() {
@@ -76,6 +163,32 @@ impl LavmfxApp {
             }
         }
         self.cue_state.rec_base = Some(values);
+    }
+
+    /// Read the values an armed cue compares edits with, on a worker.
+    fn cue_rebase(&mut self) {
+        self.cue_state.rec_base = None;
+        self.cue_state.rec_job = None;
+        if self.cue_state.armed.is_none() {
+            return;
+        }
+        let snap = self.comp.clone();
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(showcues::edit_values(&snap));
+        });
+        self.cue_state.rec_job = Some(rx);
+    }
+
+    /// Base look: collect the addresses on a worker; the cue is added when
+    /// they're in ([`tick_cues`](Self::tick_cues)).
+    fn start_base_look(&mut self) {
+        let snap = self.comp.clone();
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(showcues::base_look_addresses(&snap));
+        });
+        self.cue_state.look_job = Some(rx);
     }
 
     /// Recall cue `i` with its fade.
@@ -111,13 +224,13 @@ impl LavmfxApp {
 
     fn arm_cue(&mut self, id: Option<u64>) {
         self.cue_state.armed = id;
-        self.cue_state.rec_base = None;
-        self.cue_state.rec_at = None;
+        self.cue_rebase();
     }
 
     pub(super) fn cues_panel(&mut self, ui: &mut egui::Ui) {
         let pal = super::theme::pal(ui);
-        ui.horizontal(|ui| {
+        // Wraps in a narrow panel rather than running under its neighbours.
+        ui.horizontal_wrapped(|ui| {
             use super::shortcuts::{LearnTarget, learn_target};
             let back = ui
                 .button("Back")
@@ -133,6 +246,41 @@ impl LavmfxApp {
             if go.clicked() {
                 self.step_cue(lavmfx_core::control::CueTarget::Next);
             }
+            let mut auto = self.cue_state.auto;
+            let r = widgets::toggle_box(
+                ui,
+                &mut auto,
+                "AUTO",
+                "Recall the cues by themselves, one every few bars (in order or at random)",
+                egui::vec2(44.0, 20.0),
+            );
+            learn_target(ui, r.rect, LearnTarget::Address("/composition/cuelist/auto".into()));
+            if r.clicked() {
+                self.set_cue_auto(auto);
+            }
+            let a = &mut self.comp.cuelist.auto;
+            egui::ComboBox::from_id_salt("cue-auto-order")
+                .width(80.0)
+                .selected_text(if a.random { "Random" } else { "In order" })
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut a.random, false, "In order");
+                    ui.selectable_value(&mut a.random, true, "Random");
+                })
+                .response
+                .on_hover_text("Auto: the next cue in the list (back to the first after the last), or any other");
+            let unit = if a.bars == 1 { " bar" } else { " bars" };
+            ui.add(
+                egui::DragValue::new(&mut a.bars)
+                    .range(1..=64)
+                    .speed(0.1)
+                    .prefix("every ")
+                    .suffix(unit),
+            )
+            .on_hover_text("Auto: bars between recalls (at the tempo, on a downbeat)");
+            if let Some(left) = self.cue_auto_bars_left() {
+                ui.label(RichText::new(format!("next in {left:.1}")).small().weak())
+                    .on_hover_text("Bars until Auto recalls the next cue");
+            }
             ui.separator();
             if ui
                 .button("+ Cue")
@@ -144,18 +292,16 @@ impl LavmfxApp {
                 self.arm_cue(Some(id));
                 self.cue_state.open = Some(id);
             }
+            let busy = self.cue_state.look_job.is_some();
             if ui
-                .button("Base look")
+                .add_enabled(!busy, egui::Button::new(if busy { "Base look…" } else { "Base look" }))
                 .on_hover_text(
                     "A new cue with the whole look as it is now: composition, groups, layers and \
                      their effects (not each clip's own settings)",
                 )
                 .clicked()
             {
-                let sel = self.control_selection();
-                let look = showcues::base_look(&mut self.comp, &sel);
-                let i = self.comp.cuelist.add(look);
-                self.comp.cuelist.cues[i].name = "Base look".into();
+                self.start_base_look();
             }
         });
         if let Some(f) = &self.cue_state.fade {
@@ -280,27 +426,35 @@ impl LavmfxApp {
                                     .weak(),
                             );
                         }
-                        for e in &cue.values {
-                            ui.horizontal(|ui| {
-                                ui.add_space(12.0);
-                                if widgets::icon_button(ui, Icon::Close, false, egui::vec2(14.0, 14.0), true)
-                                    .on_hover_text("Leave this out of the cue")
-                                    .clicked()
-                                {
-                                    drop_value = Some((i, e.address.clone()));
+                        // Only the visible rows are laid out (a base look holds thousands).
+                        let row_h = ui.text_style_height(&egui::TextStyle::Small).max(14.0) + 4.0;
+                        egui::ScrollArea::vertical()
+                            .id_salt(("cue-values", id))
+                            .max_height(row_h * 12.0)
+                            .auto_shrink([false, true])
+                            .show_rows(ui, row_h, cue.values.len(), |ui, rows| {
+                                for e in &cue.values[rows] {
+                                    ui.horizontal(|ui| {
+                                        ui.add_space(12.0);
+                                        if widgets::icon_button(ui, Icon::Close, false, egui::vec2(14.0, 14.0), true)
+                                            .on_hover_text("Leave this out of the cue")
+                                            .clicked()
+                                        {
+                                            drop_value = Some((i, e.address.clone()));
+                                        }
+                                        let v = match &e.value {
+                                            CueValue::Float(f) => format!("{:.0} %", f * 100.0),
+                                            CueValue::Bool(b) => if *b { "on" } else { "off" }.to_owned(),
+                                            CueValue::Int(n) => n.to_string(),
+                                            CueValue::Text(t) => t.clone(),
+                                        };
+                                        let short = e.address.strip_prefix("/composition/").unwrap_or(&e.address);
+                                        let text = format!("{short} = {v}");
+                                        ui.add(egui::Label::new(RichText::new(&text).small().monospace()).truncate())
+                                            .on_hover_text(format!("{} = {v}", e.address));
+                                    });
                                 }
-                                let v = match &e.value {
-                                    CueValue::Float(f) => format!("{:.0} %", f * 100.0),
-                                    CueValue::Bool(b) => if *b { "on" } else { "off" }.to_owned(),
-                                    CueValue::Int(n) => n.to_string(),
-                                    CueValue::Text(t) => t.clone(),
-                                };
-                                let short = e.address.strip_prefix("/composition/").unwrap_or(&e.address);
-                                let text = format!("{short} = {v}");
-                                ui.add(egui::Label::new(RichText::new(&text).small().monospace()).truncate())
-                                    .on_hover_text(format!("{} = {v}", e.address));
                             });
-                        }
                     }
                 });
             }

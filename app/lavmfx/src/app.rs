@@ -216,7 +216,8 @@ pub struct LavmfxApp {
     /// Last user input or control message not yet committed to `history`.
     history_poke: Option<Instant>,
     /// Snapshot whose undo key a worker thread is computing (see `track_history`).
-    history_job: Option<mpsc::Receiver<(lavmfx_core::Composition, u64)>>,
+    /// Snapshot, its undo key, and its parameter values when a cue is armed (REC).
+    history_job: Option<mpsc::Receiver<(lavmfx_core::Composition, u64, Option<cues_ui::CueValues>)>>,
     /// Launches waiting for their Beat Snap boundary (beat, launch).
     launch_queue: Vec<(f64, live::Launch)>,
     /// Deck the queue belongs to.
@@ -2997,15 +2998,14 @@ impl LavmfxApp {
                 None => "Not playing".to_owned(),
                 Some(pb) => match pb.folder.as_ref() {
                     None => "Preview shows no folder clips; trigger it".to_owned(),
-                    Some(f) => match (&f.error, f.playlist.current()) {
-                        (Some(e), _) => e.clone(),
-                        (None, Some(item)) => format!(
-                            "{} / {} · {}",
-                            f.playlist.index + 1,
-                            f.playlist.items.len(),
-                            item.path.file_name().map(|n| n.to_string_lossy()).unwrap_or_default()
+                    Some(f) => match (&f.error, pb.folder_position(), pb.folder_file()) {
+                        (Some(e), ..) => e.clone(),
+                        (None, Some((i, n)), Some(file)) => format!(
+                            "{i} / {n} · {}",
+                            file.file_name().map(|n| n.to_string_lossy()).unwrap_or_default()
                         ),
-                        (None, None) => "Scanning…".to_owned(),
+                        (None, ..) if f.playlist.items.is_empty() => "Scanning…".to_owned(),
+                        (None, ..) => "Opening…".to_owned(),
                     },
                 },
             };
@@ -3013,7 +3013,11 @@ impl LavmfxApp {
             if sec.open {
                 ui.add(egui::Label::new(dir.as_str()).truncate())
                     .on_hover_text(dir.as_str());
-                ui.label(RichText::new(line).small().weak());
+                ui.horizontal(|ui| {
+                    self.folder_skip_buttons(ui, li, live, clip_id);
+                    ui.add(egui::Label::new(RichText::new(&line).small().weak()).truncate())
+                        .on_hover_text(&line);
+                });
                 if let Some(params) = self.comp.layers[li].clips[ci]
                     .video
                     .as_mut()
@@ -4408,6 +4412,34 @@ impl LavmfxApp {
         true
     }
 
+    /// Previous / next file of the folder or stack clip `clip_id`, when it
+    /// plays (in the layer, or in the preview when not `live`).
+    fn folder_skip_buttons(&mut self, ui: &mut egui::Ui, li: usize, live: bool, clip_id: Id) {
+        let pb = self.clip_target(li, live).filter(|p| p.slot.clip == clip_id);
+        let enabled = pb
+            .as_ref()
+            .and_then(|p| p.folder.as_ref())
+            .is_some_and(|f| f.playlist.items.len() > 1);
+        let mut step = None;
+        for (s, icon, hover) in [
+            (-1, widgets::Icon::PrevClip, "Previous file"),
+            (1, widgets::Icon::NextClip, "Next file"),
+        ] {
+            let r = widgets::icon_button(ui, icon, false, vec2(30.0, 22.0), enabled);
+            let hover = if enabled {
+                hover
+            } else {
+                "Trigger the clip to skip files"
+            };
+            if r.on_hover_text(hover).clicked() && enabled {
+                step = Some(s);
+            }
+        }
+        if let (Some(s), Some(pb)) = (step, self.clip_target(li, live).filter(|p| p.slot.clip == clip_id)) {
+            pb.folder_skip(s);
+        }
+    }
+
     /// Clip panel › Stack: the files in play order (move, remove, add more)
     /// and the order / image length params.
     fn stack_section(&mut self, ui: &mut egui::Ui, li: usize, ci: usize, live: bool) {
@@ -4418,11 +4450,15 @@ impl LavmfxApp {
         let playing = self
             .clip_target(li, live)
             .filter(|p| p.slot.clip == clip_id)
-            .and_then(|pb| pb.folder.as_ref())
-            .and_then(|f| f.playlist.current().map(|i| i.path.clone()));
+            .and_then(|pb| pb.folder_file());
         let sec = widgets::section_header(ui, ("stack-section", clip_id), "Stack", true, true);
         if !sec.open {
             return;
+        }
+        if files.len() > 1 {
+            ui.horizontal(|ui| {
+                self.folder_skip_buttons(ui, li, live, clip_id);
+            });
         }
         let mut action: Option<(usize, i32)> = None; // (row, -1 up / +1 down / 0 remove)
         for (i, f) in files.iter().enumerate() {

@@ -413,6 +413,7 @@ impl LavmfxApp {
             }
             Action::Resync => self.resync(),
             Action::RecallCue(t) => self.step_cue(t),
+            Action::ToggleCueAuto => self.set_cue_auto(!self.cue_state.auto),
             Action::JumpCue { layer, column, cue } => self.jump_cue(layer, column, cue),
             Action::SetCue { layer, column, cue } => self.set_cue_here(layer, column, cue),
         }
@@ -819,10 +820,13 @@ impl LavmfxApp {
         // A snapshot's key came back from the worker: record the step.
         if let Some(rx) = &self.history_job {
             match rx.try_recv() {
-                Ok((c, k)) => {
+                Ok((c, k, values)) => {
                     self.history_job = None;
                     if self.history.commit_keyed(c, k) {
                         log::info!("undo step");
+                    }
+                    if let Some(v) = values {
+                        self.cue_take_values(v);
                     }
                 }
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => self.history_job = None,
@@ -839,10 +843,13 @@ impl LavmfxApp {
             // Snapshot now (a cheap clone); the comparison key is built on a worker
             // thread so big compositions don't freeze the UI after every edit.
             let snap = self.comp.clone();
+            // An armed cue (REC) also wants the values, to find what was edited.
+            let rec = self.cue_recording();
             let (tx, rx) = std::sync::mpsc::channel();
             std::thread::spawn(move || {
                 let k = lavmfx_core::history::undo_key(&snap);
-                let _ = tx.send((snap, k));
+                let values = rec.then(|| lavmfx_core::showcues::edit_values(&snap));
+                let _ = tx.send((snap, k, values));
             });
             self.history_job = Some(rx);
         }
@@ -851,9 +858,12 @@ impl LavmfxApp {
     /// Wait for a snapshot still being keyed (before undo / redo).
     fn finish_history_job(&mut self) {
         if let Some(rx) = self.history_job.take()
-            && let Ok((c, k)) = rx.recv()
+            && let Ok((c, k, values)) = rx.recv()
         {
             self.history.commit_keyed(c, k);
+            if let Some(v) = values {
+                self.cue_take_values(v);
+            }
         }
     }
 

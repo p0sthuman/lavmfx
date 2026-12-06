@@ -265,6 +265,40 @@ impl Playlist {
         self.items = items;
     }
 
+    /// Take a changed list while `playing` shows. If it's still listed, the
+    /// index points at it, so the next [`advance`](Self::advance) follows the
+    /// new order. If it was removed, the index points at the item that
+    /// followed it (now in its place) and `false` comes back: the caller
+    /// shows that item now, or calls [`step_back`](Self::step_back) first to let
+    /// the removed file finish and continue with that item.
+    pub fn refresh_playing(&mut self, items: Vec<Item>, order: Order, playing: Option<&Path>) -> bool {
+        let old_pos = playing.and_then(|p| self.items.iter().position(|i| i.path == p));
+        let mut items = items;
+        sort(&mut items, order, self.pass);
+        let found = playing.and_then(|p| items.iter().position(|i| i.path == p));
+        self.items = items;
+        match found {
+            Some(i) => {
+                self.index = i;
+                true
+            }
+            None => {
+                let at = old_pos.unwrap_or(self.index);
+                self.index = if at < self.items.len() { at } else { 0 };
+                playing.is_none()
+            }
+        }
+    }
+
+    /// Move to the previous item (wrapping, no reshuffle); returns it.
+    pub fn step_back(&mut self) -> Option<&Item> {
+        if self.items.is_empty() {
+            return None;
+        }
+        self.index = self.index.checked_sub(1).unwrap_or(self.items.len() - 1);
+        self.current()
+    }
+
     /// Same files as `items` (paths only, any order)?
     pub fn same_files(&self, items: &[Item]) -> bool {
         let mut a: Vec<&Path> = self.items.iter().map(|i| i.path.as_path()).collect();
@@ -312,6 +346,43 @@ mod tests {
 
     fn names(items: &[Item]) -> Vec<String> {
         items.iter().map(|i| i.path.to_string_lossy().into_owned()).collect()
+    }
+
+    #[test]
+    fn removing_the_playing_item_points_at_its_follower() {
+        let mut p = Playlist::new(vec![item("a", 0), item("b", 0), item("c", 0)], Order::List);
+        p.index = 0;
+        // "a" playing, then removed: "b" (which followed it) is next, not "c".
+        assert!(!p.refresh_playing(vec![item("b", 0), item("c", 0)], Order::List, Some(Path::new("a"))));
+        assert_eq!(p.current().unwrap().path, PathBuf::from("b"));
+        // The last item removed while playing: wraps to the first.
+        let mut p = Playlist::new(vec![item("a", 0), item("b", 0)], Order::List);
+        p.index = 1;
+        assert!(!p.refresh_playing(vec![item("a", 0)], Order::List, Some(Path::new("b"))));
+        assert_eq!(p.current().unwrap().path, PathBuf::from("a"));
+    }
+
+    #[test]
+    fn reorder_keeps_the_playing_item_and_follows_the_new_order() {
+        let mut p = Playlist::new(vec![item("a", 0), item("b", 0), item("c", 0)], Order::List);
+        // The playlist already stepped to "b" (pre-opened) while "a" still shows.
+        p.index = 1;
+        let kept = p.refresh_playing(
+            vec![item("c", 0), item("a", 0), item("b", 0)],
+            Order::List,
+            Some(Path::new("a")),
+        );
+        assert!(kept);
+        assert_eq!(p.current().unwrap().path, PathBuf::from("a"));
+        assert_eq!(p.advance(Order::List).unwrap().path, PathBuf::from("b"));
+    }
+
+    #[test]
+    fn step_back_wraps() {
+        let mut p = Playlist::new(vec![item("a", 0), item("b", 0)], Order::List);
+        assert_eq!(p.step_back().unwrap().path, PathBuf::from("b"));
+        assert_eq!(p.step_back().unwrap().path, PathBuf::from("a"));
+        assert!(Playlist::default().step_back().is_none());
     }
 
     #[test]

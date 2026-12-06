@@ -36,9 +36,10 @@ Status words used below:
   keys, OSC, REST and MCP. *new*
 - **Folder clip**: plays every file in a folder, ordered by name (natural
   order), date or random. It watches the folder, so new files join while it
-  plays. *new*
+  plays. Prev / Next buttons skip files. *new*
 - **Stack clip**: a list of files in one slot (a playlist), played in list
-  order or random. You can reorder it while it plays. *new*
+  order or random. You can reorder it while it plays, and skip files with
+  Prev / Next. *new*
 - Layer autopilot: plays the next, previous or a random clip after N loops,
   on the bar. It can wait for a detected beat, and it counts SMPTE-driven
   time. *stable / new*
@@ -131,7 +132,8 @@ Status words used below:
 - **Show cues**: a cue stores a look (values of any parameters) and recalls
   it with a fade and a curve. "REC" records your edits into a cue, and "Base
   look" captures the whole look at once. GO and Back step through the cue
-  list from the Cues panel, MIDI, keys, gamepad, OSC, REST or MCP. *new*
+  list from the Cues panel, MIDI, keys, gamepad, OSC, REST or MCP. "AUTO"
+  recalls the cues by itself every few bars, in order or at random. *new*
 - **Scheduled playback**: at set times and weekdays, the app opens a
   composition, launches a column or stops everything. Entries can be
   imported from an `.ics` calendar. *new*
