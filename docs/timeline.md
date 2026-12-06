@@ -176,8 +176,11 @@ Control addresses: `/composition/timeline/play`, `stop`, `toggle`,
 - Drag a clip body to move it, drag its edges to trim, drag the corner
   handles (◣ ◢) to set the fades. Alt-click splits at the pointer. Snap
   works on all of these.
-- Drop files or grid clips onto a track to add them there. Audio-only
-  clips show ♪ (a waveform can come later).
+- Drop files or grid clips onto a track to add them there; several
+  selected grid clips go one after another. A drop on the row under the
+  last track makes a new track (on the first layer no track uses). Over the
+  timeline the timeline takes the drop, never the grid slots scrolled out of
+  sight behind it. Audio-only clips show ♪ (a waveform can come later).
 - Cue marks: right-click the Cues lane › Add mark › (cue). (Dragging a cue
   from the Parameter Cues panel onto the lane isn't built yet.) Drag a mark to move it;
   each mark shows its cue's name. A clip's file cue points show as ticks
@@ -208,9 +211,15 @@ Timeline.lanes: [Lane]                 rows below the tracks
   and text change when a key is reached.
 - While the timeline plays, values are written through the control layer
   (`control::apply_many`), the way cue fades write them, and only when they
-  change. A hand edit made while a lane holds a value stays until the lane
+  change. A grid clip on the timeline plays as a staged copy, so writes to
+  a grid clip's address (`/composition/layers/L/clips/C/…`) also go to its
+  staged copies (`timeline::mirror_to_staged`). A hand edit made while a lane holds a value stays until the lane
   moves again. Playback alone makes no undo steps.
-- In the panel: + Lane searches the parameter addresses; + key adds a key at
+- In the panel: + Lane searches the parameter addresses. With a timeline
+  clip selected it lists only that clip's parameters: a grid clip's own
+  (`/composition/layers/L/clips/C/…`, `timeline::param_scope`), or for a
+  file or generator clip, which has none of its own, its track's layer's.
+  "This clip" / "This layer" off lists every parameter. The list scrolls; + key adds a key at
   the playhead with the current value; double-click adds a key (for range
   parameters at that height); keys drag in time and value; right-click sets
   the curve or value, or deletes the key.

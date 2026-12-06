@@ -105,6 +105,12 @@ When a check needs sound, start at a low volume.
     two or three tracks, with fades and overlaps; save, reopen and play it.
   - Drop files from your file manager onto a track, and drag grid clips
     onto it.
+  - Drag one grid clip, then several selected ones, from the clip grid onto
+    a track and onto the "new track" row under the tracks, also with the
+    grid scrolled so its lower layers sit behind the timeline panel.
+  - Select a timeline clip and press + Lane: the list shows only that
+    clip's parameters (a grid clip's own, a file clip's layer); "This clip"
+    off shows all. Long lists scroll.
   - Try SMPTE timecode and Ableton Link as the time source. Also Art-Net
     timecode from a lighting desk or media server (SMPTE 1 › Art-Net
     Timecode).

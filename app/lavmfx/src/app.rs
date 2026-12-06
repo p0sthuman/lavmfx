@@ -904,6 +904,14 @@ impl LavmfxApp {
             let lane = &mut app.comp.timeline.lanes[l];
             lane.add_key(2.0 + later, CueValue::Float(1.0), Curve::Linear);
             lane.add_key(6.0 + later, CueValue::Float(0.2), Curve::Smooth);
+            // `LAVMFX_SCREENSHOT_LANE_PICK=1` puts layer 1's first grid clip on the
+            // track at 10 s, selects it and opens "+ Lane" (its parameters only).
+            if std::env::var_os("LAVMFX_SCREENSHOT_LANE_PICK").is_some() {
+                if let Some(ci) = app.comp.layers[0].clips.iter().position(|c| c.video_path().is_some()) {
+                    app.timeline_add_grid_clips(t, 10.0 + later, &[(0, ci)]);
+                }
+                app.timeline_open_lane_pick();
+            }
             // `LAVMFX_SCREENSHOT_PROXY=1` makes the show's proxies and turns PROXY on.
             if std::env::var_os("LAVMFX_SCREENSHOT_PROXY").is_some() {
                 app.make_timeline_proxies();
@@ -1791,7 +1799,8 @@ impl LavmfxApp {
     /// (the gap and the outer ~15 % of each slot's width).
     fn drop_at(&self, p: egui::Pos2, gap: f32) -> Option<DropAt> {
         let edge = CLIP_W * 0.15;
-        if p.x < self.grid_pin {
+        // Off-screen slots keep their rects; they may lie under another panel.
+        if p.x < self.grid_pin || !self.grid_view.contains(p) {
             return None;
         }
         self.slot_rects.iter().find_map(|(r, (l, c))| {
@@ -4012,14 +4021,18 @@ impl LavmfxApp {
                 i.modifiers.alt || i.modifiers.command,
             )
         });
-        let at = pos.and_then(|p| self.drop_at(p, gap));
+        // Over a timeline track (or its new-track row) the timeline takes the drop.
+        let frame = ui.ctx().cumulative_frame_nr();
+        let on_timeline = pos.and_then(|p| self.tl_view.drop_at(p, frame));
+        let at = pos.filter(|_| on_timeline.is_none()).and_then(|p| self.drop_at(p, gap));
         if released {
             self.clip_drag = None;
-            if let Some(at) = at {
-                self.move_clips(from, at, copy);
-            } else if let Some((track, t)) = pos.and_then(|p| self.tl_view.drop_at(p)) {
+            if let Some((track, t)) = on_timeline {
                 // Dropped on a timeline track: the clip goes on the show there.
-                self.timeline_add_grid(track, t, from);
+                let sources = self.drag_sources(from);
+                self.timeline_add_grid_clips(track, t, &sources);
+            } else if let Some(at) = at {
+                self.move_clips(from, at, copy);
             }
             return;
         }
@@ -4538,7 +4551,8 @@ impl LavmfxApp {
         }
         let (files, ..) = self.pending_drop.take().unwrap();
         // Dropped on a timeline track: the files go there one after another.
-        if moved && let Some((track, mut t)) = pos.and_then(|p| self.tl_view.drop_at(p)) {
+        let frame = ctx.cumulative_frame_nr();
+        if moved && let Some((track, mut t)) = pos.and_then(|p| self.tl_view.drop_at(p, frame)) {
             for f in &files {
                 if self.timeline_add_file(track, t, f) {
                     t = self.comp.timeline.tracks[track].end().max(t);
@@ -4752,7 +4766,7 @@ impl LavmfxApp {
     fn slot_at(&self, p: egui::Pos2) -> Option<(usize, usize)> {
         self.slot_rects
             .iter()
-            .find(|(r, _)| p.x >= self.grid_pin && r.contains(p))
+            .find(|(r, _)| p.x >= self.grid_pin && self.grid_view.contains(p) && r.contains(p))
             .map(|(_, s)| *s)
     }
 

@@ -842,6 +842,36 @@ fn with_owner<R>(
     }
 }
 
+/// A parameter address of a grid clip of the active deck, split as
+/// (layer, column, the parameter's path inside the clip), all 0-based:
+/// `/composition/layers/2/clips/3/video/opacity` → (1, 2, ["video", "opacity"]).
+pub fn split_clip_address(address: &str, sel: &Selection) -> Option<(usize, usize, Vec<String>)> {
+    let segs = segments(address, sel)?;
+    match segs.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
+        ["layers", l, "clips", c, rest @ ..] if !rest.is_empty() => {
+            Some((index(l)?, index(c)?, rest.iter().map(|s| (*s).to_owned()).collect()))
+        }
+        _ => None,
+    }
+}
+
+/// Write values into parameters of `clip` by their path inside the clip
+/// (from [`split_clip_address`]), e.g. into a copy of a grid clip; how many
+/// changed.
+pub fn write_clip_params(clip: &mut crate::model::Clip, writes: &[(Vec<String>, Value)]) -> usize {
+    let mut n = 0;
+    owner_round_trip(clip, |json| {
+        for (rest, v) in writes {
+            let rest: Vec<&str> = rest.iter().map(String::as_str).collect();
+            if param_in(json, &rest, |p| write(p, v)).is_some_and(|(c, _)| c) {
+                n += 1;
+            }
+        }
+        n > 0
+    });
+    n
+}
+
 /// Write many params at once (a cue fade's glides): each owner (layer,
 /// clip, composition…) is converted once for all of its params, not once per
 /// param. Commands among the addresses go through [`apply`]. Returns how
