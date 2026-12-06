@@ -79,7 +79,7 @@ hardware). Ask, record the answer under the step, then go.
 
 ### 13. Scheduled playback
 - [x] (2026-12-06, `feat/13a-schedule`; `crates/core/src/schedule.rs`: `Entry` (time, weekdays, action Open / Column / Stop), `next_due` / `due` on `jiff` (already in the build via env_logger; adds only its Windows tz database crates, Unlicense OR MIT): a time skipped by the spring jump fires an hour later, a doubled time fires once, entries missed by over 60 s (sleep) are skipped, nothing due before start fires; `Checker` re-reads the system zone every 10 min; app `app/schedule.rs` runs them once a second and logs; Preferences › Schedule page; hook `LAVMFX_SCREENSHOT_PREFS=schedule`) 13a Schedule list (time / weekday → open composition, trigger column, stop) in Preferences; checked once a second; log what fired. Tests: next-due computation, DST.
-- [ ] 13b Import an `.ics` calendar (small own parser for VEVENT / RRULE basics). Tests with sample files we write.
+- [x] (2026-12-06, `feat/13b-ics-import`; `crates/core/src/ics.rs`: unfolding, params, escapes; DTSTART in UTC / TZID / floating → local time; RRULE DAILY / WEEKLY with BYDAY, UNTIL, COUNT; the event title (else description, location) gives the action: Stop, Column n, Open path or a bare .lavmfx / .avc path; skipped with a reason: all-day, monthly / yearly, INTERVAL > 1, cancelled, changed occurrences, no action; past events left out; EXDATE dates are not left out (noted in the entry's name). Entries gained `name`, `date` (one-off), `from`, `until`. Preferences › Schedule › Import .ics…; hook `LAVMFX_SCREENSHOT_ICS`) 13b Import an `.ics` calendar (small own parser for VEVENT / RRULE basics). Tests with sample files we write.
 
 ### 14. OSC Query
 - [x] Gate: `mdns-sd` approved (2026-12-06).

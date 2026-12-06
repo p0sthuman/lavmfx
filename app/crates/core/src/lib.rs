@@ -24,6 +24,7 @@ pub mod folder;
 pub mod grid;
 pub mod groups;
 pub mod history;
+pub mod ics;
 pub mod id;
 pub mod isf;
 pub mod media;

@@ -473,6 +473,8 @@ pub struct PrefsWindow {
     /// Schedule page: when each entry fires next, and what fired (newest first).
     pub schedule_next: Vec<Option<String>>,
     pub schedule_log: Vec<String>,
+    /// Result of the last calendar import.
+    pub schedule_msg: String,
 }
 
 /// Live DMX info for the DMX page (filled by the app while it shows).
@@ -752,7 +754,12 @@ pub fn show(ctx: &egui::Context, win: &mut PrefsWindow, prefs: &mut Preferences)
                         ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
                         ui.set_max_width(560.0);
                         if win.page == Page::Schedule {
-                            schedule_page(ui, &mut prefs.schedule, &win.schedule_next, &win.schedule_log);
+                            schedule_page(
+                                ui,
+                                &mut prefs.schedule,
+                                (&win.schedule_next, &win.schedule_log),
+                                &mut win.schedule_msg,
+                            );
                         } else {
                             page(
                                 ui,
@@ -1162,8 +1169,8 @@ fn recording_page(ui: &mut egui::Ui, r: &mut Recording) {
 fn schedule_page(
     ui: &mut egui::Ui,
     entries: &mut Vec<lavmfx_core::schedule::Entry>,
-    next: &[Option<String>],
-    log: &[String],
+    (next, log): (&[Option<String>], &[String]),
+    msg: &mut String,
 ) {
     use lavmfx_core::schedule::{Action, Entry, WEEKDAYS};
     let pal = theme::pal(ui);
@@ -1192,9 +1199,12 @@ fn schedule_page(
                             .custom_formatter(|v, _| format!("{v:02}")),
                     );
                     ui.add_space(8.0);
-                    for (d, name) in WEEKDAYS.iter().enumerate() {
-                        ui.toggle_value(&mut e.days[d], *name);
-                    }
+                    // A one-date entry (from a calendar) ignores the weekdays.
+                    ui.add_enabled_ui(e.date.is_none(), |ui| {
+                        for (d, name) in WEEKDAYS.iter().enumerate() {
+                            ui.toggle_value(&mut e.days[d], *name);
+                        }
+                    });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui.small_button("×").on_hover_text("Remove").clicked() {
                             remove = Some(i);
@@ -1231,13 +1241,28 @@ fn schedule_page(
                         Action::Stop => {}
                     }
                 });
-                let when = match next.get(i) {
+                let mut when = match next.get(i) {
                     Some(Some(t)) => format!("Next: {t}"),
-                    Some(None) => "Never (switched off or no day ticked)".to_owned(),
+                    Some(None) => "Never (switched off, no day ticked or over)".to_owned(),
                     None => String::new(),
                 };
+                let mut extra: Vec<String> = Vec::new();
+                if !e.name.is_empty() {
+                    extra.push(e.name.clone());
+                }
+                match (&e.date, &e.from, &e.until) {
+                    (Some(d), ..) => extra.push(format!("only on {d}")),
+                    (None, Some(f), Some(u)) => extra.push(format!("{f} to {u}")),
+                    (None, Some(f), None) => extra.push(format!("from {f}")),
+                    (None, None, Some(u)) => extra.push(format!("until {u}")),
+                    _ => {}
+                }
+                if !extra.is_empty() {
+                    when = format!("{when} · {}", extra.join(" · "));
+                }
                 if !when.is_empty() {
-                    ui.add(egui::Label::new(RichText::new(when).small().weak()).truncate());
+                    ui.add(egui::Label::new(RichText::new(&when).small().weak()).truncate())
+                        .on_hover_text(when);
                 }
             });
         });
@@ -1246,8 +1271,38 @@ fn schedule_page(
     if let Some(i) = remove {
         entries.remove(i);
     }
-    if ui.button("+ Add").clicked() {
-        entries.push(Entry::default());
+    ui.horizontal(|ui| {
+        if ui.button("+ Add").clicked() {
+            entries.push(Entry::default());
+        }
+        if ui
+            .button("Import .ics…")
+            .on_hover_text(
+                "Each calendar event becomes an entry; its title says what to do: \
+                 Stop, Column 3, or Open /path/show.lavmfx",
+            )
+            .clicked()
+            && let Some(f) = rfd::FileDialog::new()
+                .set_title("Import a calendar")
+                .add_filter("Calendar", &["ics"])
+                .pick_file()
+        {
+            *msg = match std::fs::read_to_string(&f) {
+                Ok(text) => {
+                    let r = lavmfx_core::ics::import_local(&text);
+                    let mut m = format!("Imported {} event(s)", r.entries.len());
+                    if !r.skipped.is_empty() {
+                        m += &format!(", skipped {}:\n{}", r.skipped.len(), r.skipped.join("\n"));
+                    }
+                    entries.extend(r.entries);
+                    m
+                }
+                Err(e) => format!("Can't read {}: {e}", f.display()),
+            };
+        }
+    });
+    if !msg.is_empty() {
+        note(ui, msg);
     }
     heading(ui, "Fired");
     if log.is_empty() {
