@@ -223,6 +223,12 @@ pub struct LavmfxApp {
     link: Option<lavmfx_io::link::Link>,
     /// Last tempo tap (the TAP button flashes).
     tap_flash: Option<Instant>,
+    /// Beat detection: the input's onset count last frame; a beat this frame.
+    beat_seen: u64,
+    beat_now: bool,
+    /// Autopilot changes waiting for the next detected beat:
+    /// (layer, column, clip, beats after which it changes anyway).
+    beat_launch: Vec<(usize, usize, lavmfx_core::Id, f64)>,
     /// OSC in / out and the REST webserver.
     remote: remote::Remote,
 }
@@ -357,6 +363,9 @@ impl LavmfxApp {
             learn: None,
             link: None,
             tap_flash: None,
+            beat_seen: 0,
+            beat_now: false,
+            beat_launch: Vec::new(),
             remote: Default::default(),
             layer_drag: None,
             comp_picker: None,
@@ -4102,6 +4111,17 @@ impl LavmfxApp {
         });
         section(ui, "Autopilot", |ui| {
             widgets::autopilot_buttons(ui, layer, ids);
+            let mut on_beat = layer.autopilot_on_beat();
+            widgets::toggle(
+                ui,
+                &mut on_beat,
+                "On beat",
+                "Change on the next beat detected on the External FFT input instead of the next bar \
+                 (without a beat within a bar it changes anyway)",
+            );
+            if on_beat != layer.autopilot_on_beat() {
+                layer.set_autopilot_on_beat(ids, on_beat);
+            }
             ui.label(
                 RichText::new("Moves on when a clip has played its Loops (Clip panel › Autopilot).")
                     .weak()
@@ -4421,6 +4441,7 @@ impl eframe::App for LavmfxApp {
         // Global FFT threshold first; each drive's own Thresh comes after.
         let thr = self.prefs.audio.fft_threshold;
         widgets::set_fft_channels(self.audio.external_channels());
+        self.tick_beat();
         let gate = |s: &lavmfx_core::fft::Spectrum| lavmfx_core::fft::gate_spectrum(s, thr);
         self.comp.drive(&lavmfx_core::drive::DriveFrame {
             dt: self.last_dt,
@@ -4430,6 +4451,7 @@ impl eframe::App for LavmfxApp {
             external_channels: std::array::from_fn(|ch| gate(&self.audio.external_channel(ch))),
             composition: gate(&self.audio.composition()),
             layers: self.audio.layers(self.comp.layers.len()).iter().map(gate).collect(),
+            beat: self.beat_now,
         });
         prof::mark("drive");
         self.tick_playback();

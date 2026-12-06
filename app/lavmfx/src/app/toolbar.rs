@@ -189,6 +189,23 @@ impl LavmfxApp {
                 t.set(b);
                 self.clock.set_bpm(t.value);
             }
+            // Follow the tempo detected on the External FFT input.
+            let detected = match self.audio.detected_tempo() {
+                Some(d) => format!("detected now: {d:.1} BPM"),
+                None if self.audio_input_off() => "no FFT input: choose one in the External FFT panel".into(),
+                None => "no steady beat detected yet".into(),
+            };
+            let before = self.prefs.audio.follow_tempo;
+            widgets::toggle_box(
+                ui,
+                &mut self.prefs.audio.follow_tempo,
+                "AUTO",
+                &format!("Follow the tempo detected on the External FFT input ({detected})"),
+                vec2(40.0, H),
+            );
+            if self.prefs.audio.follow_tempo != before {
+                self.prefs_dirty = Some(Instant::now());
+            }
             let rs = btn(ui, "RESYNC", "Restart the beat at bar 1");
             super::shortcuts::learn_target(
                 ui,

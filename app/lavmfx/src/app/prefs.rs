@@ -85,6 +85,8 @@ pub struct Audio {
     pub smpte_inputs: [SmpteInput; 2],
     /// Delay compensation per input, in frames (SMPTE panel).
     pub smpte_delay: [f64; 2],
+    /// The composition tempo follows the tempo detected on the External FFT input.
+    pub follow_tempo: bool,
 }
 
 /// Where an SMPTE input's timecode comes from.
@@ -122,6 +124,7 @@ impl Default for Audio {
             smpte_fps: Default::default(),
             smpte_inputs: Default::default(),
             smpte_delay: [0.0; 2],
+            follow_tempo: false,
         }
     }
 }
