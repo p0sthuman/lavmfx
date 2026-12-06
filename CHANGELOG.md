@@ -3,6 +3,35 @@
 What changed in each LAVMFX release. Downloads are on the
 [Releases](https://github.com/p0sthuman/lavmfx/releases) page.
 
+## 0.3.1 (pre-release)
+
+A small update to 0.3.0: compositions reopen as you left them, clips get
+in / out points, and some fixes for parameter cues.
+
+### Added
+
+- **Saved compositions reopen as you left them**: which panel sections and
+  effects are folded or open, the selected clip, layer and group, and the
+  timeline's zoom.
+- **Clip in / out points**: drag the handles at the ends of the Clip panel's
+  Transport bar to play only part of the file (double-click resets). Every
+  play mode stays between them; BPM Sync fits the trimmed part into its
+  beats.
+- **Slice Chase › Cycle**: a chase effect can step through your saved
+  sequences; Cycle Pos picks one and can be driven by the timeline, BPM,
+  beat or FFT like any parameter.
+
+### Changed
+
+- Clicking anywhere on a layer's header, one of its clips or the Clip panel
+  selects that layer.
+
+### Fixed
+
+- Parameter cues bring back effects you bypassed by hand during the show.
+- Parameter cue AUTO: after RESYNC the "next in" countdown starts again from
+  bar 1 instead of jumping up and coming late.
+
 ## 0.3.0 (pre-release)
 
 The biggest release so far: a show timeline, parameter cues, 3D object
