@@ -46,6 +46,11 @@ pub struct Composition {
     #[serde(default, skip_serializing_if = "crate::showcues::CueList::is_empty")]
     pub cuelist: crate::showcues::CueList,
 
+    /// Show timeline: media on tracks against show time (not part of the
+    /// REST schema).
+    #[serde(default, skip_serializing_if = "crate::timeline::Timeline::is_empty")]
+    pub timeline: crate::timeline::Timeline,
+
     /// Id source for new objects. Not part of the REST schema; the REST
     /// layer (M7) serialises a view without it.
     #[serde(default)]

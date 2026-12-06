@@ -38,6 +38,7 @@ pub mod schedule;
 pub mod showcues;
 pub mod sources;
 pub mod timecode;
+pub mod timeline;
 pub mod transport;
 pub mod trigger;
 

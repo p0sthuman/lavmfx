@@ -255,6 +255,7 @@ pub fn edit_values(comp: &Composition) -> HashMap<String, serde_json::Value> {
     if let Some(m) = v.as_object_mut() {
         m.remove("decks");
         m.remove("cuelist");
+        m.remove("timeline");
     }
     let mut out = HashMap::new();
     control::walk_params(&v, "/composition".to_owned(), &mut |path, p| {

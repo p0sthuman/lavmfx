@@ -101,7 +101,7 @@ hardware). Ask, record the answer under the step, then go.
 - [x] 17c Control: MIDI / OSC / REST / MCP recall; cue list stepping (GO / back).
 
 ### 18. Show timeline
-- [ ] 18a Design doc `docs/timeline.md` (model, engine, UI sketch) for the user to read; model types + serde (`crates/core/src/` new `timeline.rs`): tracks → clips (start, length, source = file / grid clip / source, in point, speed, fade in / out). Tests.
+- [x] (2026-12-06, `feat/18a-timeline-model`; `crates/core/src/timeline.rs`: `Timeline { tracks, source Internal / Smpte / Beats, offset, region, looping, next_id }` in `Composition.timeline` (saved only when it has tracks, left out of the REST view and cue recording, `sanitize` on load), `Track { layer: Option<layer id>, mute, clips }` sorted by start, `TlClip { source File / Grid(clip id) / Generator, start, length, in_point, speed, fade_in, fade_out }`; `Track::at` (≤ 2 clips while they overlap = crossfade), gain, move / trim start (in point follows) / trim end / split, `wrap`, `snap`. Two open questions for the user at the end of `docs/timeline.md`) 18a Design doc `docs/timeline.md` (model, engine, UI sketch) for the user to read; model types + serde (`crates/core/src/` new `timeline.rs`): tracks → clips (start, length, source = file / grid clip / source, in point, speed, fade in / out). Tests.
 - [ ] 18b Engine: timeline time drives layers (reuse `Playback` with external time like `smpte_time`); transport (play / stop / loop region); SMPTE / Link as time source.
 - [ ] 18c Timeline panel (egui painter in `widgets.rs` style): tracks, zoom / scroll, drag, trim, snapping to beats.
 - [ ] 18d Parameter-animation clips: keyframes + curves bound to control addresses (reuses 17a's addressing). Tests: curve evaluation.

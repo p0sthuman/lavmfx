@@ -56,6 +56,7 @@ pub fn from_str(s: &str) -> Result<Composition> {
     let mut comp = file.composition;
     comp.align_options();
     comp.ensure_master_ids();
+    comp.timeline.sanitize();
     Ok(comp)
 }
 
@@ -104,6 +105,23 @@ mod tests {
         let c = Composition::new("File", 3, 4);
         let s = to_string(&c).unwrap();
         assert_eq!(from_str(&s).unwrap(), c);
+    }
+
+    #[test]
+    fn timeline_saved_only_when_used() {
+        use lavmfx_core::timeline::{TlClip, TlSource};
+        let mut c = Composition::new("File", 1, 1);
+        assert!(!to_string(&c).unwrap().contains("\"timeline\""));
+        let t = c.timeline.add_track(Some(c.layers[0].id));
+        c.timeline.add_clip(
+            t,
+            TlClip {
+                source: TlSource::File("show.mov".into()),
+                ..TlClip::default()
+            },
+        );
+        let back = from_str(&to_string(&c).unwrap()).unwrap();
+        assert_eq!(back.timeline, c.timeline);
     }
 
     #[test]
