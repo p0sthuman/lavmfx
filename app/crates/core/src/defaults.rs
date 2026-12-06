@@ -246,6 +246,7 @@ impl Composition {
             cuelist: Default::default(),
             timeline: Default::default(),
             dmx: Vec::new(),
+            view_state: Default::default(),
             ids,
         };
         c.decks.push(Deck::new(&mut c.ids, "Deck 1"));
@@ -416,6 +417,7 @@ impl Clip {
             thumbnail: None,
             autopilot: None,
             cues: Vec::new(),
+            trim: None,
         }
     }
 }

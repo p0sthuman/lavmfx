@@ -89,6 +89,12 @@ When a check needs sound, start at a low volume.
   - Add, jump to, rename and move cue points.
   - Jump while the clip plays backward or is paused.
   - On a clip that isn't playing, a jump starts it at that cue.
+- **In / out points** (Clip › Transport, the handles at the bar's ends):
+  - Drag both in while the clip plays: Loop, Bounce, Play Once, Random and
+    backward play stay between them; the sound follows.
+  - BPM Sync: the trimmed part fills the beats.
+  - Save, reopen, undo; double-click a handle to reset it.
+  - Loop Crossfade on a trimmed clip loops without the crossfade.
 - **Live fixture channels** (Advanced Output › DMX fixture › Live Channels):
   with a real fixture that has plain channels (dimmer, strobe, pan / tilt),
   move them from the sliders, a timeline lane and a parameter cue, and check
@@ -100,9 +106,18 @@ When a check needs sound, start at a low volume.
   - Try it on a real object with a projector: line the picture up with the
     Object and Projector rows, then calibrate it with Pick on canvas (6 or
     more points spread over the object) and report the error it shows.
+- **Reopening a saved composition:** fold and open sections in the
+  Composition, Layer, Group and Clip panels and in effects (also Transform's
+  Scale / Rotation / Anchor), select a clip, zoom the timeline, save, close
+  the app and open the file again: everything looks as it was. Folding alone
+  doesn't mark the composition as unsaved, and Undo doesn't unfold anything.
 - **Wheel on horizontal scroll bars:** with the pointer on the bottom scroll
   bar of the clip grid or a panel, the wheel scrolls sideways. Also with a
   touchpad.
+- **Slice Chase › Cycle:** save three or more sequences, turn Cycle on
+  in a chase effect and drive Cycle Pos (P menu ›
+  Timeline over 16 beats, or BPM / Beat / FFT): the effect steps through
+  the sequences. Older compositions open with the two new parameters off.
 - **Show timeline** (View › Panels › Timeline):
   - Build a show of a few minutes from files, grid clips and generators on
     two or three tracks, with fades and overlaps; save, reopen and play it.
@@ -127,6 +142,9 @@ When a check needs sound, start at a low volume.
   - Ask an AI assistant (MCP) to build a short show on the timeline and
     play it; the panel shows its edits, and Ctrl+Z undoes them.
 - **Parameter cues:**
+  - Record a cue that changes an effect's values (REC), bypass that effect
+    by hand, then recall the cue: the effect comes back on. The same for
+    clip effects and audio effects.
   - Record with REC, then press GO with a fade. On a big composition (1000+
     clips) the frame rate should hold while REC is armed and during the fade.
   - Ctrl+Z undoes a whole recall in one step.
@@ -137,6 +155,8 @@ When a check needs sound, start at a low volume.
     order (back to the first after the last), Reverse (back to the last
     before the first) and Random (never the same cue twice in a row), and
     change the number of bars while it runs.
+  - Hit RESYNC while AUTO runs: "next in" starts again from the full
+    number of bars and the cues keep coming on that new grid.
   - `/composition/cuelist/go` and `/composition/cuelist/auto` work over OSC
     and REST, and AUTO can be learnt to a MIDI pad.
   - The cue list survives save and reopen.

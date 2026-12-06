@@ -891,6 +891,8 @@ impl LavmfxApp {
         // Keep what isn't undone: the deck on view and the tempo.
         c.select_deck(self.comp.active_deck());
         c.tempo_controller = self.comp.tempo_controller.clone();
+        // The panels' look isn't undone either.
+        c.view_state = std::mem::take(&mut self.comp.view_state);
         self.comp = c;
         self.reconcile_layers(old_layers);
         self.launch_queue.clear();

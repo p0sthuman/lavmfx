@@ -53,6 +53,10 @@ pub struct Playback {
     overlap: Overlap,
     /// Folder clip: its playlist and the decoders of its items.
     pub folder: Option<FolderPlay>,
+    /// In / out points the playhead runs between: (start, length) in file
+    /// seconds, None = the whole file. With them [`Self::head`] counts from
+    /// the start, and every wrap seeks.
+    span: Option<(f64, f64)>,
 }
 
 /// Folder clip playback: the playing item is this `Playback`'s player; the
@@ -208,6 +212,7 @@ impl Playback {
             native_bc: false,
             overlap: Overlap::default(),
             folder: None,
+            span: None,
         };
         let u = pb.head.unwrapped(pb.duration());
         if u > 0.0
@@ -241,6 +246,7 @@ impl Playback {
             native_bc: false,
             overlap: Overlap::default(),
             folder: None,
+            span: None,
         }
     }
 
@@ -260,7 +266,56 @@ impl Playback {
 
     /// Position within the file, 0..duration.
     pub fn offset(&self) -> f64 {
-        self.head.pos
+        self.span.map_or(0.0, |(lo, _)| lo) + self.head.pos
+    }
+
+    /// The part of the file that plays, from the clip's in / out points:
+    /// (start, length). None = the whole file (always for folder and live clips).
+    fn region(&self) -> Option<(f64, f64)> {
+        if self.folder.is_some() || self.live_src.is_some() {
+            return None;
+        }
+        self.settings.trim.and_then(|t| t.span(self.duration()))
+    }
+
+    /// Start and length the playhead runs over now.
+    fn head_range(&self) -> (f64, f64) {
+        self.span.unwrap_or((0.0, self.duration()))
+    }
+
+    /// Decoder position of the playhead.
+    fn file_at(&self) -> f64 {
+        match self.span {
+            Some((lo, _)) => lo + self.head.pos,
+            None => self.head.unwrapped(self.duration()),
+        }
+    }
+
+    /// Settings the playhead runs by: a trimmed clip loops without the
+    /// crossfade (its second decoder reads the whole file).
+    fn head_settings(&self) -> TransportSettings {
+        let mut s = self.settings;
+        if s.mode == PlayMode::LoopCrossfade && self.span.is_some() {
+            s.mode = PlayMode::Loop;
+        }
+        s
+    }
+
+    /// The in / out points moved: keep the file position where it still
+    /// plays. True when the decoder has to seek.
+    fn follow_region(&mut self) -> bool {
+        let now = self.region();
+        if now == self.span {
+            return false;
+        }
+        let file = self.offset();
+        let (lo, len) = now.unwrap_or((0.0, self.duration()));
+        let pos = (file - lo).clamp(0.0, len);
+        let seek = (lo + pos - file).abs() > 1e-9 || self.head.lap != 0;
+        self.span = now;
+        self.head.pos = pos;
+        self.head.lap = 0;
+        seek
     }
 
     /// Make this a folder clip's playback: scans `dir` and plays its files.
@@ -480,7 +535,15 @@ impl Playback {
     /// Advance by `dt` seconds of composition time.
     pub fn tick(&mut self, dt: f64) -> Tick {
         self.tick_folder(dt);
+        if self.follow_region() && !self.scrubbing {
+            let at = self.file_at();
+            if let Some(p) = &mut self.player {
+                p.seek(at);
+            }
+        }
         let dur = self.duration();
+        let (_, len) = self.head_range();
+        let settings = self.head_settings();
         // Random: wait for the last jump's frame before the next jump, or a
         // slow (long-GOP) decoder never finishes one.
         let waiting = self.settings.mode == PlayMode::Random && self.player.as_ref().is_some_and(Player::seek_pending);
@@ -492,17 +555,21 @@ impl Playback {
             let frame = self.frame_secs();
             let lap_before = self.head.lap;
             let motion = match (self.settings.smpte, self.smpte_time) {
-                (None, _) => self.head.advance(dt, dur, &self.settings, frame),
-                (Some(_), Some(t)) => self.head.follow(t, dur, &self.settings, frame),
+                (None, _) => self.head.advance(dt, len, &settings, frame),
+                (Some(_), Some(t)) => self.head.follow(t, len, &settings, frame),
                 (Some(_), None) => Motion::Hold,
             };
             let swapped = self.swap_at_wrap(lap_before);
             if swapped {
                 carry = self.overlap.frame.take();
             }
-            let at = self.head.unwrapped(dur);
+            let at = self.file_at();
+            let wrapped = self.span.is_some() && self.head.lap != lap_before;
             match (motion, &mut self.player) {
                 (Motion::Ended, _) => return Tick::Ended,
+                // Past the out point: back to the in point (the decoder
+                // would read on to the file's end).
+                (Motion::Forward, Some(p)) if wrapped => p.seek(at),
                 (Motion::Seek, _) if swapped => {}
                 // Random jumps: drop frames of earlier jumps. Backward/bounce
                 // steps: an older nearby frame beats showing nothing.
@@ -523,11 +590,12 @@ impl Playback {
             };
         }
         self.tick_overlap(dur);
+        let at = self.file_at();
         let Some(player) = &mut self.player else {
             self.shown.tick();
             return Tick::Nothing;
         };
-        match player.update(self.head.unwrapped(dur)) {
+        match player.update(at) {
             Some(f) => {
                 self.shown.tick();
                 Tick::Frame(Arc::new(f))
@@ -544,7 +612,7 @@ impl Playback {
         if self.live_src.is_some() || self.scrubbing {
             return true;
         }
-        let at = self.head.unwrapped(self.duration());
+        let at = self.file_at();
         self.player.as_mut().is_none_or(|p| p.caught_up(at))
     }
 
@@ -552,7 +620,7 @@ impl Playback {
     /// least a frame).
     pub fn overlap_secs(&self) -> f64 {
         let xf = crossfade_len(self.settings.crossfade, self.duration());
-        if self.settings.mode == PlayMode::LoopCrossfade && xf >= self.frame_secs() {
+        if self.head_settings().mode == PlayMode::LoopCrossfade && xf >= self.frame_secs() {
             xf
         } else {
             0.0
@@ -568,7 +636,7 @@ impl Playback {
     /// other end, its share 0..1). Audio mixes by this.
     pub fn overlap_head(&self) -> Option<(f64, f64)> {
         self.head
-            .crossfade_head(self.duration(), &self.settings, self.frame_secs())
+            .crossfade_head(self.duration(), &self.head_settings(), self.frame_secs())
     }
 
     /// Video mix of the overlap: its share 0..1 once its decoder has a
@@ -707,9 +775,10 @@ impl Playback {
 
     /// Jump to `offset` seconds within the file.
     pub fn scrub_to(&mut self, offset: f64) {
-        let dur = self.duration();
-        self.head.jump(offset, dur);
-        let at = self.head.unwrapped(dur);
+        self.follow_region();
+        let (lo, len) = self.head_range();
+        self.head.jump(offset - lo, len);
+        let at = self.file_at();
         if let Some(p) = &mut self.player {
             p.seek(at);
         }
@@ -719,7 +788,7 @@ impl Playback {
     pub fn step(&mut self, n: i32) {
         let fd = self.frame_secs();
         // Snap to the frame grid so repeated steps don't drift.
-        let f = ((self.head.pos / fd).round() + n as f64).max(0.0);
+        let f = ((self.offset() / fd).round() + n as f64).max(0.0);
         let last = ((self.duration() / fd).ceil() - 1.0).max(0.0);
         self.scrub_to(f.min(last) * fd);
     }
@@ -1065,6 +1134,39 @@ mod sim {
         assert!((pb.offset() - 0.5).abs() < 1e-6, "{}", pb.offset());
         pb.step(3);
         assert!((pb.offset() - (0.5 + 3.0 / 60.0)).abs() < 1e-3);
+    }
+
+    #[test]
+    fn trimmed_clip_plays_between_in_and_out() {
+        use lavmfx_core::transport::Trim;
+        let slot = Slot {
+            deck: 0,
+            layer: 0,
+            col: 0,
+            clip: 1,
+        };
+        let mut pb = Playback::without_file(slot, 10.0, 0.0);
+        pb.settings.mode = PlayMode::Loop;
+        pb.settings.trim = Some(Trim { start: 2.0, end: 4.0 });
+        pb.tick(0.5); // starts at the in point
+        assert!((pb.offset() - 2.5).abs() < 1e-6, "{}", pb.offset());
+        pb.tick(2.0); // past the out point: back from the in point
+        assert!((pb.offset() - 2.5).abs() < 1e-6, "{}", pb.offset());
+        pb.scrub_to(9.0); // a jump outside stays inside
+        assert!((pb.offset() - 4.0).abs() < 1e-6, "{}", pb.offset());
+        // Moving the out point keeps the file position where it still plays.
+        pb.scrub_to(3.0);
+        pb.settings.trim = Some(Trim { start: 2.0, end: 8.0 });
+        pb.tick(1.0);
+        assert!((pb.offset() - 4.0).abs() < 1e-6, "{}", pb.offset());
+        // Untrimmed again: the whole file.
+        pb.settings.trim = None;
+        pb.tick(5.0);
+        assert!((pb.offset() - 9.0).abs() < 1e-6, "{}", pb.offset());
+        pb.settings.mode = PlayMode::OnceClear;
+        pb.settings.trim = Some(Trim { start: 1.0, end: 3.0 });
+        pb.scrub_to(2.0);
+        assert!(matches!(pb.tick(1.5), Tick::Ended));
     }
 
     #[test]

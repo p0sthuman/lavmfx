@@ -550,6 +550,12 @@ pub fn is_chase(name: &str) -> bool {
 /// The Sequence choice's first option: every slice, one per step.
 pub const ALL_SLICES: &str = "All Slices";
 pub const SEQUENCE_KEY: &str = "Sequence";
+/// Switch: the sequence comes from [`CYCLE_POSITION_KEY`] instead of the
+/// Sequence choice.
+pub const CYCLE_KEY: &str = "Cycle";
+/// 0..1 over the saved sequences (each gets an equal share), so a drive,
+/// timeline lane, cue or controller can step through them.
+pub const CYCLE_POSITION_KEY: &str = "Cycle Pos";
 /// Event params (buttons).
 pub const EVENT_KEYS: [&str; 4] = ["Next", "Previous", "Blast", "Reset"];
 
@@ -560,17 +566,33 @@ pub fn sequence_options(setup: &ChaseSetup) -> Vec<&str> {
         .collect()
 }
 
-/// Name of the sequence an effect plays.
-pub fn effect_sequence(e: &VideoEffect) -> &str {
+/// Name of the sequence an effect plays: with Cycle on, the saved sequence
+/// at its Cycle Pos, else its Sequence choice.
+pub fn effect_sequence<'a>(setup: &'a ChaseSetup, e: &'a VideoEffect) -> &'a str {
+    let cycling = matches!(e.params.get(CYCLE_KEY), Some(Param::Bool(b)) if b.value);
+    if cycling && !setup.sequences.is_empty() {
+        let pos = match e.params.get(CYCLE_POSITION_KEY) {
+            Some(Param::Range(r)) => r.value,
+            _ => 0.0,
+        };
+        return setup.sequences[cycle_index(pos, setup.sequences.len())].name.as_str();
+    }
     match e.params.get(SEQUENCE_KEY) {
         Some(Param::Choice(c)) => c.value.as_str(),
         _ => ALL_SLICES,
     }
 }
 
+/// Which of `n` sequences a Cycle Pos (0..1) picks: equal shares, the
+/// last one up to and including 1.
+pub fn cycle_index(pos: f64, n: usize) -> usize {
+    let pos = if pos.is_finite() { pos.clamp(0.0, 1.0) } else { 0.0 };
+    ((pos * n as f64) as usize).min(n.saturating_sub(1))
+}
+
 /// The steps an effect plays.
 pub fn effect_steps(setup: &ChaseSetup, e: &VideoEffect, slices: &[SliceInfo]) -> Vec<Vec<usize>> {
-    match setup.get(effect_sequence(e)) {
+    match setup.get(effect_sequence(setup, e)) {
         Some(s) => s.resolve(slices),
         None => Rule::default().steps(slices),
     }
@@ -636,8 +658,10 @@ impl Composition {
     pub fn sync_chase(&mut self, renamed: Option<(&str, &str)>) {
         let names: Vec<String> = sequence_options(&self.chase).into_iter().map(str::to_owned).collect();
         let opts: Vec<&str> = names.iter().map(String::as_str).collect();
+        let mut ids = std::mem::take(&mut self.ids);
         for chain in chains_mut(self) {
             for e in chain.iter_mut().filter(|e| is_chase(&e.name)) {
+                add_cycle_params(e, &mut ids);
                 if let Some(Param::Choice(c)) = e.params.get_mut(SEQUENCE_KEY) {
                     if let Some((old, new)) = renamed
                         && c.value == old
@@ -649,7 +673,31 @@ impl Composition {
                 }
             }
         }
+        self.ids = ids;
     }
+}
+
+/// Effects saved before Cycle existed get its two params, under
+/// Sequence (off, position 0: they play as before).
+fn add_cycle_params(e: &mut VideoEffect, ids: &mut crate::IdGen) {
+    use crate::param::{BoolParam, DisplayUnits, ParameterView, RangeParam};
+    if e.params.contains_key(CYCLE_KEY) {
+        return;
+    }
+    let at = e.params.get_index_of(SEQUENCE_KEY).map_or(e.params.len(), |i| i + 1);
+    let pos = RangeParam::new(ids.alloc(), 0.0, 1.0, 0.0).with_view(ParameterView {
+        suffix: Some(" %".into()),
+        multiplier: Some(100.0),
+        display_units: Some(DisplayUnits::Percent),
+        ..ParameterView::default()
+    });
+    e.params.shift_insert(
+        at,
+        CYCLE_KEY.to_owned(),
+        Param::Bool(BoolParam::new(ids.alloc(), false)),
+    );
+    e.params
+        .shift_insert(at + 1, CYCLE_POSITION_KEY.to_owned(), Param::Range(pos));
 }
 
 // ------------------------------------------------------------------ engine
@@ -1701,6 +1749,85 @@ mod tests {
         comp.chase.sequences.clear();
         comp.sync_chase(None);
         assert_eq!(choice(&comp).1, ALL_SLICES, "deleted → All Slices");
+    }
+
+    #[test]
+    fn cycle_position_splits_evenly() {
+        assert_eq!(cycle_index(0.0, 4), 0);
+        assert_eq!(cycle_index(0.24, 4), 0);
+        assert_eq!(cycle_index(0.25, 4), 1);
+        assert_eq!(cycle_index(0.74, 4), 2);
+        assert_eq!(cycle_index(1.0, 4), 3, "the end is the last one");
+        assert_eq!(cycle_index(7.0, 4), 3);
+        assert_eq!(cycle_index(-1.0, 4), 0);
+        assert_eq!(cycle_index(f64::NAN, 4), 0);
+        assert_eq!(cycle_index(0.9, 1), 0);
+    }
+
+    #[test]
+    fn cycling_picks_saved_sequences() {
+        let mut comp = Composition::new("T", 1, 1);
+        comp.add_effect(crate::effects::FxTarget::Composition, "SliceChaseWipe", None)
+            .unwrap();
+        for n in ["A", "B", "C"] {
+            comp.chase.sequences.push(Sequence {
+                name: n.into(),
+                ..Default::default()
+            });
+        }
+        comp.sync_chase(None);
+        let set = |c: &mut Composition, cycle: bool, pos: f64| {
+            let e = &mut c.video.as_mut().unwrap().effects[0];
+            if let Some(Param::Bool(b)) = e.params.get_mut(CYCLE_KEY) {
+                b.value = cycle;
+            }
+            if let Some(Param::Range(r)) = e.params.get_mut(CYCLE_POSITION_KEY) {
+                r.value = pos;
+            }
+        };
+        let playing = |c: &Composition| effect_sequence(&c.chase, &c.video.as_ref().unwrap().effects[0]).to_owned();
+        assert_eq!(playing(&comp), ALL_SLICES, "off: the Sequence choice");
+        set(&mut comp, true, 0.0);
+        assert_eq!(playing(&comp), "A");
+        set(&mut comp, true, 0.5);
+        assert_eq!(playing(&comp), "B");
+        set(&mut comp, true, 1.0);
+        assert_eq!(playing(&comp), "C");
+        set(&mut comp, false, 1.0);
+        assert_eq!(playing(&comp), ALL_SLICES);
+        comp.chase.sequences.clear();
+        set(&mut comp, true, 0.5);
+        assert_eq!(playing(&comp), ALL_SLICES, "nothing saved: every slice");
+    }
+
+    #[test]
+    fn old_effects_get_cycle_params() {
+        let mut comp = Composition::new("T", 1, 1);
+        comp.add_effect(crate::effects::FxTarget::Composition, "SliceChaseSequencer", None)
+            .unwrap();
+        let params = |c: &mut Composition| c.video.as_mut().unwrap().effects[0].params.clone();
+        let fresh: Vec<String> = params(&mut comp).keys().cloned().collect();
+        let i = fresh.iter().position(|k| k == SEQUENCE_KEY).unwrap();
+        assert_eq!(
+            fresh[i + 1..i + 3],
+            [CYCLE_KEY, CYCLE_POSITION_KEY],
+            "new effects have them"
+        );
+        // A file from before: without them.
+        let e = &mut comp.video.as_mut().unwrap().effects[0];
+        e.params.shift_remove(CYCLE_KEY);
+        e.params.shift_remove(CYCLE_POSITION_KEY);
+        comp.sync_chase(None);
+        let back: Vec<String> = params(&mut comp).keys().cloned().collect();
+        assert_eq!(back, fresh, "added back, under Sequence");
+        let ids: Vec<u64> = params(&mut comp)
+            .values()
+            .filter_map(|p| serde_json::to_value(p).ok()?.get("id")?.as_u64())
+            .collect();
+        let unique: std::collections::HashSet<_> = ids.iter().collect();
+        assert_eq!(unique.len(), ids.len(), "fresh ids");
+        comp.sync_chase(None);
+        assert_eq!(params(&mut comp).len(), fresh.len(), "added once");
     }
 
     #[test]

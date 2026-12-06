@@ -44,6 +44,7 @@ pub mod timeline;
 pub mod timeline_api;
 pub mod transport;
 pub mod trigger;
+pub mod viewstate;
 
 pub use clock::Clock;
 pub use id::{Id, IdGen};

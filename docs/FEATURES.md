@@ -34,6 +34,10 @@ Status words used below:
 - **Cue points** in a clip: named marks on the timeline. You can jump to the
   previous or next mark, set a mark at the playhead, and learn marks to MIDI,
   keys, OSC, REST and MCP. *new*
+- **In / out points** in a clip: drag the handles at the ends of the Transport
+  bar to play only part of the file; every play mode stays inside them, and
+  BPM Sync fits that part into its beats. Double-click a handle to reset it.
+  *new*
 - **Folder clip**: plays every file in a folder, ordered by name (natural
   order), date or random. It watches the folder, so new files join while it
   plays. Prev / Next buttons skip files. *new*
@@ -114,6 +118,9 @@ Status words used below:
   are made by hand on a map. They step on the beat, by time, on FFT hits or
   by button. Six effects play them: Sequencer, Wipe, Runner, Tiles, Sample and
   Delay. *built; being tuned*
+  - **Cycle**: an effect can step through the saved sequences; its
+    Cycle Pos picks one, and can be driven like any parameter
+    (timeline, BPM, beat, FFT), put on a timeline lane or in a cue. *new*
 
 ## DMX and pixel mapping
 
@@ -183,6 +190,9 @@ Status words used below:
 - Themes: accent, background, panel and text colours, light or dark, and a
   UI scale. *stable*
 - Long labels end in "…" and show their full text on hover.
+- **A saved composition reopens as you left it**: folded and open panel
+  sections (effects, Transform groups, Transport, Video, Audio…), the
+  selected clip, layer and group, and the timeline's zoom. *new*
 
 ## Platforms and packages
 

@@ -500,6 +500,7 @@ pub fn owner_json(comp: &Composition, sel: &Selection, address: &str) -> Option<
         m.remove("cuelist");
         m.remove("timeline");
         m.remove("dmx");
+        m.remove("view_state");
     }
     Some(v)
 }

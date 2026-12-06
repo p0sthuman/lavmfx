@@ -533,6 +533,8 @@ pub fn transform_block(ui: &mut egui::Ui, comp: &mut Composition, target: FxTarg
         for (group, keys, main) in groups {
             let gid = ui.make_persistent_id(("transform-group", &salt, group));
             let mut st = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), gid, false);
+            let fold = ("transform-group", &salt, group);
+            super::widgets::load_fold(ui, &fold, &mut st, false);
             let open = st.is_open();
             ui.horizontal(|ui| {
                 st.show_toggle_button(ui, egui::collapsing_header::paint_default_icon);
@@ -546,6 +548,7 @@ pub fn transform_block(ui: &mut egui::Ui, comp: &mut Composition, target: FxTarg
                     });
                 }
             });
+            super::widgets::store_fold(ui, &fold, st.is_open(), false);
             st.store(ui.ctx());
             if open {
                 ui.indent(gid, |ui| {

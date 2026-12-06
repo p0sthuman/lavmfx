@@ -166,6 +166,14 @@ impl Default for AutoPlay {
     }
 }
 
+/// Auto's next recall after the beat jumped back to `beats`: the next
+/// multiple of `every` beats counted from bar 1, so after a resync the cues
+/// fall every `every` beats from the new bar 1 again.
+pub fn auto_realign(beats: f64, every: f64) -> f64 {
+    let every = every.max(1.0);
+    ((beats.max(0.0) / every).floor() + 1.0) * every
+}
+
 /// The cue Auto recalls next among `n`: in order after `current` (wrapping;
 /// the first when none was recalled), backward with `reverse` (wrapping to
 /// the last; the last first), or with `random` any other one, picked by `seed`.
@@ -218,12 +226,16 @@ impl CueList {
     }
 }
 
-/// Current values of `addresses` (those that can be read and stored).
+/// Current values of `addresses` (those that can be read and stored). An
+/// effect with any parameter among them also gets its bypass stored, so
+/// recalling the cue turns the effect back on (or off) as it was, even when
+/// it was bypassed by hand since.
 pub fn capture(comp: &mut Composition, sel: &Selection, addresses: &[String]) -> Vec<CueEntry> {
+    let addresses = with_effect_bypass(addresses);
     // One read per owner, not per address (a base look reads thousands).
-    control::read_many(comp, sel, addresses)
+    control::read_many(comp, sel, &addresses)
         .into_iter()
-        .zip(addresses)
+        .zip(&addresses)
         .filter_map(|(v, a)| {
             Some(CueEntry {
                 address: a.clone(),
@@ -231,6 +243,30 @@ pub fn capture(comp: &mut Composition, sel: &Selection, addresses: &[String]) ->
             })
         })
         .collect()
+}
+
+/// `addresses` plus the bypass of every effect they reach into (once each).
+fn with_effect_bypass(addresses: &[String]) -> Vec<String> {
+    let mut out = addresses.to_vec();
+    let mut seen: std::collections::HashSet<&str> = addresses.iter().map(String::as_str).collect();
+    let extra: Vec<String> = addresses.iter().filter_map(|a| effect_bypass_address(a)).collect();
+    for b in &extra {
+        if seen.insert(b.as_str()) {
+            out.push(b.clone());
+        }
+    }
+    out
+}
+
+/// The bypass address of the effect a parameter address belongs to:
+/// `…/video/effects/blur/params/blur` → `…/video/effects/blur/bypassed`
+/// (audio effects too). `None` outside effects.
+fn effect_bypass_address(address: &str) -> Option<String> {
+    const EFFECTS: &str = "/effects/";
+    let i = address.rfind(EFFECTS)? + EFFECTS.len();
+    let effect = &address[i..];
+    let end = effect.find('/')?;
+    (effect[end..] != *"/bypassed").then(|| format!("{}{}/bypassed", &address[..i], &effect[..end]))
 }
 
 /// Value types a cue stores (names and other text, and events, aren't looks).
@@ -365,6 +401,15 @@ impl Fade {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn auto_realigns_after_resync() {
+        // 8 bars = 32 beats: just after a resync the next recall is at bar 9.
+        assert_eq!(auto_realign(0.0, 32.0), 32.0);
+        assert_eq!(auto_realign(0.4, 32.0), 32.0);
+        assert_eq!(auto_realign(40.0, 32.0), 64.0);
+        assert_eq!(auto_realign(-3.0, 32.0), 32.0);
+    }
+
     use super::*;
 
     #[test]
@@ -545,5 +590,55 @@ mod tests {
         assert_eq!(back.cuelist, list);
         let empty = serde_json::to_string(&comp()).unwrap();
         assert!(!empty.contains("cuelist"), "not saved when empty");
+    }
+
+    #[test]
+    fn effect_bypass_address_of_params() {
+        let a = |s: &str| effect_bypass_address(s);
+        assert_eq!(
+            a("/composition/layers/1/video/effects/blur/params/blur").as_deref(),
+            Some("/composition/layers/1/video/effects/blur/bypassed")
+        );
+        assert_eq!(
+            a("/composition/layers/2/clips/3/audio/effects/lowpass/params/cutoff").as_deref(),
+            Some("/composition/layers/2/clips/3/audio/effects/lowpass/bypassed")
+        );
+        assert_eq!(a("/composition/layers/1/video/effects/blur/bypassed"), None);
+        assert_eq!(a("/composition/layers/1/video/opacity"), None);
+    }
+
+    #[test]
+    fn cues_bring_back_effects_bypassed_by_hand() {
+        use crate::effects::FxTarget;
+        let mut c = comp();
+        c.add_effect(FxTarget::Layer(0), "Blur", None).unwrap();
+        let sel = Selection::default();
+        let amount = "/composition/layers/1/video/effects/blur/params/blur";
+        // REC: only the blur amount was edited.
+        let look = capture(&mut c, &sel, &[amount.into()]);
+        assert!(
+            look.iter()
+                .any(|e| e.address.ends_with("/blur/bypassed") && e.value == CueValue::Bool(false)),
+            "the effect's bypass goes with its values: {look:?}"
+        );
+        let i = c.cuelist.add(look);
+        let cue = c.cuelist.cues[i].clone();
+        // Live: the effect is bypassed by hand.
+        let blur = |c: &mut Composition| c.effects_mut(FxTarget::Layer(0)).unwrap().last_mut().unwrap().clone();
+        c.effects_mut(FxTarget::Layer(0))
+            .unwrap()
+            .last_mut()
+            .unwrap()
+            .bypassed
+            .as_mut()
+            .unwrap()
+            .value = true;
+        assert!(blur(&mut c).is_bypassed());
+        // Recalling the cue turns it back on.
+        Fade::start(&mut c, &sel, &cue);
+        assert!(!blur(&mut c).is_bypassed());
+        // A cue without effect values leaves effects alone.
+        let look = capture(&mut c, &sel, &["/composition/layers/1/video/opacity".into()]);
+        assert!(!look.iter().any(|e| e.address.contains("/effects/")));
     }
 }
