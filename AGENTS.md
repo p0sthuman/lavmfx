@@ -43,7 +43,7 @@ cargo fmt --all                              # max_width = 120 (rustfmt.toml)
 ```
 
 Needs Rust 1.95+, a C/C++ compiler, CMake, clang, and the FFmpeg 8 / 9,
-PipeWire and ALSA development files (Linux). The release build takes several
+PipeWire, ALSA and udev development files (Linux). The release build takes several
 minutes; prefer `cargo check` / `cargo test -p <crate>` while iterating.
 
 On Windows: the MSVC toolchain, CMake, LLVM (libclang) and an FFmpeg 8 / 9

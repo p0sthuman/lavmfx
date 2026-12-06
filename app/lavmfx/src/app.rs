@@ -220,6 +220,7 @@ pub struct LavmfxApp {
     /// MIDI devices and feedback.
     midi: shortcuts::MidiState,
     dmx_in: shortcuts::DmxInState,
+    gamepad: shortcuts::GamepadState,
     /// SMPTE 1 / 2 timecode inputs.
     smpte: smpte::SmpteState,
     /// Shortcuts › Edit Keyboard / MIDI (learn mode) when on.
@@ -368,6 +369,7 @@ impl LavmfxApp {
             shortcuts: shortcuts::Shortcuts::load(),
             midi: Default::default(),
             dmx_in: Default::default(),
+            gamepad: Default::default(),
             smpte: Default::default(),
             learn: None,
             link: None,
@@ -3229,6 +3231,10 @@ impl LavmfxApp {
                     self.start_learn(shortcuts::LearnKind::Dmx);
                     ui.close();
                 }
+                if ui.button("Edit Gamepad…    Ctrl+G").clicked() {
+                    self.start_learn(shortcuts::LearnKind::Gamepad);
+                    ui.close();
+                }
             });
             ui.menu_button("View", |ui| self.view_menu(ui));
             ui.menu_button("Help", |ui| self.help_menu(ui));
@@ -4513,6 +4519,7 @@ impl LavmfxApp {
             (Key::K, shortcuts::LearnKind::Keyboard),
             (Key::M, shortcuts::LearnKind::Midi),
             (Key::D, shortcuts::LearnKind::Dmx),
+            (Key::G, shortcuts::LearnKind::Gamepad),
         ] {
             if ctx.input_mut(|i| i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, k))) {
                 if self.learn.as_ref().is_some_and(|l| l.kind == kind) {
@@ -4662,6 +4669,7 @@ impl eframe::App for LavmfxApp {
         self.tick_schedule();
         prof::mark("schedule");
         self.tick_midi(&ctx);
+        self.tick_gamepad();
         self.tick_dmx_in();
         prof::mark("midi");
         self.tick_link();

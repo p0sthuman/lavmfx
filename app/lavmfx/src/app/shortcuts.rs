@@ -1,4 +1,4 @@
-//! Shortcuts (M7 slice 3, DMX in M9): keyboard, MIDI and DMX maps saved in
+//! Shortcuts (M7 slice 3, DMX in M9): keyboard, MIDI, DMX and game controller maps saved in
 //! `~/.config/lavmfx/shortcuts.json`, MIDI devices, MIDI feedback, Art-Net
 //! input, and the learn mode (Shortcuts › Edit Keyboard / MIDI / DMX).
 //!
@@ -14,7 +14,9 @@ use std::time::Instant;
 use eframe::egui::{self, Key, RichText};
 use lavmfx_core::Id;
 use lavmfx_core::control::{self, Value};
+use lavmfx_core::gamepad::{self as pad, PadEvent, PadShortcut, PadState};
 use lavmfx_io::dmx::DmxReceiver;
+use lavmfx_io::gamepad::Gamepads;
 use lavmfx_io::midi::{self, MidiIn, MidiInputs, MidiKind, MidiMsg, MidiOutputs};
 use serde::{Deserialize, Serialize};
 
@@ -98,6 +100,8 @@ pub struct Shortcuts {
     pub keys: Vec<KeyShortcut>,
     pub midi: Vec<MidiShortcut>,
     pub dmx: Vec<DmxShortcut>,
+    /// Game controller buttons / axes.
+    pub pads: Vec<PadShortcut>,
 }
 
 impl Default for Shortcuts {
@@ -106,6 +110,7 @@ impl Default for Shortcuts {
             keys: default_keys(),
             midi: Vec::new(),
             dmx: Vec::new(),
+            pads: Vec::new(),
         }
     }
 }
@@ -138,6 +143,7 @@ pub enum LearnKind {
     Keyboard,
     Midi,
     Dmx,
+    Gamepad,
 }
 
 /// A mappable control.
@@ -208,6 +214,28 @@ pub struct DmxInState {
     prev: HashMap<(u16, u16), u8>,
     /// Last change, for the learn window / Preferences.
     pub last: String,
+}
+
+// --------------------------------------------------------------- Gamepad
+
+/// Game controllers: opened while a gamepad shortcut exists or gamepad
+/// learn is open (no device access for people who don't use one).
+#[derive(Default)]
+pub struct GamepadState {
+    pads: Option<Gamepads>,
+    state: PadState,
+    last_tick: Option<Instant>,
+    /// Last move, for the learn window.
+    pub last: String,
+}
+
+fn pad_mode_label(m: pad::Mode) -> &'static str {
+    match m {
+        pad::Mode::Trigger => "press",
+        pad::Mode::Toggle => "flip",
+        pad::Mode::Absolute => "position",
+        pad::Mode::Nudge { .. } => "nudge while held",
+    }
 }
 
 // ------------------------------------------------------------------- MIDI
@@ -508,6 +536,86 @@ impl LavmfxApp {
         self.save_shortcuts();
     }
 
+    /// Once per frame: game controller input, learning, held sticks.
+    pub(super) fn tick_gamepad(&mut self) {
+        let learning = self.learn.as_ref().is_some_and(|l| l.kind == LearnKind::Gamepad);
+        let want = learning || !self.shortcuts.pads.is_empty();
+        let g = &mut self.gamepad;
+        if !want {
+            g.pads = None;
+            g.last_tick = None;
+            return;
+        }
+        let pads = g.pads.get_or_insert_with(Gamepads::open);
+        let events = pads.poll();
+        let now = Instant::now();
+        let dt = g.last_tick.map_or(0.0, |t| (now - t).as_secs_f32().min(0.1));
+        g.last_tick = Some(now);
+        for e in events {
+            let prev = self.gamepad.state.update(&e);
+            if e.value.abs() >= pad::DEAD_ZONE {
+                self.gamepad.last = format!("{}: {} = {:.2}", e.device, e.input.label(), e.value);
+            }
+            if self
+                .learn
+                .as_ref()
+                .is_some_and(|l| l.kind == LearnKind::Gamepad && l.target.is_some())
+            {
+                if pad::learnable(&e) {
+                    self.learn_pad(&e);
+                }
+                continue;
+            }
+            let hits: Vec<PadShortcut> = self.shortcuts.pads.iter().filter(|s| s.matches(&e)).cloned().collect();
+            for s in hits {
+                let v = match PadState::on_event(&s, &e, prev) {
+                    None => continue,
+                    Some(pad::Send::Toggle) => {
+                        self.shortcut_value(&s.address, KeyKind::Toggle { min: 0.0, max: 1.0 }, 1.0)
+                    }
+                    // A press is a trigger; a release only reaches clips (piano style).
+                    Some(pad::Send::Value(Value::Bool(true))) if !s.address.ends_with("/connect") => Value::Trigger,
+                    Some(pad::Send::Value(v)) => v,
+                };
+                self.control(&s.address, v);
+            }
+        }
+        if learning {
+            return;
+        }
+        // Sticks held off-centre: move their parameters a little each frame.
+        let sel = self.control_selection();
+        for (address, d) in self.gamepad.state.nudges(&self.shortcuts.pads, dt) {
+            if let Some(Value::Float(cur)) = control::read(&mut self.comp, &sel, &address) {
+                self.control(&address, Value::Float((cur + d).clamp(0.0, 1.0)));
+            }
+        }
+    }
+
+    fn learn_pad(&mut self, e: &PadEvent) {
+        let Some(address) = self.learn.as_ref().and_then(|l| l.target.clone()) else {
+            return;
+        };
+        let sel = self.control_selection();
+        let is_range = matches!(control::read(&mut self.comp, &sel, &address), Some(Value::Float(_)));
+        let s = PadShortcut {
+            device: Some(e.device.clone()),
+            input: e.input,
+            address: address.clone(),
+            mode: pad::learn_mode(e.input, is_range),
+        };
+        if self.shortcuts.pads.contains(&s) {
+            return;
+        }
+        // One control does one thing: drop its old mapping.
+        self.shortcuts
+            .pads
+            .retain(|x| !(x.input == s.input && x.device == s.device));
+        self.status = format!("Gamepad {} → {address}", s.label());
+        self.shortcuts.pads.push(s);
+        self.save_shortcuts();
+    }
+
     pub(super) fn save_shortcuts(&mut self) {
         if let Err(e) = self.shortcuts.save() {
             self.status = format!("Can't save shortcuts: {e}");
@@ -606,6 +714,7 @@ impl LavmfxApp {
                 LearnKind::Keyboard => self.shortcuts.keys.retain(|s| s.address != target),
                 LearnKind::Midi => self.shortcuts.midi.retain(|s| s.address != target),
                 LearnKind::Dmx => self.shortcuts.dmx.retain(|s| s.address != target),
+                LearnKind::Gamepad => self.shortcuts.pads.retain(|s| s.address != target),
             }
             self.save_shortcuts();
             return;
@@ -667,6 +776,11 @@ impl LavmfxApp {
                     labels.entry(s.address.as_str()).or_default().push(s.label());
                 }
             }
+            LearnKind::Gamepad => {
+                for s in &self.shortcuts.pads {
+                    labels.entry(s.address.as_str()).or_default().push(s.label());
+                }
+            }
         }
         let pal = theme::cur();
         let p = ctx.layer_painter(egui::LayerId::new(
@@ -711,6 +825,10 @@ impl LavmfxApp {
             LearnKind::Keyboard => ("Edit Keyboard Shortcuts", "press a key"),
             LearnKind::Midi => ("Edit MIDI Shortcuts", "move / press a MIDI control"),
             LearnKind::Dmx => ("Edit DMX Shortcuts", "change a DMX channel on your desk"),
+            LearnKind::Gamepad => (
+                "Edit Gamepad Shortcuts",
+                "press a button or push a stick / trigger on a game controller",
+            ),
         };
         let mut open = true;
         let mut remove: Option<usize> = None;
@@ -729,7 +847,7 @@ impl LavmfxApp {
                     }
                     Some(a) => {
                         ui.label(RichText::new(a).monospace().color(pal.pending));
-                        ui.label(format!("Now {what} to map it. Delete removes its shortcuts."));
+                        ui.add(egui::Label::new(format!("Now {what} to map it. Delete removes its shortcuts.")).wrap());
                     }
                 }
                 if kind == LearnKind::Midi && !self.midi.last.is_empty() {
@@ -747,6 +865,40 @@ impl LavmfxApp {
                     } else if !self.dmx_in.last.is_empty() {
                         ui.label(RichText::new(format!("Last: {}", self.dmx_in.last)).small().weak());
                     }
+                }
+                if kind == LearnKind::Gamepad {
+                    let pads = self.gamepad.pads.as_ref();
+                    let names = pads.map(Gamepads::connected).unwrap_or_default();
+                    if let Some(e) = pads.and_then(|p| p.error.as_ref()) {
+                        ui.label(RichText::new(e).small().color(pal.danger));
+                    } else if names.is_empty() {
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new("No game controller found: plug one in (USB or Bluetooth).")
+                                    .small()
+                                    .color(pal.pending),
+                            )
+                            .wrap(),
+                        );
+                    } else {
+                        let t = format!("Connected: {}", names.join(", "));
+                        ui.add(egui::Label::new(RichText::new(&t).small().weak()).truncate())
+                            .on_hover_text(t);
+                    }
+                    if !self.gamepad.last.is_empty() {
+                        ui.label(RichText::new(format!("Last: {}", self.gamepad.last)).small().weak());
+                    }
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(
+                                "Buttons press commands or flip parameters; triggers set a parameter; \
+                                 sticks nudge it while held.",
+                            )
+                            .small()
+                            .weak(),
+                        )
+                        .wrap(),
+                    );
                 }
                 ui.separator();
                 if let Some(a) = &target {
@@ -778,6 +930,17 @@ impl LavmfxApp {
                             .filter(|(_, s)| &s.address == a)
                             .map(|(i, s)| (i, format!("Lumiverse {} · channel {}", s.lumiverse, s.channel)))
                             .collect(),
+                        LearnKind::Gamepad => self
+                            .shortcuts
+                            .pads
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, s)| &s.address == a)
+                            .map(|(i, s)| {
+                                let dev = s.device.clone().unwrap_or_else(|| "any pad".into());
+                                (i, format!("{} · {} · {dev}", s.label(), pad_mode_label(s.mode)))
+                            })
+                            .collect(),
                     };
                     if rows.is_empty() {
                         ui.label(RichText::new("No shortcut yet.").weak());
@@ -806,6 +969,7 @@ impl LavmfxApp {
                         LearnKind::Keyboard => self.shortcuts.keys.len(),
                         LearnKind::Midi => self.shortcuts.midi.len(),
                         LearnKind::Dmx => self.shortcuts.dmx.len(),
+                        LearnKind::Gamepad => self.shortcuts.pads.len(),
                     };
                     ui.label(RichText::new(format!("{n} shortcuts")).weak());
                     if ui.button("Done (Esc)").clicked() {
@@ -834,6 +998,9 @@ impl LavmfxApp {
                 LearnKind::Dmx => {
                     self.shortcuts.dmx.remove(i);
                 }
+                LearnKind::Gamepad => {
+                    self.shortcuts.pads.remove(i);
+                }
             }
             self.save_shortcuts();
         }
@@ -842,6 +1009,7 @@ impl LavmfxApp {
                 LearnKind::Keyboard => self.shortcuts.keys = default_keys(),
                 LearnKind::Midi => self.shortcuts.midi.clear(),
                 LearnKind::Dmx => self.shortcuts.dmx.clear(),
+                LearnKind::Gamepad => self.shortcuts.pads.clear(),
             }
             self.save_shortcuts();
         }
