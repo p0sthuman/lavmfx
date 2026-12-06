@@ -2,6 +2,7 @@
 //! `mixer`: clip audio output + Composition / Layer spectra.
 
 pub mod analyzer;
+pub mod beat;
 pub mod device;
 pub mod fx;
 pub mod mixer;
