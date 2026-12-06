@@ -4508,21 +4508,29 @@ impl LavmfxApp {
     /// X11 drag-and-drop carries no position and the pointer is grabbed during
     /// the drag, so the drop is held until the pointer position updates
     /// (right after the drop) or a short timeout.
-    fn handle_drops(&mut self, ctx: &egui::Context) {
-        let (dropped, pos): (Vec<PathBuf>, _) = ctx.input(|i| {
+    fn handle_drops(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
+        let (dropped, mut pos): (Vec<PathBuf>, _) = ctx.input(|i| {
             (
                 i.raw.dropped_files.iter().map(|f| f.path().to_owned()).collect(),
                 i.pointer.latest_pos(),
             )
         });
+        // Where the pointer really is (asked from the window system): use it
+        // at once instead of waiting for the pointer to move.
+        let mut known = false;
         if !dropped.is_empty() {
-            log::info!("dropped {} file(s)", dropped.len());
+            let sys = crate::drop_pos::pointer(frame, ctx.pixels_per_point());
+            log::info!("dropped {} file(s) at {sys:?}", dropped.len());
             self.pending_drop = Some((dropped, Instant::now(), pos));
+            if sys.is_some() {
+                pos = sys;
+                known = true;
+            }
         }
         let Some((_, since, pos_at_drop)) = &self.pending_drop else {
             return;
         };
-        let moved = pos.is_some() && pos != *pos_at_drop;
+        let moved = known || (pos.is_some() && pos != *pos_at_drop);
         let timed_out = since.elapsed().as_millis() > 400;
         if !moved && !timed_out {
             ctx.request_repaint();
@@ -4545,8 +4553,24 @@ impl LavmfxApp {
         {
             return;
         }
-        let target = slot.unwrap_or_else(|| self.default_target());
+        let target = slot.unwrap_or_else(|| self.drop_fallback());
         self.load_files(&files, target);
+    }
+
+    /// Where dropped files go when the slot under the pointer isn't known:
+    /// the first empty slot of the selected clip's layer (else the bottom
+    /// layer), never over a clip.
+    fn drop_fallback(&self) -> (usize, usize) {
+        let li = self
+            .selected_clip
+            .map_or(0, |(li, _)| li)
+            .min(self.comp.layers.len().saturating_sub(1));
+        let ci = self
+            .comp
+            .layers
+            .get(li)
+            .and_then(|l| l.clips.iter().position(|c| c.is_empty()));
+        (li, ci.unwrap_or(self.comp.columns.len()))
     }
 
     fn is_stack(&self, li: usize, ci: usize) -> bool {
@@ -4940,7 +4964,7 @@ impl eframe::App for LavmfxApp {
         self.quit_confirmation(&ctx);
         self.learn_begin(&ctx);
         self.shortcuts(&ctx);
-        self.handle_drops(&ctx);
+        self.handle_drops(&ctx, frame);
         self.poll_dialog();
         self.poll_composition_dialog();
         self.poll_save_dialog(&ctx);
