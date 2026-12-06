@@ -131,10 +131,13 @@ pub(super) fn help(ed: &Editor) -> String {
 impl LavmfxApp {
     /// Keep the DMX sender in step with the setup (runs while lumiverses exist).
     pub(in crate::app) fn tick_dmx(&mut self) {
+        // Fixtures' plain channels as composition params (cues, lanes, OSC…).
+        self.comp.sync_dmx(&self.outputs.setup.lumiverses);
         let lumis = &self.outputs.setup.lumiverses;
         if crate::dmx::DmxOut::wanted(lumis) {
+            let sent = lavmfx_core::dmx::with_levels(lumis, &self.comp.dmx);
             let d = self.live_out.dmx.get_or_insert_with(crate::dmx::DmxOut::new);
-            d.configure(lumis, self.prefs.dmx.adapter_ip(), &self.prefs.dmx.node_name);
+            d.configure(&sent, self.prefs.dmx.adapter_ip(), &self.prefs.dmx.node_name);
         } else {
             self.live_out.dmx = None;
         }
@@ -742,7 +745,8 @@ impl LavmfxApp {
             None => lumiverse_props(ui, l, state.as_ref()),
             Some(fi) => {
                 let channels = state.as_ref().map(|s| s.channels.as_slice()).unwrap_or(&[]);
-                fixture_props(ui, &mut l.fixtures[fi], comp, &library, channels, &mut save)
+                let live = &mut self.comp;
+                fixture_props(ui, &mut l.fixtures[fi], comp, &library, channels, &mut save, live)
             }
         };
         if let Some(p) = save {
@@ -756,6 +760,39 @@ impl LavmfxApp {
             self.outputs.touch();
         }
     }
+}
+
+/// The fixture's plain channels as they are sent now: composition
+/// parameters (undoable, recorded by cues, animated by timeline lanes and
+/// reachable by OSC / MIDI at the address shown on hover).
+fn live_channel_rows(ui: &mut egui::Ui, comp: &mut lavmfx_core::model::Composition, fixture: u64) {
+    let Some(fi) = comp.dmx.iter().position(|c| c.fixture == fixture) else {
+        return;
+    };
+    let addresses: Vec<String> = (0..comp.dmx[fi].channels.len())
+        .map(|c| comp.dmx_address(fi, c).unwrap_or_default())
+        .collect();
+    section(ui, "Live Channels", |ui| {
+        ui.add(
+            egui::Label::new(
+                RichText::new(
+                    "Plain channels as composition parameters: cues, timeline lanes and controllers move them.",
+                )
+                .weak(),
+            )
+            .wrap(),
+        );
+        for (c, addr) in comp.dmx[fi].channels.iter_mut().zip(&addresses) {
+            let p = &mut c.param;
+            let default = p.default.unwrap_or(0.0) as f32;
+            let mut v = p.value as f32;
+            let r = ui.scope(|ui| value_row(ui, &c.name, &mut v, 0.0..=255.0, 1.0, default, true));
+            r.response.on_hover_text(addr);
+            if r.inner {
+                p.set(f64::from(v.round()));
+            }
+        }
+    });
 }
 
 fn lumiverse_props(ui: &mut egui::Ui, l: &mut Lumiverse, state: Option<&crate::dmx::LumiState>) -> bool {
@@ -871,6 +908,7 @@ fn fixture_props(
     library: &[Personality],
     channels: &[u8],
     save: &mut Option<Personality>,
+    live: &mut lavmfx_core::model::Composition,
 ) -> bool {
     let mut ch = false;
     ui.label(RichText::new("Fixture").strong());
@@ -928,6 +966,7 @@ fn fixture_props(
         });
     });
     section(ui, "Color", |ui| ch |= color_rows(ui, &mut f.color, false));
+    live_channel_rows(ui, live, f.id);
     section(ui, "Fixture Output Preview", |ui| {
         let mut c0 = f.start_channel.max(1) as usize - 1;
         for b in &f.personality.blocks {
