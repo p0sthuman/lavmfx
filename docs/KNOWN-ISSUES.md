@@ -1,0 +1,120 @@
+# Known issues and limits
+
+Problems and gaps we know about. If you run into one, a comment on its issue
+(or a new issue that links to this page) helps us decide what to fix first.
+If you want to work on one, open an issue first so we can agree on the
+approach. See [CONTRIBUTING.md](../CONTRIBUTING.md).
+
+## Playback
+
+- **Loop Crossfade during a layer transition:** while a layer transition
+  runs, the transition uses the compositor slot, so that clip's loop
+  crossfade is skipped.
+- **Jumping to a cue point cuts.** There is no crossfade, because the loop
+  crossfade only works across the loop point.
+- **Decoder name after a fallback:** when the GPU decoder falls back to
+  software, the Clip panel's info line still says "cuda". The log has the
+  right decoder.
+- **Folder and stack clips** don't show in the Preview Monitor.
+- **The Media Manager doesn't list or relink the files inside a stack
+  clip.**
+- **Some DXV3 HQ files** can't be decoded by FFmpeg. Convert them for now.
+- **Hardware decoding isn't zero-copy.** Frames go from the GPU to system
+  memory and back.
+- Not built yet: beat-sliced loops; crossfader modes other than Cut; the
+  "relative" play-mode-away option, which acts as Continue for now.
+
+## Mapping
+
+- **Bezier mask feather** grows outward from the outline only; it isn't
+  centred on it.
+- **A slice uses either its Bezier masks or the key slice below it,** not
+  both.
+- The Preview Monitor has no slices, so Slice Chase effects there show only
+  their "outside" look.
+- Slice Chase on a Slice Outline layer sees that pass's own slice list, so
+  the step numbers don't match.
+- Polygon slices are matched by their input quad in the chase shaders.
+- Slice Chase stacks well with colour, distortion and transform effects, but
+  not as intended with particle sources and effects.
+
+## Show cues and schedule
+
+- A cue stores parameter values only: not which clips play, not each clip
+  slot's own settings, and not animated (driven) parameters.
+- `.ics` import: EXDATE (left-out dates) is not applied; it is noted in the
+  entry's name. Monthly and yearly rules, INTERVAL above 1, all-day events
+  and changed single occurrences are skipped, each with a reason.
+
+## Audio
+
+- The audio effects' 0..1 parameter mapping is our own guess and hasn't been
+  checked by ear against other tools.
+- Layer and composition FFT are taken before effects.
+- Not built yet: audio plugin hosting, level meters, choosing the output
+  channel pair, a master output delay, audio in the Preview Monitor,
+  group-level FFT, and a waveform on the Clip panel timeline.
+
+## Live control
+
+- Not built yet: MIDI clock in / out; ready-made presets for common MIDI
+  controllers; OSC learn; Link start / stop sync; OSC 1.1 `//` path
+  wildcards.
+- REST gaps: thumbnails, and adding, moving or removing effects, layers,
+  columns and decks over REST. The MCP server can do some of these through
+  its own endpoints.
+- USB button decks (HID) aren't supported yet: we haven't picked a HID
+  library under a compatible licence.
+
+## Effects and ISF
+
+- ISF: transitions, extra image inputs, the audio waveform input, events as
+  one-frame pulses and auto-reload on file change aren't supported.
+- Some ISF shaders need a private include library from another app, so they
+  don't load.
+- FFGL: plugin names are cut to FFGL's 16 characters; text and file
+  parameters, mixers, thumbnails and macOS aren't supported; frames go
+  through the CPU between OpenGL and Vulkan.
+
+## Video I/O
+
+- NDI: no audio; no per-layer or per-screen outputs; no NDI groups or extra
+  IPs; no HX sending.
+- Spout (Windows) passes frames through system memory, not GPU to GPU, and
+  sender names outside ASCII may not match in other apps.
+- Syphon (macOS) isn't built.
+- Capture: only the device's default resolution and format can be used; the
+  DirectShow and AVFoundation paths haven't been tested.
+- Recording: there's no DXV 3 encoder, and you can't record a single layer
+  or screen. Renders leave out audio, clip speed and direction, and animated
+  parameters.
+- Capture cards from other vendors aren't supported.
+
+## DMX
+
+- No sACN input (Art-Net input only), no ArtSync, and no list of the Art-Net
+  nodes found on the network.
+- Fixtures can't be copied and pasted, snapped or rotated on the canvas.
+- Each pixel samples one point, not the average of an area. Several pixel
+  blocks in one fixture all sample the same input area.
+- A pixel row can straddle two universes.
+
+## Interface
+
+- Panels pulled out of the main window are egui windows, not separate OS
+  windows.
+- Undo on very large compositions can block for 0.2–0.5 s.
+
+## Platforms
+
+- **Windows:** packages aren't code-signed. The DirectX 12 backend compiles
+  the shaders slowly on first start (up to a minute); Vulkan is the default.
+  FFGL plugins on Windows haven't been tried by hand.
+- **Linux:** `LAVMFX_PRESENT=mailbox` panics on drivers that don't offer that
+  mode, instead of falling back. With all screens off (DPMS), the app slows
+  to about 16 fps until the screens wake.
+- **macOS:** no package, only a CI compile check.
+- CI's Windows machine has no GPU, so render tests run only on Linux CI and
+  on real machines.
+- One NDI test looks for a sender name that no longer exists, so it fails
+  when the NDI runtime is installed.

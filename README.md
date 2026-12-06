@@ -147,7 +147,11 @@ Packages: see [`packaging/`](packaging/README.md).
 
 ## Get involved
 
-What's done and what's planned: [ROADMAP.md](ROADMAP.md). Bug reports and
+What's done and what's planned: [ROADMAP.md](ROADMAP.md). Every feature,
+what's known to be rough and what needs testers:
+[docs/FEATURES.md](docs/FEATURES.md),
+[docs/KNOWN-ISSUES.md](docs/KNOWN-ISSUES.md) and
+[docs/NEEDS-TESTING.md](docs/NEEDS-TESTING.md). Bug reports and
 code are welcome, see [CONTRIBUTING.md](CONTRIBUTING.md) (AI coding agents:
 [AGENTS.md](AGENTS.md)). Security problems:
 [SECURITY.md](SECURITY.md).

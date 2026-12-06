@@ -1,0 +1,146 @@
+# Needs testing
+
+These features are built, and their logic is covered by automated tests,
+but they haven't been tried by enough people, or on real hardware.
+
+You can help by picking one, trying it and reporting what happened in an
+issue. Please include:
+
+- your system and GPU;
+- the LAVMFX version (the release name, or the first line of the log);
+- what you did, what you expected, and what happened.
+
+A short screen recording helps a lot for anything visual.
+
+When a check needs sound, start at a low volume.
+
+## Hardware we don't have
+
+- **Game controllers:** use Shortcuts › Edit Gamepad… (Ctrl+G).
+  - The pad is listed and "Last: …" follows your presses.
+  - A learnt button launches a column.
+  - A trigger moves a fader.
+  - A stick nudges a value while held, and stops at rest. Stick drift should
+    be ignored.
+  - Mapping a button to a layer's Bypass flips it on each press.
+  - Mappings survive a restart.
+  - Please try different pads, on Linux and Windows.
+- **MIDI controllers:**
+  - Learn on clip slots, column headers, cue buttons and the Cues panel's GO
+    and Back.
+  - Learn with Ableton Link running next to another Link app.
+- **DMX / Art-Net:**
+  - Real nodes and LED fixtures on a lumiverse.
+  - Target IP, net, subnet and universe.
+  - Art-Net input from a lighting desk.
+  - sACN output to a receiver.
+- **SMPTE timecode:**
+  - LTC into the audio input and MTC over MIDI.
+  - Clips following the timecode.
+  - Autopilot moving on under timecode.
+- **Multi-channel audio inputs:**
+  - The per-channel FFT strips in the External FFT panel.
+  - A drive set to "Ch 2" following only that channel.
+- **Capture devices:** webcams and capture cards on Linux (V4L2 / PipeWire),
+  Windows (DirectShow) and macOS.
+
+## Networks and other apps
+
+- **OSC Query:**
+  - Point an OSC Query client at port 8080: it should list the layers, clips,
+    effects and parameters, and moving one should move the app.
+  - Turn on Preferences › Webserver › Announce: clients should find "LAVMFX"
+    by themselves. On Windows, check that the firewall lets mDNS (UDP 5353)
+    through.
+- **OSC wildcards:**
+  - `/composition/layers/*/video/opacity 0.3` sets every layer at once, and
+    one undo restores them.
+  - `{1,3}` and `[1-2]` patterns hit only the matching layers or columns.
+- **NDI:**
+  - Receiving from other senders, including HX2 / HX3 sources.
+  - Sending into other apps.
+  - Both on Windows.
+- **Video sharing:**
+  - PipeWire output into screen-capture and streaming apps on Linux.
+  - Spout in and out on Windows, at 1080p and 4K: check the cost.
+- **FFGL plugins:** real third-party plugins on Linux and Windows. None have
+  run yet beyond the SDK samples.
+- **The tablet layout** (`remote/lavmfx-control.json` in Open Stage
+  Control): grid sync, mixer, dashboards and the Chase tab.
+- **MCP:** an AI client using `lavmfx-mcp` from a packaged build (AppImage
+  `--mcp`, the Windows zip). The tools `cue` and `show_cue` are new.
+
+## New features to try
+
+- **Loop Crossfade:**
+  - A clip with a visible cut at its loop point should loop with no jump,
+    and the sound should cross without a click.
+  - Also try it backward, at speed 2, with BPM sync, and with effects on the
+    clip.
+  - Check that 4 layers in this mode stay at 60 fps.
+- **Folder and stack clips:**
+  - Drop a folder on a slot: files play in natural name order with no black
+    gap. New files join within a few seconds, and deleting the playing file
+    doesn't stop it.
+  - In a stack clip, reorder and remove files while it plays.
+- **Cue points:**
+  - Add, jump to, rename and move cue points.
+  - Jump while the clip plays backward or is paused.
+  - On a clip that isn't playing, a jump starts it at that cue.
+- **Show cues:**
+  - Record with REC, then press GO with a fade.
+  - Ctrl+Z undoes a whole recall in one step.
+  - Base look restores many changes at once.
+  - GO and Back step through the list.
+  - `/composition/cuelist/go` works over OSC and REST.
+  - The cue list survives save and reopen.
+- **Beat detection:**
+  - The "Beat" drive should pulse on kicks and claps, with no false beats in
+    a quiet room.
+  - The detected tempo should be right for 4-on-the-floor tracks (128, not 64
+    or 256).
+  - The "On beat" autopilot option.
+- **BPM Rate drive:** a parameter follows tempo changes between Min and Max
+  BPM.
+- **Schedule:**
+  - An entry a minute from now fires on time.
+  - Weekdays and "Next: …" are right.
+  - Behaviour across a daylight-saving change.
+  - `.ics` import from your calendar app, with weekly repeats, UNTIL and
+    COUNT.
+- **SVG import:** drawings from different editors become slices, masks and
+  input masks. Curves should look round, and compound paths should split
+  into parts.
+- **Bezier masks:**
+  - Add, cut and feather.
+  - Edit anchors and handles on the canvas.
+  - Check the result on a real projector.
+- **Bezier warp handles:**
+  - Bending grid lines on a curved surface.
+  - Changing the grid density with handles on.
+- **Image formats:** EXR and HDR photos should look the way they do in an
+  image viewer. Also try TGA, PSD, DDS and QOI files from different tools.
+- **Audio effects:** each of the six, on clip, layer, group and composition
+  audio. Listen for clicks while you change values.
+- **Slice Chase:**
+  - Every rule, the hand-made sequences and all six effects on a real slice
+    wall.
+  - Stepping on FFT hits, on the beat and by MIDI.
+
+## Platforms and packages
+
+- **AppImage on other distributions:**
+  - Ubuntu 22.04+, Debian 12+, Fedora and others.
+  - The build now links the system libudev for game controllers, so check
+    that it starts.
+- **Windows 10 / 11:**
+  - The portable zip on different GPUs: Vulkan and DirectX 12, fullscreen on
+    a second display, sound (WASAPI), MIDI and the log file.
+- **macOS:**
+  - Building from source on Intel and Apple silicon, and reporting what
+    fails.
+- **Portable mode:** a `lavmfx-data` folder next to the program (or the
+  AppImage) keeps everything there, and still works when copied to another
+  machine.
+- **Big shows:** compositions with many layers and effects, plus NDI and
+  PipeWire output: report the fps with `LAVMFX_PROFILE=1`.

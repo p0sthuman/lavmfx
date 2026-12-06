@@ -1,0 +1,163 @@
+# LAVMFX features
+
+Everything LAVMFX can do today, grouped by area. The parts that are still
+rough are in [KNOWN-ISSUES.md](KNOWN-ISSUES.md). The parts that have only
+been tried on a few machines, or not at all on real hardware, are in
+[NEEDS-TESTING.md](NEEDS-TESTING.md). Planned work is in
+[ROADMAP.md](../ROADMAP.md).
+
+Status words used below:
+
+- **stable**: used in live testing.
+- **new**: built and covered by automated tests, but few people have used it
+  yet.
+- **built, untested on hardware**: the logic is tested, but nobody has tried
+  it with the real device.
+
+## Clips and playback
+
+- A grid of clips in decks of layers × columns. Clips launch one at a time,
+  a whole column launches at once, and launches can be quantised to the beat.
+  Thumbnails show in the slots. *stable*
+- Video through FFmpeg: H.264, HEVC, ProRes, HAP, DXV and more, with hardware
+  decoding where the system has it, and scrubbing. *stable*
+- Stills: JPG and PNG, plus TGA, EXR, HDR, PSD, SGI, DDS, QOI and
+  PPM / PGM / PBM / PAM / PFM. Float images are tone-clamped into the
+  picture. A still lasts a set number of beats. *new*
+- Audio files (MP3, WAV and others) as clips with a waveform, and the sound
+  of video clips. *stable*
+- Clip transport: play modes (loop, bounce, once and others), speed,
+  direction, BPM sync, a timeline with scrubbing, and SMPTE-driven playback.
+  *stable*
+- **Loop Crossfade** play mode: the end of the clip fades into its start, for
+  both picture and sound, so loops have no visible cut. *new*
+- **Cue points** in a clip: named marks on the timeline. You can jump to the
+  previous or next mark, set a mark at the playhead, and learn marks to MIDI,
+  keys, OSC, REST and MCP. *new*
+- **Folder clip**: plays every file in a folder, ordered by name (natural
+  order), date or random. It watches the folder, so new files join while it
+  plays. *new*
+- **Stack clip**: a list of files in one slot (a playlist), played in list
+  order or random. You can reorder it while it plays. *new*
+- Layer autopilot: plays the next, previous or a random clip after N loops,
+  on the bar. It can wait for a detected beat, and it counts SMPTE-driven
+  time. *stable / new*
+- Media Manager: lists every file a composition uses and marks the missing
+  ones. You can relink them one by one, search a folder for them, or swap a
+  path prefix. *stable*
+- Collect Project: copies every file and setting a show needs into one
+  folder. *stable*
+
+## Mixing and compositing
+
+- Layer opacity, blend modes, transitions, layer groups with their own
+  master, a crossfader and a composition master. *stable*
+- Effect chains on clips, layers, groups and the composition. *stable*
+- Undo and redo for every change, whether it came from the mouse, MIDI, OSC,
+  REST or MCP. *stable*
+
+## Effects and sources
+
+- About 100 GPU video effects and 17 generators, written in WGSL. *stable*
+- ISF shaders, used as effects and sources. *stable*
+- FFGL plugins on Linux and Windows. *built; few third-party plugins tried*
+- Six audio effects: Bitcrusher, Distortion, EQ-3, Flanger, HighPass and
+  LowPass. They work on clip, layer, group and composition audio. *built;
+  listening tests open*
+- User presets for effects. *stable*
+- Video routing and feedback sources, and capture devices. *stable*
+
+## Parameter animation and audio reactivity
+
+- Any parameter can be driven by a timeline (LFO-style), BPM sync,
+  envelopes or FFT bands. *stable*
+- **BPM Rate** drive: the value follows the tempo between a minimum and a
+  maximum BPM. *new*
+- FFT from an audio input, from clips, from a layer or from the composition,
+  with gain and fan-noise reduction. *stable*
+- **Per-channel FFT**: each input channel is analysed on its own, and a
+  drive can follow one channel. *new*
+- **Beat detection** on the audio input: a "Beat" drive that pulses on each
+  hit, an estimated tempo, and an optional mode where the BPM follows the
+  detected tempo. *new*
+- Tap tempo, ×2 and /2, and Ableton Link tempo sync. *stable*
+- SMPTE timecode input (LTC and MTC). *stable*
+
+## Projection mapping
+
+- Several outputs, fullscreen per display or windowed. *stable*
+- Slices of any shape: rectangles, triangles, polygons, circles and pen
+  shapes. Each slice has an input crop and corner-pin, Bezier or grid warp.
+  *stable*
+- **Bezier warp handles**: each grid point gets curved handles. *new*
+- Output masks, input masks, soft edges and key slices. *stable*
+- **Bezier masks** on a slice: several masks that add or cut, with a feather.
+  *new*
+- **SVG import**: the shapes of an SVG file become polygon slices, output
+  masks or a slice's input mask. *new*
+- A test card, and a mouse-pointer cross shown on the projector. *stable*
+- **Slice Chase**: a built-in step sequencer for slices. Sequences come from
+  a rule (left to right, centre out, clockwise, rows, shuffle and others) or
+  are made by hand on a map. They step on the beat, by time, on FFT hits or
+  by button. Six effects play them: Sequencer, Wipe, Runner, Tiles, Sample and
+  Delay. *built; being tuned*
+
+## DMX and pixel mapping
+
+- Art-Net and sACN output. *built; hands-on testing open*
+- Lumiverses and fixtures placed over the composition, a fixture library and
+  a fixture editor (width, colour space, snake path, DMX parameters).
+- A live preview of what each fixture outputs, and a warning for channel
+  clashes.
+- Art-Net input, learnable as shortcuts.
+
+## Live control
+
+- Keyboard and MIDI learn on almost every button and slider. *stable*
+- **Game controller** learn: buttons can press commands or flip parameters,
+  triggers set a value like a fader, and sticks nudge a value while held.
+  *new; built, untested on most pads*
+- OSC input and output. **OSC 1.0 address wildcards** (`*`, `?`, `[a-z]`,
+  `{a,b}`) let one message reach many targets, as one undo step. *new*
+- **OSC Query**: the parameter tree is served on the webserver port, so OSC
+  Query clients can list and move parameters. It can optionally be announced
+  on the network over mDNS (off by default). *new*
+- A REST API with the JSON shape VJ controllers already use. *stable*
+- A tablet layout for Open Stage Control (`remote/`): grid, mixer,
+  dashboards and Slice Chase. *stable*
+- An MCP server (`lavmfx-mcp`) so AI assistants can run a show: clips,
+  parameters, effects, layers, outputs, cue points, show cues, snapshots and
+  undo. See [mcp.md](mcp.md). *stable*
+- **Show cues**: a cue stores a look (values of any parameters) and recalls
+  it with a fade and a curve. "REC" records your edits into a cue, and "Base
+  look" captures the whole look at once. GO and Back step through the cue
+  list from the Cues panel, MIDI, keys, gamepad, OSC, REST or MCP. *new*
+- **Scheduled playback**: at set times and weekdays, the app opens a
+  composition, launches a column or stops everything. Entries can be
+  imported from an `.ics` calendar. *new*
+
+## Interop
+
+- NDI input and output. *stable on Linux*
+- Video sharing: PipeWire on Linux, Spout on Windows. *stable / built*
+- Recording the output with audio, snapshots, and rendering clips with their
+  effects, with codec presets. *stable*
+- Import of `.avc` compositions. *stable for the test set*
+
+## Interface
+
+- Docking panels: drag any panel elsewhere or pull it into its own window.
+  There are five built-in layouts, and you can save your own. *stable*
+- Themes: accent, background, panel and text colours, light or dark, and a
+  UI scale. *stable*
+- Long labels end in "…" and show their full text on hover.
+
+## Platforms and packages
+
+- Linux: portable tarball (Arch / CachyOS) and an AppImage for glibc 2.35 and
+  newer. *stable*
+- Windows 10 / 11: a portable zip with the FFmpeg DLLs included. *stable*
+- macOS: builds from source; CI runs a compile check. *no package yet*
+- Portable mode: a `lavmfx-data` folder next to the program, or
+  `LAVMFX_HOME`, keeps the settings, compositions, recordings and the log in
+  one place. *stable*
