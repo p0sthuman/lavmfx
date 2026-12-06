@@ -14,6 +14,8 @@ use crate::param::{ChoiceParam, Param, ParameterCollection, RangeParam};
 
 /// Options of the order param.
 pub const ORDERS: &[&str] = &["Name", "Date", "Random"];
+/// Orders of a stack clip (its files as listed, or shuffled).
+pub const STACK_ORDERS: &[&str] = &["List", "Random"];
 /// Param names in `sourceparams`.
 pub const ORDER: &str = "Order";
 pub const IMAGE_BEATS: &str = "Image Beats";
@@ -28,6 +30,8 @@ pub enum Order {
     Date,
     /// Shuffled, a new shuffle each pass.
     Random,
+    /// As listed (stack clips).
+    List,
 }
 
 impl Order {
@@ -35,6 +39,7 @@ impl Order {
         match s {
             "Date" => Self::Date,
             "Random" => Self::Random,
+            "List" => Self::List,
             _ => Self::Name,
         }
     }
@@ -49,6 +54,32 @@ pub fn params(ids: &mut IdGen) -> ParameterCollection {
         Param::Range(RangeParam::new(ids.alloc(), 0.25, 64.0, DEFAULT_IMAGE_BEATS)),
     );
     p
+}
+
+/// The params of a new stack clip (order List / Random, image beats).
+pub fn stack_params(ids: &mut IdGen) -> ParameterCollection {
+    let mut p = params(ids);
+    p.insert(
+        ORDER.into(),
+        Param::Choice(ChoiceParam::new(ids.alloc(), STACK_ORDERS, 0)),
+    );
+    p
+}
+
+/// A stack clip's files as playlist items (in list order; missing files are
+/// left out, the next look at the list finds them again).
+pub fn items_of(files: &[PathBuf], keep: impl Fn(&Path) -> bool) -> Vec<Item> {
+    files
+        .iter()
+        .filter(|f| keep(f))
+        .filter_map(|f| {
+            let m = std::fs::metadata(f).ok()?;
+            Some(Item {
+                path: f.clone(),
+                modified: m.modified().ok(),
+            })
+        })
+        .collect()
 }
 
 /// (order, image beats) from a folder clip's params (defaults when missing).
@@ -98,6 +129,7 @@ pub fn scan(dir: &Path, keep: impl Fn(&Path) -> bool) -> std::io::Result<Vec<Ite
 /// Put `items` in `order`; `seed` picks the shuffle for [`Order::Random`].
 pub fn sort(items: &mut [Item], order: Order, seed: u64) {
     match order {
+        Order::List => {}
         Order::Name => items.sort_by(|a, b| natural_cmp(&name_of(&a.path), &name_of(&b.path))),
         Order::Date => items.sort_by(|a, b| {
             a.modified
@@ -246,6 +278,29 @@ impl Playlist {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stack_items_keep_list_order() {
+        let dir = std::env::temp_dir().join(format!("lavmfx-stack-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let files: Vec<PathBuf> = ["b.mp4", "a.mp4", "notes.txt"].iter().map(|n| dir.join(n)).collect();
+        for f in &files {
+            std::fs::write(f, b"x").unwrap();
+        }
+        let mut list = files.clone();
+        list.push(dir.join("gone.mp4"));
+        let mut items = items_of(&list, |p| p.extension().is_some_and(|e| e == "mp4"));
+        let names = |v: &[Item]| v.iter().map(|i| name_of(&i.path)).collect::<Vec<_>>();
+        assert_eq!(
+            names(&items),
+            ["b.mp4", "a.mp4"],
+            "as listed; text and missing files left out"
+        );
+        sort(&mut items, Order::List, 7);
+        assert_eq!(names(&items), ["b.mp4", "a.mp4"], "List keeps the order");
+        assert_eq!(Order::from_option("List"), Order::List);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
     use std::time::Duration;
 
     fn item(name: &str, secs: u64) -> Item {

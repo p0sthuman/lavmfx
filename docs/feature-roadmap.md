@@ -75,7 +75,7 @@ hardware). Ask, record the answer under the step, then go.
 - [x] (2026-12-06, `feat/11b-bezier-warp`; `PointMode::Handles` + `Warp::handles` (per point a row / column handle, mirrored; bicubic Bezier patch per cell, zero twist), started from the Catmull-Rom tangents so the shape doesn't jump; `Warp::reset`; Edit Points shows and drags the picked points' handles (`Grab::WarpHandle`); grid sizes up to 32 × 32 as before) 11b Bezier mesh warp (any grid size, curved handles) on output slices.
 
 ### 12. Stackable clips
-- [ ] Several media in one slot played in turn (a playlist clip; can share 6's playback code). Model + autopilot pass rules + UI.
+- [x] (2026-12-06, `feat/12-stack-clips`; `ClipSource::Stack(Vec<String>)`, `Clip::load_stack` / `stack_files(_mut)`, Order List / Random (`folder::STACK_ORDERS`, `Order::List`), played by the folder clip code (`FolderSrc::Files`, list changes picked up each tick); autopilot Loops counts passes through the list as for folders; Clip panel › Stack (↑ ↓ ×, Add files…), Make stack on file clips, files dropped on a stack slot join it; hook `LAVMFX_SCREENSHOT_STACK`) Several media in one slot played in turn (a playlist clip; can share 6's playback code). Model + autopilot pass rules + UI.
 
 ### 13. Scheduled playback
 - [ ] 13a Schedule list (time / weekday → open composition, trigger column, stop) in Preferences; checked once a second; log what fired. Tests: next-due computation, DST.

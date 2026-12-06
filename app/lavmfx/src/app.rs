@@ -141,6 +141,8 @@ pub struct LavmfxApp {
     pending_drop: Option<(Vec<PathBuf>, Instant, Option<egui::Pos2>)>,
     /// Pending "Open video…" dialog result.
     picker: Option<mpsc::Receiver<Vec<PathBuf>>>,
+    /// Clip panel › Stack › Add files…: the stack clip and the dialog's answer.
+    stack_picker: Option<(Id, mpsc::Receiver<Vec<PathBuf>>)>,
     /// GPU samples BC textures, so HAP decodes to raw blocks.
     native_bc: bool,
     /// Docked panels.
@@ -331,6 +333,7 @@ impl LavmfxApp {
             last_stats: Instant::now(),
             slot_rects: Vec::new(),
             picker: None,
+            stack_picker: None,
             pending_drop: None,
             drag: None,
             native_bc,
@@ -734,6 +737,30 @@ impl LavmfxApp {
                 c.add_cue(t);
             }
             app.select_only((0, 0));
+        }
+        // Debug: `LAVMFX_SCREENSHOT_STACK=1` stacks the files loaded on the
+        // command line (one per layer) into layer 1's clip 1, selects and
+        // plays it, zoomed out so the Clip panel's Stack section shows.
+        if std::env::var_os("LAVMFX_SCREENSHOT").is_some()
+            && std::env::var_os("LAVMFX_SCREENSHOT_STACK").is_some()
+            && !app.comp.layers.is_empty()
+        {
+            for li in 0..app.playing.len() {
+                app.stop_layer_now(li);
+            }
+            let mut files = Vec::new();
+            for l in app.comp.layers.iter_mut() {
+                for c in l.clips.iter_mut() {
+                    if let Some(p) = c.video_path() {
+                        files.push(p.to_owned());
+                        *c = lavmfx_core::Clip::empty(&mut app.comp.ids);
+                    }
+                }
+            }
+            app.comp.layers[0].clips[0].load_stack(&mut app.comp.ids, files);
+            app.select_only((0, 0));
+            app.trigger(0, 0);
+            app.prefs.appearance.scale = 0.62;
         }
         // Debug: `LAVMFX_SCREENSHOT_MEDIA=1` opens the Media Manager (embedded).
         if std::env::var_os("LAVMFX_SCREENSHOT").is_some() && std::env::var_os("LAVMFX_SCREENSHOT_MEDIA").is_some() {
@@ -1354,7 +1381,10 @@ impl LavmfxApp {
         settings.speed *= self.comp.layer_speed(li);
         let name = clip.name.value.clone();
         let folder = match clip.source() {
-            Some(lavmfx_core::sources::ClipSource::Folder(dir)) => Some(PathBuf::from(dir)),
+            Some(lavmfx_core::sources::ClipSource::Folder(dir)) => Some(playback::FolderSrc::Dir(PathBuf::from(dir))),
+            Some(lavmfx_core::sources::ClipSource::Stack(files)) => {
+                Some(playback::FolderSrc::Files(files.iter().map(PathBuf::from).collect()))
+            }
             _ => None,
         };
         self.ensure_layers();
@@ -1376,8 +1406,10 @@ impl LavmfxApp {
         let mut pb = Playback::without_file(slot, lavmfx_core::sources::VIRTUAL_SECONDS, start);
         pb.settings = settings;
         pb.native_bc = self.native_bc;
-        if let Some(dir) = folder {
-            pb.start_folder(dir);
+        match folder {
+            Some(playback::FolderSrc::Dir(dir)) => pb.start_folder(dir),
+            Some(playback::FolderSrc::Files(files)) => pb.start_stack(files),
+            None => {}
         }
         pb.live_src = clip_live_source(&self.comp, slot);
         if let Some(e) = pb.connect_live() {
@@ -1710,6 +1742,7 @@ impl LavmfxApp {
     }
 
     fn poll_dialog(&mut self) {
+        self.poll_stack_picker();
         let Some(rx) = &self.picker else { return };
         match rx.try_recv() {
             Ok(files) => {
@@ -1781,10 +1814,17 @@ impl LavmfxApp {
                 Some(c) if c.id == s.clip => {
                     pb.settings = TransportSettings::for_clip(c, bpm);
                     pb.settings.speed *= self.comp.layer_speed(li);
-                    if let Some(lavmfx_core::sources::ClipSource::Folder(_)) = c.source() {
+                    if let Some(
+                        src
+                        @ (lavmfx_core::sources::ClipSource::Folder(_) | lavmfx_core::sources::ClipSource::Stack(_)),
+                    ) = c.source()
+                    {
                         let p = c.video.as_ref().and_then(|v| v.sourceparams.as_ref());
                         let (order, beats) = lavmfx_core::folder::settings(p);
                         pb.folder_settings(order, beats, bpm);
+                        if let lavmfx_core::sources::ClipSource::Stack(files) = src {
+                            pb.set_stack_files(files);
+                        }
                     }
                     pb.smpte_time = smpte::clip_time(&self.smpte.now, &pb.settings);
                     let ended = match pb.tick(dt) {
@@ -2470,9 +2510,14 @@ impl LavmfxApp {
             }
             Some(ClipSource::Generator(_)) => lavmfx_render::LayerInput::Clear,
             Some(ClipSource::Effect) => lavmfx_render::LayerInput::Below,
-            Some(ClipSource::Ndi(_) | ClipSource::Share(_) | ClipSource::Capture(_) | ClipSource::Folder(_)) | None => {
-                lavmfx_render::LayerInput::Frame
-            }
+            Some(
+                ClipSource::Ndi(_)
+                | ClipSource::Share(_)
+                | ClipSource::Capture(_)
+                | ClipSource::Folder(_)
+                | ClipSource::Stack(_),
+            )
+            | None => lavmfx_render::LayerInput::Frame,
         }
     }
 
@@ -2809,6 +2854,21 @@ impl LavmfxApp {
             };
             ui.label(RichText::new(text).small().weak());
         }
+        // A file clip becomes a stack holding its file; more files join by drop or Add files….
+        let file = {
+            let c = &self.comp.layers[li].clips[ci];
+            c.video_path()
+                .filter(|p| c.source().is_none() && !lavmfx_media::is_audio_file(Path::new(p)))
+                .map(str::to_owned)
+        };
+        if let Some(file) = file
+            && ui
+                .small_button("Make stack")
+                .on_hover_text("Turn this clip into a stack: several files played in turn in this slot")
+                .clicked()
+        {
+            self.comp.layers[li].clips[ci].load_stack(&mut self.comp.ids, vec![file]);
+        }
         let clip = &mut self.comp.layers[li].clips[ci];
         if let Some(b) = clip.blend_mode_mut(&mut self.comp.ids) {
             widgets::choice_row(ui, "Blend Mode", ("clipblend", clip_id), b, |m| {
@@ -2908,6 +2968,7 @@ impl LavmfxApp {
                 );
             }
         }
+        self.stack_section(ui, li, ci, live);
         let clip = &mut self.comp.layers[li].clips[ci];
         if let Some(v) = clip.video.as_mut()
             && let Some(lavmfx_core::sources::ClipSource::Generator(name)) = v.source.clone()
@@ -4199,8 +4260,158 @@ impl LavmfxApp {
         }
         let (files, ..) = self.pending_drop.take().unwrap();
         let slot = if moved { pos.and_then(|p| self.slot_at(p)) } else { None };
+        // Dropped on a stack clip: the files join its list.
+        if let Some((li, ci)) = slot
+            && self.add_to_stack(li, ci, &files)
+        {
+            return;
+        }
         let target = slot.unwrap_or_else(|| self.default_target());
         self.load_files(&files, target);
+    }
+
+    fn is_stack(&self, li: usize, ci: usize) -> bool {
+        self.comp
+            .layers
+            .get(li)
+            .and_then(|l| l.clips.get(ci))
+            .is_some_and(|c| c.stack_files().is_some())
+    }
+
+    /// Append the media files among `files` to the stack clip at (li, ci);
+    /// false when that slot isn't a stack.
+    fn add_to_stack(&mut self, li: usize, ci: usize, files: &[PathBuf]) -> bool {
+        let Some(list) = self
+            .comp
+            .layers
+            .get_mut(li)
+            .and_then(|l| l.clips.get_mut(ci))
+            .and_then(|c| c.stack_files_mut())
+        else {
+            return false;
+        };
+        let add: Vec<String> = files
+            .iter()
+            .filter(|f| lavmfx_media::is_media_file(f))
+            .map(|f| f.to_string_lossy().into_owned())
+            .collect();
+        self.status = format!("Added {} file(s) to the stack", add.len());
+        list.extend(add);
+        true
+    }
+
+    /// Clip panel › Stack: the files in play order (move, remove, add more)
+    /// and the order / image length params.
+    fn stack_section(&mut self, ui: &mut egui::Ui, li: usize, ci: usize, live: bool) {
+        let clip_id = self.comp.layers[li].clips[ci].id;
+        let Some(files) = self.comp.layers[li].clips[ci].stack_files().map(<[String]>::to_vec) else {
+            return;
+        };
+        let playing = self
+            .clip_target(li, live)
+            .filter(|p| p.slot.clip == clip_id)
+            .and_then(|pb| pb.folder.as_ref())
+            .and_then(|f| f.playlist.current().map(|i| i.path.clone()));
+        let sec = widgets::section_header(ui, ("stack-section", clip_id), "Stack", true, true);
+        if !sec.open {
+            return;
+        }
+        let mut action: Option<(usize, i32)> = None; // (row, -1 up / +1 down / 0 remove)
+        for (i, f) in files.iter().enumerate() {
+            ui.horizontal(|ui| {
+                if ui
+                    .add_enabled(i + 1 < files.len(), egui::Button::new("↓").small())
+                    .on_hover_text("Later")
+                    .clicked()
+                {
+                    action = Some((i, 1));
+                }
+                if ui
+                    .add_enabled(i > 0, egui::Button::new("↑").small())
+                    .on_hover_text("Earlier")
+                    .clicked()
+                {
+                    action = Some((i, -1));
+                }
+                if ui.small_button("×").on_hover_text("Remove from the stack").clicked() {
+                    action = Some((i, 0));
+                }
+                let name = Path::new(f)
+                    .file_name()
+                    .map_or_else(|| f.clone(), |n| n.to_string_lossy().into_owned());
+                let now = playing.as_deref().is_some_and(|p| p.as_os_str() == f.as_str());
+                let text = if now {
+                    RichText::new(name).strong()
+                } else {
+                    RichText::new(name)
+                };
+                ui.add(egui::Label::new(text).truncate()).on_hover_text(f.as_str());
+            });
+        }
+        if let Some((i, d)) = action
+            && let Some(list) = self.comp.layers[li].clips[ci].stack_files_mut()
+        {
+            match d {
+                0 => {
+                    list.remove(i);
+                }
+                -1 => list.swap(i, i - 1),
+                _ => list.swap(i, i + 1),
+            }
+        }
+        ui.horizontal(|ui| {
+            let busy = self.stack_picker.is_some();
+            if ui.add_enabled(!busy, egui::Button::new("Add files…")).clicked() {
+                let (tx, rx) = mpsc::channel();
+                std::thread::spawn(move || {
+                    let files = rfd::FileDialog::new()
+                        .set_title("Add to the stack")
+                        .add_filter(
+                            "Video and image",
+                            &[lavmfx_media::VIDEO_EXTENSIONS, lavmfx_media::IMAGE_EXTENSIONS].concat(),
+                        )
+                        .pick_files()
+                        .unwrap_or_default();
+                    let _ = tx.send(files);
+                });
+                self.stack_picker = Some((clip_id, rx));
+            }
+            ui.label(RichText::new("or drop files on the slot").small().weak());
+        });
+        if let Some(params) = self.comp.layers[li].clips[ci]
+            .video
+            .as_mut()
+            .and_then(|v| v.sourceparams.as_mut())
+        {
+            for (k, p) in params.iter_mut() {
+                effects_ui::param_widget(ui, k, p, ("stack", clip_id), None);
+            }
+        }
+        if files.is_empty() {
+            ui.label(RichText::new("Empty: add videos or images.").small().weak());
+        }
+    }
+
+    /// The Add files… dialog of a stack answered: append to that clip.
+    fn poll_stack_picker(&mut self) {
+        let Some((id, rx)) = &self.stack_picker else { return };
+        match rx.try_recv() {
+            Ok(files) => {
+                let id = *id;
+                self.stack_picker = None;
+                let at = self
+                    .comp
+                    .layers
+                    .iter()
+                    .enumerate()
+                    .find_map(|(li, l)| l.clips.iter().position(|c| c.id == id).map(|ci| (li, ci)));
+                if let Some((li, ci)) = at {
+                    self.add_to_stack(li, ci, &files);
+                }
+            }
+            Err(mpsc::TryRecvError::Empty) => {}
+            Err(_) => self.stack_picker = None,
+        }
     }
 
     fn slot_at(&self, p: egui::Pos2) -> Option<(usize, usize)> {
@@ -4233,6 +4444,7 @@ impl LavmfxApp {
         let (pos, text) = match self.drag {
             Some((p, _)) => {
                 let text = match self.slot_at(p) {
+                    Some((li, ci)) if self.is_stack(li, ci) => format!("Add {n} to the stack"),
                     Some((li, ci)) if n == 1 => format!("Load into layer {} · clip {}", li + 1, ci + 1),
                     Some((li, ci)) => format!("Load {n} clips into layer {} from clip {}", li + 1, ci + 1),
                     None => "Drop on a clip slot".to_string(),
@@ -5560,6 +5772,7 @@ fn clip_slot(
             lavmfx_core::sources::ClipSource::Share(_) => lavmfx_media::share::backend(),
             lavmfx_core::sources::ClipSource::Capture(_) => "CAMERA",
             lavmfx_core::sources::ClipSource::Folder(_) => "FOLDER",
+            lavmfx_core::sources::ClipSource::Stack(_) => "STACK",
         };
         p.text(
             pick_rect.center(),
