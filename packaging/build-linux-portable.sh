@@ -46,6 +46,7 @@ podman run --rm -v "$out/lib:/lib-out:Z" "$image" \
 install -Dm644 "$deps/ffmpeg-linux/LICENSE.txt" "$out/licenses/FFmpeg-LICENSE.txt" 2>/dev/null || true
 copy_docs "$out"
 install -Dm755 "$root/packaging/install-menu-entry.sh" "$out/install-menu-entry.sh"
+install -Dm644 "$root/packaging/60-lavmfx-helios.rules" "$out/60-lavmfx-helios.rules"
 
 # Checks: newest glibc symbol needed, and every library resolves inside the
 # container (= an Ubuntu 22.04 system) with FFmpeg taken from lib/.

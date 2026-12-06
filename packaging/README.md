@@ -20,8 +20,8 @@ Every package carries `LICENSE` and `licenses/` (`THIRD-PARTY.md`, and
 `common.sh`).
 
 Helpers: `make-icons.sh` (re-render the icon files after editing
-`app/lavmfx/assets/lavmfx.svg`), `install-menu-entry.sh` (shipped in the Linux
-folders), `lavmfx.desktop`, `common.sh`, `wintc/` (Windows cross toolchain).
+`app/lavmfx/assets/lavmfx.svg`), `install-menu-entry.sh` and `60-lavmfx-helios.rules` (udev rule for Helios
+laser DACs; both shipped in the Linux folders), `lavmfx.desktop`, `common.sh`, `wintc/` (Windows cross toolchain).
 
 ## Build dependencies
 
