@@ -71,6 +71,12 @@ polygons) placed on an output, next to a DMX lumiverse.
 
 ![Advanced Output: rectangle, triangle, hexagon and circle slices on one screen](docs/images/mapping.png)
 
+**3D object mapping**: a slice shows a 3D model (OBJ) of a real object, as
+your projector sees it, calibrated from a few points picked on the object.
+How-to: [docs/object-mapping.md](docs/object-mapping.md).
+
+![A 3D object slice: two stacked boxes textured with the composition](docs/images/object.png)
+
 **Slice Chase**: step sequences over the slices, built from a rule or by hand,
 played by the Slice Chase effects.
 
