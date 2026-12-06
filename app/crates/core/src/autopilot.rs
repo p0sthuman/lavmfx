@@ -41,6 +41,12 @@ pub fn due_secs(loops: f64, dur: f64, still_on_timeline: bool, bpm: f64) -> Opti
     (dur > 0.0).then_some(loops * dur)
 }
 
+/// [`due_secs`] for a Loop Crossfade clip: laps after the first are
+/// `overlap` shorter (their start already played in the overlap).
+pub fn due_with_overlap(due: f64, loops: f64, overlap: f64) -> f64 {
+    (due - (loops - 1.0).max(0.0) * overlap.max(0.0)).max(0.0)
+}
+
 /// Where autopilot goes after a clip.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Step {
@@ -166,6 +172,16 @@ pub fn pick(filled: &[usize], cur: usize, step: Step, rnd: u64) -> Option<usize>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn crossfade_laps_are_shorter() {
+        // 4 s clip, 1 s overlap: 3 loops = 4 + 3 + 3 s.
+        assert_eq!(due_with_overlap(12.0, 3.0, 1.0), 10.0);
+        // One loop (or less) is the whole file; no overlap changes nothing.
+        assert_eq!(due_with_overlap(4.0, 1.0, 1.0), 4.0);
+        assert_eq!(due_with_overlap(2.0, 0.5, 1.0), 2.0);
+        assert_eq!(due_with_overlap(12.0, 3.0, 0.0), 12.0);
+    }
 
     #[test]
     fn due_after_loops() {
