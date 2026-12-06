@@ -72,27 +72,31 @@ When a check needs sound, start at a low volume.
 
 ## New features to try
 
-- **Loop Crossfade:**
-  - A clip with a visible cut at its loop point should loop with no jump,
-    and the sound should cross without a click.
-  - Also try it backward, at speed 2, with BPM sync, and with effects on the
-    clip.
-  - Check that 4 layers in this mode stay at 60 fps.
 - **Folder and stack clips:**
   - Drop a folder on a slot: files play in natural name order with no black
     gap. New files join within a few seconds, and deleting the playing file
     doesn't stop it.
-  - In a stack clip, reorder and remove files while it plays.
+  - The Prev / Next buttons in the Clip panel (Folder and Stack sections)
+    skip to the previous or next file at once, while the clip plays.
+  - In a stack clip, reorder and remove files while it plays. Removing the
+    playing file should switch straight to the file that followed it, and the
+    rest of the list should still play in its new order.
 - **Cue points:**
   - Add, jump to, rename and move cue points.
   - Jump while the clip plays backward or is paused.
   - On a clip that isn't playing, a jump starts it at that cue.
 - **Show cues:**
-  - Record with REC, then press GO with a fade.
+  - Record with REC, then press GO with a fade. On a big composition (1000+
+    clips) the frame rate should hold while REC is armed and during the fade.
   - Ctrl+Z undoes a whole recall in one step.
-  - Base look restores many changes at once.
+  - Base look restores many changes at once. It no longer stores render
+    sizes (composition, group and layer width / height).
   - GO and Back step through the list.
-  - `/composition/cuelist/go` works over OSC and REST.
+  - AUTO recalls the cues by itself every few bars, on the downbeat: try In
+    order (back to the first after the last) and Random (never the same cue
+    twice in a row), and change the number of bars while it runs.
+  - `/composition/cuelist/go` and `/composition/cuelist/auto` work over OSC
+    and REST, and AUTO can be learnt to a MIDI pad.
   - The cue list survives save and reopen.
 - **Beat detection:**
   - The "Beat" drive should pulse on kicks and claps, with no false beats in
