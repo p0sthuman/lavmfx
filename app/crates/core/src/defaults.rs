@@ -139,7 +139,15 @@ pub const DEFAULT_LAYER_BLEND: &str = "Add";
 pub const AUTOSIZE: &[&str] = &["Off", "Fill", "Fit", "Stretch"];
 pub const CLIP_RESIZE: &[&str] = &["Fill", "Fit", "Stretch", "Original"];
 pub const PLAY_DIRECTIONS: &[&str] = &["<", "||", ">"];
-pub const PLAY_MODES: &[&str] = &["Loop", "Bounce", "Random", "Play Once & Clear", "Play Once & Hold"];
+/// "Loop Crossfade" is our own addition, last so the REST indices stay put.
+pub const PLAY_MODES: &[&str] = &[
+    "Loop",
+    "Bounce",
+    "Random",
+    "Play Once & Clear",
+    "Play Once & Hold",
+    "Loop Crossfade",
+];
 pub const PLAY_MODE_AWAY: &[&str] = &["Restart", "Continue", "Relative"];
 pub const TRANSPORT_TYPES: &[&str] = &["Timeline", "BPM Sync", "SMPTE 1", "SMPTE 2", "Denon DJ", "Pioneer DJ"];
 /// BPM Sync: loop length in beats ("Beats") or a clip tempo ("BPM").
@@ -421,6 +429,7 @@ impl TransportTimeline {
                     .with_view(ParameterView::units(DisplayUnits::Seconds)),
                 speed: RangeParam::new(ids.alloc(), 0.0, 10.0, 1.0),
                 smpteoffset: None,
+                crossfade: None,
             },
         }
     }
@@ -431,6 +440,30 @@ impl BpmSyncControls {
     pub fn ensure_bpm(&mut self, ids: &mut IdGen) {
         if self.syncmode.value == "BPM" && self.bpm.is_none() {
             self.bpm = Some(RangeParam::new(ids.alloc(), 20.0, 500.0, 120.0));
+        }
+    }
+}
+
+impl crate::model::Transport {
+    /// Play mode "Loop Crossfade" needs its overlap length (added on demand,
+    /// [`crate::transport::DEFAULT_CROSSFADE`] seconds).
+    pub fn ensure_crossfade(&mut self, ids: &mut IdGen) {
+        let (mode, xf) = match self {
+            Self::Timeline(t) => (&t.controls.playmode, &mut t.controls.crossfade),
+            Self::BpmSync(t) => (&t.controls.playmode, &mut t.controls.crossfade),
+        };
+        if xf.is_none()
+            && crate::transport::PlayMode::from_option(&mode.value) == crate::transport::PlayMode::LoopCrossfade
+        {
+            *xf = Some(
+                RangeParam::new(
+                    ids.alloc(),
+                    0.0,
+                    crate::transport::MAX_CROSSFADE,
+                    crate::transport::DEFAULT_CROSSFADE,
+                )
+                .with_view(ParameterView::units(DisplayUnits::Seconds)),
+            );
         }
     }
 }
@@ -452,6 +485,7 @@ impl TransportBpmSync {
                 bpm: None,
                 syncmode: choice(ids, SYNC_MODES, "Beats"),
                 beatloop: choice(ids, BEAT_LOOPS, "Off"),
+                crossfade: None,
             },
         }
     }

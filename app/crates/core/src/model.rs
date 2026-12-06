@@ -259,6 +259,10 @@ pub struct TimelineControls {
     /// which the clip starts, used with transport type "SMPTE 1" / "SMPTE 2".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub smpteoffset: Option<RangeParam>,
+    /// Not in the REST schema: overlap in seconds (file time) of play mode
+    /// "Loop Crossfade"; added when that mode is chosen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crossfade: Option<RangeParam>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -279,6 +283,9 @@ pub struct BpmSyncControls {
     pub bpm: Option<RangeParam>,
     pub syncmode: ChoiceParam,
     pub beatloop: ChoiceParam,
+    /// Overlap of play mode "Loop Crossfade", as in [`TimelineControls`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crossfade: Option<RangeParam>,
 }
 
 // --------------------------------------------------------------------- tracks

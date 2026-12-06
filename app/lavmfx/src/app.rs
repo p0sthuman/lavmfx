@@ -2526,6 +2526,9 @@ impl LavmfxApp {
         if let Some(lavmfx_core::Transport::BpmSync(t)) = clip.transport.as_mut() {
             t.controls.ensure_bpm(&mut self.comp.ids);
         }
+        if let Some(t) = clip.transport.as_mut() {
+            t.ensure_crossfade(&mut self.comp.ids);
+        }
         // Transport SMPTE 1 / 2: input, its timecode now, its frame rate.
         let smpte_k = match clip.transporttype.index {
             i @ (2 | 3) => Some(i as usize - 2),
