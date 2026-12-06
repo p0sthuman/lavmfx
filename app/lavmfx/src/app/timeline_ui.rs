@@ -1,0 +1,1196 @@
+//! Timeline panel (docked): the show timeline's tracks, clips and cue marks
+//! drawn against show time ([`lavmfx_core::timeline`]).
+//!
+//! Top bar: play / stop, back to the start, the playhead's time, loop,
+//! time source and offset, snapping, + Track. Below: the ruler (click =
+//! playhead, drag = loop region), the Cues lane (parameter-cue marks) and
+//! one row per track. Clips: drag to move (onto another track too), drag an
+//! edge to trim, a top corner to set a fade, Alt-click splits; right-click
+//! for more. Wheel scrolls in time, Ctrl + wheel zooms around the pointer.
+//! Files dropped from the system and clips dragged from the grid land on
+//! the track under the pointer. Edits change the composition directly; the
+//! undo history takes a step when the interaction ends.
+
+use eframe::egui::{self, Color32, Pos2, Rect, RichText, Sense, Stroke, Vec2, pos2, vec2};
+use lavmfx_core::timeline::{self, MIN_CLIP_SECS, TimeSource, TlClip, TlSource};
+
+use super::{LavmfxApp, theme, widgets};
+
+const HEADER_W: f32 = 132.0;
+const RULER_H: f32 = 20.0;
+const CUES_H: f32 = 20.0;
+const TRACK_H: f32 = 44.0;
+/// Pointer distance (px) at which an edge or fade handle is grabbed.
+const EDGE_PX: f32 = 6.0;
+/// Pointer distance (px) at which snapping pulls.
+const SNAP_PX: f32 = 8.0;
+const MIN_PX_PER_SEC: f32 = 2.0;
+const MAX_PX_PER_SEC: f32 = 800.0;
+
+/// Beat grid snapping.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Snap {
+    Off,
+    Bars,
+    #[default]
+    Beats,
+    Half,
+    Quarter,
+}
+
+impl Snap {
+    const ALL: [(Snap, &str); 5] = [
+        (Snap::Off, "Off"),
+        (Snap::Bars, "Bars"),
+        (Snap::Beats, "Beats"),
+        (Snap::Half, "1/2 beat"),
+        (Snap::Quarter, "1/4 beat"),
+    ];
+
+    /// Beats per grid step (`None` = off).
+    fn division(self) -> Option<f64> {
+        match self {
+            Snap::Off => None,
+            Snap::Bars => Some(4.0),
+            Snap::Beats => Some(1.0),
+            Snap::Half => Some(0.5),
+            Snap::Quarter => Some(0.25),
+        }
+    }
+
+    fn name(self) -> &'static str {
+        Snap::ALL.iter().find(|(s, _)| *s == self).map_or("", |(_, n)| n)
+    }
+}
+
+/// What a drag in the panel does.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Drag {
+    /// Move a clip; `grab` = show seconds from its start to the pointer.
+    Move {
+        id: u64,
+        grab: f64,
+    },
+    TrimStart(u64),
+    TrimEnd(u64),
+    FadeIn(u64),
+    FadeOut(u64),
+    Mark(u64),
+    /// Loop region from `anchor` to the pointer.
+    Region {
+        anchor: f64,
+    },
+}
+
+/// Panel state (not saved).
+pub struct TimelineView {
+    /// Zoom.
+    pub px_per_sec: f32,
+    /// Show time at the left edge of the track area.
+    pub scroll: f64,
+    pub snap: Snap,
+    drag: Option<Drag>,
+    pub selected: Option<u64>,
+    /// Track rows on screen last frame (for drops from the grid and the system).
+    rows: Vec<(Rect, usize)>,
+    /// Left edge and width of the track area last frame.
+    x0: f32,
+    width: f32,
+}
+
+impl Default for TimelineView {
+    fn default() -> Self {
+        Self {
+            px_per_sec: 40.0,
+            scroll: 0.0,
+            snap: Snap::default(),
+            drag: None,
+            selected: None,
+            rows: Vec::new(),
+            x0: 0.0,
+            width: 600.0,
+        }
+    }
+}
+
+impl TimelineView {
+    fn x_of(&self, t: f64) -> f32 {
+        self.x0 + ((t - self.scroll) * f64::from(self.px_per_sec)) as f32
+    }
+
+    fn t_of(&self, x: f32) -> f64 {
+        self.scroll + f64::from(x - self.x0) / f64::from(self.px_per_sec)
+    }
+
+    /// Zoom by `factor` keeping the time under `x` in place.
+    fn zoom_at(&mut self, x: f32, factor: f32) {
+        let t = self.t_of(x);
+        self.px_per_sec = (self.px_per_sec * factor).clamp(MIN_PX_PER_SEC, MAX_PX_PER_SEC);
+        self.scroll = (t - f64::from(x - self.x0) / f64::from(self.px_per_sec)).max(0.0);
+    }
+
+    /// (track, show time) under a screen point, from last frame's layout.
+    pub fn drop_at(&self, p: Pos2) -> Option<(usize, f64)> {
+        let &(_, track) = self.rows.iter().find(|(r, _)| r.contains(p))?;
+        Some((track, self.t_of(p.x).max(0.0)))
+    }
+}
+
+/// "m:ss.cc" (and hours when needed).
+pub fn fmt_time(t: f64) -> String {
+    let t = t.max(0.0);
+    let cs = (t * 100.0).round() as u64;
+    let (h, m, s, c) = (cs / 360_000, cs / 6000 % 60, cs / 100 % 60, cs % 100);
+    if h > 0 {
+        format!("{h}:{m:02}:{s:02}.{c:02}")
+    } else {
+        format!("{m}:{s:02}.{c:02}")
+    }
+}
+
+/// Seconds between ruler labels for a zoom: the smallest "nice" step with
+/// labels at least `min_px` apart.
+fn ruler_step(px_per_sec: f32, min_px: f32) -> f64 {
+    const STEPS: [f64; 12] = [0.1, 0.25, 0.5, 1.0, 2.0, 5.0, 10.0, 15.0, 30.0, 60.0, 300.0, 600.0];
+    STEPS
+        .iter()
+        .copied()
+        .find(|s| *s as f32 * px_per_sec >= min_px)
+        .unwrap_or(1800.0)
+}
+
+/// Pick `t` up to the nearest snap point within `tol` seconds.
+fn snapped(t: f64, points: &[f64], grid: Option<(f64, f64)>, tol: f64) -> f64 {
+    let on_point = timeline::snap_to_points(t, points, tol);
+    if on_point != t {
+        return on_point;
+    }
+    match grid {
+        Some((bpm, div)) => timeline::snap(t, bpm, div, tol),
+        None => t,
+    }
+}
+
+impl LavmfxApp {
+    /// Display name of a timeline clip, and whether it's sound only.
+    fn tl_clip_label(&self, c: &TlClip) -> (String, bool) {
+        let stem = |p: &str| {
+            std::path::Path::new(p)
+                .file_stem()
+                .map_or_else(|| p.to_owned(), |s| s.to_string_lossy().into_owned())
+        };
+        let audio = match &c.source {
+            TlSource::File(p) => lavmfx_media::is_audio_file(std::path::Path::new(p)),
+            _ => false,
+        };
+        let name = if !c.name.is_empty() {
+            c.name.clone()
+        } else {
+            match &c.source {
+                TlSource::File(p) => stem(p),
+                TlSource::Generator(n) => n.clone(),
+                TlSource::Grid(id) => match timeline::find_grid_clip(&self.comp, *id) {
+                    Some(g) if !g.name.value.is_empty() => format!("grid: {}", g.name.value),
+                    Some(_) => "grid clip".into(),
+                    None => "grid clip (gone)".into(),
+                },
+            }
+        };
+        (name, audio)
+    }
+
+    /// Cue points (file seconds) for a timeline clip: its grid clip's, or for
+    /// a file those of a grid clip playing the same file.
+    fn tl_cue_points(&self, c: &TlClip) -> Vec<f64> {
+        let grid = match &c.source {
+            TlSource::Grid(id) => timeline::find_grid_clip(&self.comp, *id),
+            TlSource::File(p) => self
+                .comp
+                .layers
+                .iter()
+                .flat_map(|l| l.clips.iter())
+                .find(|g| g.video_path() == Some(p.as_str()) && !g.cues.is_empty()),
+            TlSource::Generator(_) => None,
+        };
+        grid.map(|g| g.cues.iter().map(|q| q.time).collect())
+            .unwrap_or_default()
+    }
+
+    /// Add a media file to track `track` at show time `at` (length from the
+    /// file: 5 s for images, 10 s when it can't be read).
+    pub(super) fn timeline_add_file(&mut self, track: usize, at: f64, path: &std::path::Path) -> bool {
+        if !lavmfx_media::is_media_file(path) {
+            return false;
+        }
+        let length = match lavmfx_media::probe(path) {
+            Ok(i) if i.is_still => 5.0,
+            Ok(i) if i.duration.as_secs_f64() > 0.0 => i.duration.as_secs_f64(),
+            _ => 10.0,
+        };
+        let clip = TlClip {
+            source: TlSource::File(path.to_string_lossy().into_owned()),
+            start: at,
+            length,
+            ..TlClip::default()
+        };
+        let added = self.comp.timeline.add_clip(track, clip);
+        if let Some((_, id)) = added {
+            self.tl_view.selected = Some(id);
+        }
+        added.is_some()
+    }
+
+    /// Put grid clip (layer, column) of the active deck on track `track` at `at`.
+    pub(super) fn timeline_add_grid(&mut self, track: usize, at: f64, (li, ci): (usize, usize)) {
+        let Some(g) = self.comp.layers.get(li).and_then(|l| l.clips.get(ci)) else {
+            return;
+        };
+        if g.video_path().is_none() && g.source().is_none() {
+            return;
+        }
+        let secs = g.file_seconds();
+        let length = if g.source().is_some() || secs <= 0.0 {
+            10.0
+        } else {
+            secs
+        };
+        let clip = TlClip {
+            source: TlSource::Grid(g.id),
+            start: at,
+            length,
+            ..TlClip::default()
+        };
+        if let Some((_, id)) = self.comp.timeline.add_clip(track, clip) {
+            self.tl_view.selected = Some(id);
+            self.status = "Grid clip added to the timeline".into();
+        }
+    }
+
+    pub(super) fn timeline_panel(&mut self, ui: &mut egui::Ui) {
+        self.timeline_bar(ui);
+        ui.add_space(2.0);
+        self.timeline_body(ui);
+    }
+
+    fn timeline_bar(&mut self, ui: &mut egui::Ui) {
+        use super::shortcuts::{LearnTarget, learn_target};
+        ui.horizontal_wrapped(|ui| {
+            let size = vec2(22.0, 20.0);
+            let playing = self.tl_run.playing();
+            let play = widgets::icon_button(
+                ui,
+                if playing {
+                    widgets::Icon::Pause
+                } else {
+                    widgets::Icon::Forward
+                },
+                playing,
+                size,
+                true,
+            )
+            .on_hover_text(if playing {
+                "Stop the timeline"
+            } else {
+                "Play the timeline"
+            });
+            learn_target(
+                ui,
+                play.rect,
+                LearnTarget::Address("/composition/timeline/toggle".into()),
+            );
+            if play.clicked() {
+                self.timeline_cmd(lavmfx_core::control::TimelineCmd::Toggle);
+            }
+            let back = widgets::icon_button(ui, widgets::Icon::PrevClip, false, size, true)
+                .on_hover_text("Back to the start (of the loop region while looping)");
+            learn_target(
+                ui,
+                back.rect,
+                LearnTarget::Address("/composition/timeline/restart".into()),
+            );
+            if back.clicked() {
+                self.timeline_cmd(lavmfx_core::control::TimelineCmd::Restart);
+            }
+            ui.label(RichText::new(fmt_time(self.tl_run.transport.time)).monospace().strong())
+                .on_hover_text("Playhead (show time)");
+            let mut looping = self.comp.timeline.looping;
+            let r = widgets::toggle_box(
+                ui,
+                &mut looping,
+                "LOOP",
+                "Loop the region set on the ruler (drag on the ruler to set it)",
+                vec2(44.0, 20.0),
+            );
+            learn_target(ui, r.rect, LearnTarget::Address("/composition/timeline/loop".into()));
+            if r.clicked() {
+                self.comp.timeline.looping = looping;
+            }
+            ui.separator();
+            let tl = &mut self.comp.timeline;
+            egui::ComboBox::from_id_salt("tl-source")
+                .width(96.0)
+                .selected_text(tl.source.name())
+                .show_ui(ui, |ui| {
+                    for (s, name) in TimeSource::ALL {
+                        ui.selectable_value(&mut tl.source, s, name);
+                    }
+                })
+                .response
+                .on_hover_text(
+                    "Where show time comes from: the timeline's own clock, SMPTE 1 timecode, or the \
+                     tempo clock's beats (follows Ableton Link)",
+                );
+            if tl.source != TimeSource::Internal {
+                ui.add(
+                    egui::DragValue::new(&mut tl.offset)
+                        .speed(0.1)
+                        .range(-86_400.0..=86_400.0)
+                        .prefix("offset ")
+                        .suffix(" s"),
+                )
+                .on_hover_text("Show time = timecode (or beat seconds) − offset");
+            }
+            ui.separator();
+            let v = &mut self.tl_view;
+            egui::ComboBox::from_id_salt("tl-snap")
+                .width(76.0)
+                .selected_text(format!("Snap: {}", v.snap.name()))
+                .show_ui(ui, |ui| {
+                    for (s, name) in Snap::ALL {
+                        ui.selectable_value(&mut v.snap, s, name);
+                    }
+                })
+                .response
+                .on_hover_text(
+                    "Snap to the beat grid at the current tempo. Clip edges, marks, the playhead and \
+                     the file's cue points always snap.",
+                );
+            if ui
+                .button("Fit")
+                .on_hover_text("Zoom to show the whole timeline")
+                .clicked()
+            {
+                let end = self.comp.timeline.end().max(10.0);
+                let w = self.tl_view.width.max(100.0);
+                self.tl_view.px_per_sec = (w / end as f32 * 0.95).clamp(MIN_PX_PER_SEC, MAX_PX_PER_SEC);
+                self.tl_view.scroll = 0.0;
+            }
+            if ui
+                .button("+ Track")
+                .on_hover_text("A new track, playing on the first layer no other track uses")
+                .clicked()
+            {
+                let used: Vec<_> = self.comp.timeline.tracks.iter().filter_map(|t| t.layer).collect();
+                let layer = self.comp.layers.iter().map(|l| l.id).find(|id| !used.contains(id));
+                self.comp.timeline.add_track(layer);
+            }
+        });
+    }
+
+    fn timeline_body(&mut self, ui: &mut egui::Ui) {
+        let pal = theme::pal(ui);
+        let ntracks = self.comp.timeline.tracks.len();
+        let want_h = RULER_H + CUES_H + TRACK_H * ntracks as f32 + TRACK_H;
+        let avail = ui.available_size();
+        let (outer, _) = ui.allocate_exact_size(vec2(avail.x, avail.y.max(want_h.min(240.0))), Sense::hover());
+        let painter = ui.painter_at(outer);
+        painter.rect_filled(outer, 0.0, pal.ground);
+        let content = Rect::from_min_max(pos2(outer.min.x + HEADER_W, outer.min.y), outer.max);
+        self.tl_view.x0 = content.min.x;
+        self.tl_view.width = content.width();
+
+        // Wheel: scroll in time; Ctrl + wheel zooms around the pointer.
+        if ui.rect_contains_pointer(content) {
+            let (wheel, zoom, pointer) = ui.input(|i| (i.smooth_scroll_delta, i.zoom_delta(), i.pointer.hover_pos()));
+            if zoom != 1.0
+                && let Some(p) = pointer
+            {
+                self.tl_view.zoom_at(p.x, zoom);
+            } else if wheel != Vec2::ZERO {
+                let d = if wheel.x.abs() > wheel.y.abs() {
+                    wheel.x
+                } else {
+                    wheel.y
+                };
+                self.tl_view.scroll =
+                    (self.tl_view.scroll - f64::from(d) / f64::from(self.tl_view.px_per_sec)).max(0.0);
+            }
+        }
+
+        let ruler = Rect::from_min_size(content.min, vec2(content.width(), RULER_H));
+        let cues = Rect::from_min_size(pos2(content.min.x, ruler.max.y), vec2(content.width(), CUES_H));
+        let tracks_top = cues.max.y;
+
+        // Snap helpers.
+        let bpm = self.clock.bpm;
+        let grid = self.tl_view.snap.division().map(|d| (bpm, d));
+        let tol = f64::from(SNAP_PX / self.tl_view.px_per_sec);
+        let playhead = self.tl_run.transport.time;
+
+        self.timeline_ruler(ui, &painter, ruler, grid, tol);
+        self.timeline_cues_lane(ui, &painter, cues, outer, grid, tol);
+
+        // Track rows.
+        let mut rows = Vec::new();
+        let mut remove_track = None;
+        for ti in 0..ntracks {
+            let y = tracks_top + TRACK_H * ti as f32;
+            if y > outer.max.y {
+                break;
+            }
+            let row = Rect::from_min_max(
+                pos2(content.min.x, y),
+                pos2(content.max.x, (y + TRACK_H).min(outer.max.y)),
+            );
+            let head = Rect::from_min_max(pos2(outer.min.x, y), pos2(content.min.x, row.max.y));
+            rows.push((row, ti));
+            painter.rect_filled(row.shrink2(vec2(0.0, 1.0)), 0.0, pal.panel);
+            if self.timeline_track_header(ui, head, ti) {
+                remove_track = Some(ti);
+            }
+        }
+        self.tl_view.rows = rows.clone();
+        // "+ Track" row hint.
+        let after = tracks_top + TRACK_H * ntracks as f32;
+        if after + 16.0 < outer.max.y && ntracks == 0 {
+            painter.text(
+                pos2(content.min.x + 8.0, after + 10.0),
+                egui::Align2::LEFT_TOP,
+                "+ Track adds a track; drop files or grid clips on it",
+                egui::FontId::proportional(12.0),
+                pal.text_weak,
+            );
+        }
+
+        // Clips.
+        let mut action: Option<ClipAction> = None;
+        for &(row, ti) in &rows {
+            for ci in 0..self.comp.timeline.tracks[ti].clips.len() {
+                let c = self.comp.timeline.tracks[ti].clips[ci].clone();
+                let (x1, x2) = (self.tl_view.x_of(c.start), self.tl_view.x_of(c.end()));
+                if x2 < content.min.x || x1 > content.max.x {
+                    continue;
+                }
+                let r = Rect::from_min_max(
+                    pos2(x1.max(content.min.x - 2.0), row.min.y + 3.0),
+                    pos2(x2, row.max.y - 3.0),
+                );
+                if let Some(a) = self.timeline_clip(ui, &painter, r, &c, ti) {
+                    action = Some(a);
+                }
+            }
+        }
+        if let Some(a) = action {
+            self.timeline_clip_action(a);
+        }
+
+        // Dragging.
+        self.timeline_drag(ui, grid, tol);
+
+        // Grid clip being dragged over a track: where it would land.
+        if self.clip_drag.is_some()
+            && let Some(p) = ui.input(|i| i.pointer.hover_pos())
+            && let Some((ti, t)) = self.tl_view.drop_at(p)
+        {
+            let x = self.tl_view.x_of(t);
+            if let Some(&(row, _)) = rows.iter().find(|(_, i)| *i == ti) {
+                painter.line_segment([pos2(x, row.min.y), pos2(x, row.max.y)], Stroke::new(2.0, pal.drop));
+            }
+        }
+
+        // Playhead and loop region on top.
+        let tl = &self.comp.timeline;
+        if let Some(r) = tl.region {
+            let (a, b) = (self.tl_view.x_of(r.start), self.tl_view.x_of(r.end));
+            let col = if tl.looping { pal.accent } else { pal.text_weak };
+            for x in [a, b] {
+                if x >= content.min.x && x <= content.max.x {
+                    painter.line_segment(
+                        [pos2(x, ruler.min.y), pos2(x, outer.max.y)],
+                        Stroke::new(1.0, col.gamma_multiply(0.5)),
+                    );
+                }
+            }
+        }
+        let px = self.tl_view.x_of(playhead);
+        if px >= content.min.x && px <= content.max.x {
+            painter.line_segment(
+                [pos2(px, ruler.min.y), pos2(px, outer.max.y)],
+                Stroke::new(1.5, pal.accent),
+            );
+        }
+        // Keep the playhead in view while playing.
+        if self.tl_run.playing() && self.tl_view.drag.is_none() && px > content.max.x - 20.0 {
+            self.tl_view.scroll = playhead - f64::from(content.width() * 0.1 / self.tl_view.px_per_sec);
+        }
+        if self.tl_run.playing() {
+            ui.ctx().request_repaint();
+        }
+
+        // Deleted at the end, so this frame's rows still match the tracks.
+        if let Some(ti) = remove_track
+            && ti < self.comp.timeline.tracks.len()
+        {
+            self.comp.timeline.tracks.remove(ti);
+        }
+        // Delete the selected clip with Delete / Backspace while the pointer is over the panel.
+        if ui.rect_contains_pointer(outer)
+            && !ui.ctx().egui_wants_keyboard_input()
+            && ui.input(|i| i.key_pressed(egui::Key::Delete) || i.key_pressed(egui::Key::Backspace))
+            && let Some(id) = self.tl_view.selected.take()
+        {
+            self.comp.timeline.remove_clip(id);
+        }
+    }
+
+    fn timeline_ruler(
+        &mut self,
+        ui: &mut egui::Ui,
+        painter: &egui::Painter,
+        ruler: Rect,
+        grid: Option<(f64, f64)>,
+        tol: f64,
+    ) {
+        let pal = theme::pal(ui);
+        painter.rect_filled(ruler, 0.0, pal.band);
+        // Loop region band.
+        if let Some(r) = self.comp.timeline.region {
+            let band = Rect::from_min_max(
+                pos2(self.tl_view.x_of(r.start).max(ruler.min.x), ruler.max.y - 5.0),
+                pos2(self.tl_view.x_of(r.end).min(ruler.max.x), ruler.max.y),
+            );
+            if band.width() > 0.0 {
+                let col = if self.comp.timeline.looping {
+                    pal.accent
+                } else {
+                    pal.text_weak
+                };
+                painter.rect_filled(band, 0.0, col);
+            }
+        }
+        // Beats (faint) when there's room, labelled seconds.
+        let bpm = self.clock.bpm;
+        if bpm > 0.0 {
+            let beat = 60.0 / bpm;
+            if beat as f32 * self.tl_view.px_per_sec >= 6.0 {
+                let first = (self.tl_view.scroll / beat).floor() as i64;
+                let last = (self.tl_view.t_of(ruler.max.x) / beat).ceil() as i64;
+                for b in first.max(0)..=last {
+                    let x = self.tl_view.x_of(b as f64 * beat);
+                    let h = if b % 4 == 0 { 6.0 } else { 3.0 };
+                    painter.line_segment(
+                        [pos2(x, ruler.max.y - h), pos2(x, ruler.max.y)],
+                        Stroke::new(1.0, pal.text_weak.gamma_multiply(0.5)),
+                    );
+                }
+            }
+        }
+        let step = ruler_step(self.tl_view.px_per_sec, 64.0);
+        let first = (self.tl_view.scroll / step).floor() as i64;
+        let last = (self.tl_view.t_of(ruler.max.x) / step).ceil() as i64;
+        for k in first.max(0)..=last {
+            let t = k as f64 * step;
+            let x = self.tl_view.x_of(t);
+            painter.line_segment(
+                [pos2(x, ruler.min.y + 2.0), pos2(x, ruler.max.y)],
+                Stroke::new(1.0, pal.text_weak),
+            );
+            let label = if step < 1.0 {
+                format!("{t:.2}")
+            } else {
+                fmt_time(t).trim_end_matches(".00").to_owned()
+            };
+            painter.text(
+                pos2(x + 3.0, ruler.min.y + 2.0),
+                egui::Align2::LEFT_TOP,
+                label,
+                egui::FontId::proportional(11.0),
+                pal.text_weak,
+            );
+        }
+        let r = ui
+            .interact(ruler, ui.scope_id().with("tl-ruler"), Sense::click_and_drag())
+            .on_hover_text("Click: move the playhead · drag: set the loop region");
+        let points = [0.0, self.tl_run.transport.time];
+        if r.clicked()
+            && let Some(p) = r.interact_pointer_pos()
+        {
+            let t = snapped(self.tl_view.t_of(p.x).max(0.0), &points, grid, tol);
+            self.timeline_seek(t);
+        }
+        if r.drag_started()
+            && let Some(p) = r.interact_pointer_pos()
+        {
+            let anchor = snapped(self.tl_view.t_of(p.x).max(0.0), &points, grid, tol);
+            self.tl_view.drag = Some(Drag::Region { anchor });
+        }
+    }
+
+    /// Move the playhead (what plays there starts at the next tick).
+    pub(super) fn timeline_seek(&mut self, t: f64) {
+        self.tl_run.transport.seek(t);
+    }
+
+    fn timeline_cues_lane(
+        &mut self,
+        ui: &mut egui::Ui,
+        painter: &egui::Painter,
+        lane: Rect,
+        outer: Rect,
+        grid: Option<(f64, f64)>,
+        tol: f64,
+    ) {
+        let pal = theme::pal(ui);
+        painter.rect_filled(lane, 0.0, pal.panel);
+        let head = Rect::from_min_max(pos2(outer.min.x, lane.min.y), pos2(lane.min.x, lane.max.y));
+        painter.text(
+            pos2(head.min.x + 6.0, head.center().y),
+            egui::Align2::LEFT_CENTER,
+            "Cues",
+            egui::FontId::proportional(12.0),
+            pal.text_weak,
+        );
+        ui.interact(head, ui.scope_id().with("tl-cues-head"), Sense::hover())
+            .on_hover_text(
+                "Parameter cue marks: each recalls its cue (with the cue's fade) when the playhead passes it",
+            );
+        // Empty lane: right-click adds a mark.
+        let bg = ui.interact(lane, ui.scope_id().with("tl-cues"), Sense::click());
+        let at = bg
+            .interact_pointer_pos()
+            .or(ui.input(|i| i.pointer.hover_pos()))
+            .map(|p| self.tl_view.t_of(p.x).max(0.0));
+        let cue_names: Vec<(u64, String)> = self.comp.cuelist.cues.iter().map(|c| (c.id, c.name.clone())).collect();
+        bg.context_menu(|ui| {
+            if cue_names.is_empty() {
+                ui.label("No parameter cues yet (Parameter Cues panel › + Cue)");
+                return;
+            }
+            ui.label(RichText::new("Add mark").weak());
+            for (id, name) in &cue_names {
+                if ui.button(name).clicked() {
+                    let t = snapped(at.unwrap_or(0.0), &[self.tl_run.transport.time], grid, tol);
+                    self.comp.timeline.add_mark(t, *id);
+                    ui.close();
+                }
+            }
+        });
+        // Marks.
+        let marks = self.comp.timeline.marks.clone();
+        for m in marks {
+            let x = self.tl_view.x_of(m.time);
+            if x < lane.min.x - 4.0 || x > lane.max.x + 80.0 {
+                continue;
+            }
+            let c = pos2(x, lane.center().y);
+            let name = self
+                .comp
+                .cuelist
+                .index_of(m.cue)
+                .map(|i| self.comp.cuelist.cues[i].name.clone());
+            let col = if name.is_some() { pal.accent } else { pal.danger };
+            let d = 5.0;
+            painter.add(egui::Shape::convex_polygon(
+                vec![
+                    pos2(c.x, c.y - d),
+                    pos2(c.x + d, c.y),
+                    pos2(c.x, c.y + d),
+                    pos2(c.x - d, c.y),
+                ],
+                col,
+                Stroke::NONE,
+            ));
+            let label = name.clone().unwrap_or_else(|| "cue deleted".into());
+            let room = 120.0_f32.min(lane.max.x - (x + 8.0));
+            if room > 16.0 {
+                let galley = fit_text(painter, &label, room, pal.text);
+                painter.galley(pos2(x + 8.0, lane.center().y - galley.size().y / 2.0), galley, pal.text);
+            }
+            let hit = Rect::from_center_size(c, vec2(12.0, CUES_H));
+            let r = ui
+                .interact(hit, ui.scope_id().with(("tl-mark", m.id)), Sense::click_and_drag())
+                .on_hover_text(format!(
+                    "{label} at {} · drag to move · right-click to change",
+                    fmt_time(m.time)
+                ));
+            if r.drag_started() {
+                self.tl_view.drag = Some(Drag::Mark(m.id));
+            }
+            r.context_menu(|ui| {
+                ui.label(RichText::new("Recall cue").weak());
+                for (id, n) in &cue_names {
+                    if ui.selectable_label(*id == m.cue, n).clicked() {
+                        if let Some(mk) = self.comp.timeline.marks.iter_mut().find(|x| x.id == m.id) {
+                            mk.cue = *id;
+                        }
+                        ui.close();
+                    }
+                }
+                ui.separator();
+                if ui.button("Delete mark").clicked() {
+                    self.comp.timeline.remove_mark(m.id);
+                    ui.close();
+                }
+            });
+        }
+    }
+
+    /// Track `ti`'s header; true when its × was pressed.
+    fn timeline_track_header(&mut self, ui: &mut egui::Ui, head: Rect, ti: usize) -> bool {
+        let pal = theme::pal(ui);
+        ui.painter().rect_filled(head.shrink2(vec2(0.0, 1.0)), 0.0, pal.band);
+        let layers: Vec<(lavmfx_core::Id, String)> = self
+            .comp
+            .layers
+            .iter()
+            .enumerate()
+            .map(|(i, l)| {
+                let n = if l.name.value.is_empty() {
+                    format!("Layer {}", i + 1)
+                } else {
+                    l.name.value.clone()
+                };
+                (l.id, n)
+            })
+            .collect();
+        let mut remove = false;
+        let mut child = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(head.shrink(3.0))
+                .layout(egui::Layout::top_down(egui::Align::Min)),
+        );
+        let tr = &mut self.comp.timeline.tracks[ti];
+        child.horizontal(|ui| {
+            ui.add(
+                egui::TextEdit::singleline(&mut tr.name)
+                    .desired_width(HEADER_W - 50.0)
+                    .font(egui::TextStyle::Small),
+            )
+            .on_hover_text("Track name");
+            if ui
+                .add(egui::Button::new(RichText::new("×").small()).frame(false))
+                .on_hover_text("Delete this track and its clips")
+                .clicked()
+            {
+                remove = true;
+            }
+        });
+        child.horizontal(|ui| {
+            let cur = tr
+                .layer
+                .and_then(|id| layers.iter().find(|(l, _)| *l == id))
+                .map_or("No layer", |(_, n)| n.as_str());
+            egui::ComboBox::from_id_salt(("tl-layer", tr.id))
+                .width(HEADER_W - 44.0)
+                .selected_text(RichText::new(cur).small())
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut tr.layer, None, "No layer");
+                    for (id, n) in &layers {
+                        ui.selectable_value(&mut tr.layer, Some(*id), n);
+                    }
+                })
+                .response
+                .on_hover_text("The layer this track plays on");
+            let mut on = tr.mute;
+            widgets::toggle_box(
+                ui,
+                &mut on,
+                "M",
+                "Mute: the layer is left alone (its grid clip keeps playing)",
+                vec2(20.0, 18.0),
+            );
+            tr.mute = on;
+        });
+        remove
+    }
+
+    /// Draw one clip and handle its pointer input.
+    fn timeline_clip(
+        &mut self,
+        ui: &mut egui::Ui,
+        painter: &egui::Painter,
+        r: Rect,
+        c: &TlClip,
+        ti: usize,
+    ) -> Option<ClipAction> {
+        let pal = theme::pal(ui);
+        let selected = self.tl_view.selected == Some(c.id);
+        let (label, audio) = self.tl_clip_label(c);
+        let missing = match &c.source {
+            TlSource::File(p) => !std::path::Path::new(p).exists(),
+            TlSource::Grid(id) => timeline::find_grid_clip(&self.comp, *id).is_none(),
+            TlSource::Generator(_) => false,
+        };
+        let fill = if missing {
+            pal.danger.gamma_multiply(0.5)
+        } else if audio {
+            pal.audio.gamma_multiply(0.45)
+        } else {
+            pal.accent_dim
+        };
+        painter.rect_filled(r, theme::RADIUS as f32, fill);
+        if selected {
+            painter.rect_stroke(
+                r,
+                theme::RADIUS as f32,
+                Stroke::new(1.5, pal.text_strong),
+                egui::StrokeKind::Inside,
+            );
+        }
+        // Fades: a line from the corner.
+        let (fi, fo) = c.fades();
+        let shade = Color32::from_black_alpha(90);
+        if fi > 0.0 {
+            let x = self.tl_view.x_of(c.start + fi);
+            painter.add(egui::Shape::convex_polygon(
+                vec![r.left_top(), pos2(x, r.top()), r.left_bottom()],
+                shade,
+                Stroke::NONE,
+            ));
+        }
+        if fo > 0.0 {
+            let x = self.tl_view.x_of(c.end() - fo);
+            painter.add(egui::Shape::convex_polygon(
+                vec![pos2(x, r.top()), r.right_top(), r.right_bottom()],
+                shade,
+                Stroke::NONE,
+            ));
+        }
+        // Cue points of its file: ticks.
+        for t in c.cue_times(&self.tl_cue_points(c)) {
+            let x = self.tl_view.x_of(t);
+            painter.line_segment(
+                [pos2(x, r.bottom() - 7.0), pos2(x, r.bottom())],
+                Stroke::new(1.0, pal.text_strong),
+            );
+        }
+        // Name.
+        let text = if audio { format!("♪ {label}") } else { label.clone() };
+        let room = r.width() - 8.0;
+        if room > 12.0 {
+            let g = fit_text(painter, &text, room, pal.text_strong);
+            painter.galley(pos2(r.left() + 4.0, r.top() + 3.0), g, pal.text_strong);
+        }
+        let r_in = ui.interact(r, ui.scope_id().with(("tl-clip", c.id)), Sense::click_and_drag());
+        let hover = format!(
+            "{text}\n{} – {} ({:.2} s){}{}",
+            fmt_time(c.start),
+            fmt_time(c.end()),
+            c.length,
+            if c.in_point > 0.0 {
+                format!(" · from {:.2} s of the file", c.in_point)
+            } else {
+                String::new()
+            },
+            if (c.speed - 1.0).abs() > 1e-6 {
+                format!(" · speed {:.2}", c.speed)
+            } else {
+                String::new()
+            },
+        );
+        let r_in = r_in.on_hover_text(hover);
+        // Where the pointer is on the clip decides the grab.
+        let (x_fi, x_fo) = (self.tl_view.x_of(c.start + fi), self.tl_view.x_of(c.end() - fo));
+        let zone = |p: Pos2| {
+            let near_top = p.y < r.top() + 10.0;
+            if near_top && (p.x - x_fi).abs() < EDGE_PX && r.width() > 24.0 {
+                Some(Drag::FadeIn(c.id))
+            } else if near_top && (p.x - x_fo).abs() < EDGE_PX && r.width() > 24.0 {
+                Some(Drag::FadeOut(c.id))
+            } else if (p.x - r.left()).abs() < EDGE_PX {
+                Some(Drag::TrimStart(c.id))
+            } else if (p.x - r.right()).abs() < EDGE_PX {
+                Some(Drag::TrimEnd(c.id))
+            } else {
+                None
+            }
+        };
+        if let Some(p) = r_in.hover_pos() {
+            match zone(p) {
+                Some(Drag::TrimStart(_) | Drag::TrimEnd(_)) => {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal)
+                }
+                Some(_) => ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand),
+                None => {}
+            }
+        }
+        if r_in.drag_started()
+            && let Some(p) = r_in.interact_pointer_pos()
+        {
+            let grab = self.tl_view.t_of(p.x) - c.start;
+            let d = zone(p).unwrap_or(Drag::Move { id: c.id, grab });
+            self.tl_view.selected = Some(c.id);
+            self.tl_view.drag = Some(d);
+        }
+        if r_in.clicked() {
+            self.tl_view.selected = Some(c.id);
+            if ui.input(|i| i.modifiers.alt)
+                && let Some(p) = r_in.interact_pointer_pos()
+            {
+                return Some(ClipAction::Split(ti, c.id, self.tl_view.t_of(p.x)));
+            }
+        }
+        let mut act = None;
+        let cue_points = self.tl_cue_points(c);
+        let mut speed = c.speed;
+        let mut fade = (c.fade_in, c.fade_out);
+        let mut name = c.name.clone();
+        r_in.context_menu(|ui| {
+            ui.label(RichText::new(&label).strong());
+            if ui.button("Split at the playhead").clicked() {
+                act = Some(ClipAction::Split(ti, c.id, self.tl_run.transport.time));
+                ui.close();
+            }
+            ui.horizontal(|ui| {
+                ui.label("Name");
+                ui.add(
+                    egui::TextEdit::singleline(&mut name)
+                        .desired_width(120.0)
+                        .hint_text("from the source"),
+                );
+            });
+            ui.add(
+                egui::DragValue::new(&mut speed)
+                    .range(timeline::MIN_SPEED..=timeline::MAX_SPEED)
+                    .speed(0.01)
+                    .prefix("speed "),
+            );
+            ui.horizontal(|ui| {
+                ui.add(
+                    egui::DragValue::new(&mut fade.0)
+                        .range(0.0..=600.0)
+                        .speed(0.05)
+                        .prefix("fade in ")
+                        .suffix(" s"),
+                );
+                ui.add(
+                    egui::DragValue::new(&mut fade.1)
+                        .range(0.0..=600.0)
+                        .speed(0.05)
+                        .prefix("fade out ")
+                        .suffix(" s"),
+                );
+            });
+            if !cue_points.is_empty() {
+                ui.menu_button("Start at cue point", |ui| {
+                    for (i, t) in cue_points.iter().enumerate() {
+                        if ui.button(format!("Cue {} ({:.2} s)", i + 1, t)).clicked() {
+                            act = Some(ClipAction::InPoint(c.id, *t));
+                            ui.close();
+                        }
+                    }
+                });
+            }
+            ui.separator();
+            if ui.button("Delete clip").clicked() {
+                act = Some(ClipAction::Delete(c.id));
+                ui.close();
+            }
+        });
+        if speed != c.speed || fade != (c.fade_in, c.fade_out) || name != c.name {
+            act = Some(ClipAction::Props {
+                id: c.id,
+                speed,
+                fade,
+                name,
+            });
+        }
+        act
+    }
+
+    fn timeline_clip_action(&mut self, a: ClipAction) {
+        let tl = &mut self.comp.timeline;
+        match a {
+            ClipAction::Split(ti, id, t) => {
+                if let Some(ci) = tl.tracks.get(ti).and_then(|tr| tr.index_of(id))
+                    && tl.split(ti, ci, t).is_none()
+                {
+                    self.status = "Too close to the clip's edge to split".into();
+                }
+            }
+            ClipAction::Delete(id) => {
+                tl.remove_clip(id);
+                if self.tl_view.selected == Some(id) {
+                    self.tl_view.selected = None;
+                }
+            }
+            ClipAction::InPoint(id, t) => {
+                if let Some((ti, ci)) = tl.find_clip(id) {
+                    tl.tracks[ti].clips[ci].in_point = t.max(0.0);
+                }
+            }
+            ClipAction::Props { id, speed, fade, name } => {
+                if let Some((ti, ci)) = tl.find_clip(id) {
+                    let c = &mut tl.tracks[ti].clips[ci];
+                    c.speed = speed.clamp(timeline::MIN_SPEED, timeline::MAX_SPEED);
+                    c.fade_in = fade.0.max(0.0);
+                    c.fade_out = fade.1.max(0.0);
+                    c.name = name;
+                }
+            }
+        }
+    }
+
+    /// Follow the running drag.
+    fn timeline_drag(&mut self, ui: &mut egui::Ui, grid: Option<(f64, f64)>, tol: f64) {
+        let Some(drag) = self.tl_view.drag else { return };
+        let (pos, down) = ui.input(|i| (i.pointer.hover_pos(), i.pointer.primary_down()));
+        if !down {
+            self.tl_view.drag = None;
+            return;
+        }
+        let Some(p) = pos else { return };
+        let t = self.tl_view.t_of(p.x).max(0.0);
+        let playhead = self.tl_run.transport.time;
+        // Snap points: other clips' edges, marks, the playhead.
+        let points_except = |tl: &timeline::Timeline, skip: u64| -> Vec<f64> {
+            let mut v: Vec<f64> = tl
+                .tracks
+                .iter()
+                .flat_map(|tr| tr.clips.iter())
+                .filter(|c| c.id != skip)
+                .flat_map(|c| [c.start, c.end()])
+                .collect();
+            v.extend(tl.marks.iter().map(|m| m.time));
+            v.push(playhead);
+            v.push(0.0);
+            v
+        };
+        match drag {
+            Drag::Move { id, grab } => {
+                let Some((ti, ci)) = self.comp.timeline.find_clip(id) else {
+                    return;
+                };
+                let c = self.comp.timeline.tracks[ti].clips[ci].clone();
+                let points = points_except(&self.comp.timeline, id);
+                // Snap the start, else the end, else a cue point of the file.
+                let start = (t - grab).max(0.0);
+                let s1 = snapped(start, &points, grid, tol);
+                let s2 = snapped(start + c.length, &points, grid, tol) - c.length;
+                let cues: Vec<f64> = self
+                    .tl_cue_points(&c)
+                    .iter()
+                    .map(|q| (q - c.in_point) / c.speed.max(timeline::MIN_SPEED))
+                    .collect();
+                let s3 = cues
+                    .iter()
+                    .map(|off| snapped(start + off, &points, grid, tol) - off)
+                    .find(|s| (s - start).abs() > 1e-9);
+                let new_start = if s1 != start {
+                    s1
+                } else if (s2 - start).abs() > 1e-9 {
+                    s2
+                } else {
+                    s3.unwrap_or(start)
+                };
+                let to = self.tl_view.drop_at(p).map_or(ti, |(t2, _)| t2);
+                self.comp.timeline.move_to_track(id, to, new_start.max(0.0));
+            }
+            Drag::TrimStart(id) | Drag::TrimEnd(id) => {
+                let Some((ti, ci)) = self.comp.timeline.find_clip(id) else {
+                    return;
+                };
+                let mut points = points_except(&self.comp.timeline, id);
+                let c = self.comp.timeline.tracks[ti].clips[ci].clone();
+                points.extend(c.cue_times(&self.tl_cue_points(&c)));
+                let t = snapped(t, &points, grid, tol);
+                let tr = &mut self.comp.timeline.tracks[ti];
+                if matches!(drag, Drag::TrimStart(_)) {
+                    tr.trim_start(ci, t);
+                } else {
+                    tr.trim_end(ci, t);
+                }
+            }
+            Drag::FadeIn(id) | Drag::FadeOut(id) => {
+                let Some((ti, ci)) = self.comp.timeline.find_clip(id) else {
+                    return;
+                };
+                let c = &mut self.comp.timeline.tracks[ti].clips[ci];
+                if matches!(drag, Drag::FadeIn(_)) {
+                    c.fade_in = (t - c.start).clamp(0.0, c.length);
+                } else {
+                    c.fade_out = (c.end() - t).clamp(0.0, c.length);
+                }
+            }
+            Drag::Mark(id) => {
+                let mut points = points_except(&self.comp.timeline, u64::MAX);
+                let own = self.comp.timeline.marks.iter().find(|m| m.id == id).map(|m| m.time);
+                points.retain(|x| Some(*x) != own);
+                let t = snapped(t, &points, grid, tol);
+                self.comp.timeline.move_mark(id, t);
+            }
+            Drag::Region { anchor } => {
+                let t = snapped(t, &points_except(&self.comp.timeline, u64::MAX), grid, tol);
+                let (a, b) = if t < anchor { (t, anchor) } else { (anchor, t) };
+                if b - a >= MIN_CLIP_SECS {
+                    self.comp.timeline.region = Some(timeline::Region { start: a, end: b });
+                }
+            }
+        }
+    }
+}
+
+/// One-shot clip edits from the panel.
+enum ClipAction {
+    Split(usize, u64, f64),
+    Delete(u64),
+    InPoint(u64, f64),
+    Props {
+        id: u64,
+        speed: f64,
+        fade: (f64, f64),
+        name: String,
+    },
+}
+
+/// A one-line label cut to `width` with "…".
+fn fit_text(painter: &egui::Painter, text: &str, width: f32, color: Color32) -> std::sync::Arc<egui::Galley> {
+    let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), egui::FontId::proportional(12.0), color);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(width.max(1.0));
+    painter.layout_job(job)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn view_maps_and_zooms() {
+        let mut v = TimelineView {
+            x0: 100.0,
+            px_per_sec: 50.0,
+            scroll: 2.0,
+            ..TimelineView::default()
+        };
+        assert!((v.x_of(4.0) - 200.0).abs() < 1e-4);
+        assert!((v.t_of(200.0) - 4.0).abs() < 1e-9);
+        v.zoom_at(200.0, 2.0);
+        assert!((v.px_per_sec - 100.0).abs() < 1e-4);
+        assert!((v.t_of(200.0) - 4.0).abs() < 1e-6, "the time under the pointer stays");
+        v.zoom_at(100.0, 1e6);
+        assert!((v.px_per_sec - MAX_PX_PER_SEC).abs() < 1e-4);
+        v.rows = vec![(Rect::from_min_max(pos2(100.0, 50.0), pos2(500.0, 94.0)), 3)];
+        assert_eq!(v.drop_at(pos2(120.0, 60.0)).map(|d| d.0), Some(3));
+        assert_eq!(v.drop_at(pos2(120.0, 20.0)), None);
+    }
+
+    #[test]
+    fn times_and_ruler() {
+        assert_eq!(fmt_time(0.0), "0:00.00");
+        assert_eq!(fmt_time(83.456), "1:23.46");
+        assert_eq!(fmt_time(3723.0), "1:02:03.00");
+        assert_eq!(ruler_step(40.0, 64.0), 2.0);
+        assert_eq!(ruler_step(400.0, 64.0), 0.25);
+        assert_eq!(ruler_step(2.0, 64.0), 60.0);
+    }
+
+    #[test]
+    fn snapping_prefers_points() {
+        // 120 BPM grid (beats every 0.5 s); a clip edge at 1.13.
+        let grid = Some((120.0, 1.0));
+        assert!((snapped(1.1, &[1.13], grid, 0.1) - 1.13).abs() < 1e-9);
+        assert!((snapped(1.45, &[], grid, 0.1) - 1.5).abs() < 1e-9);
+        assert!((snapped(1.3, &[], grid, 0.1) - 1.3).abs() < 1e-9);
+        assert!((snapped(1.45, &[], None, 0.1) - 1.45).abs() < 1e-9);
+    }
+}

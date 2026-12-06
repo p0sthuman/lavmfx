@@ -1,7 +1,7 @@
 # Show timeline: design
 
-Status: model (18a) and engine (18b, 18b2) built. Panel, parameter
-animation and show rendering follow in steps 18c–18e
+Status: model (18a), engine (18b, 18b2) and panel (18c) built.
+Parameter animation and show rendering follow in steps 18d–18e
 (`docs/feature-roadmap.md`).
 
 ## What it is for
@@ -177,8 +177,8 @@ Control addresses: `/composition/timeline/play`, `stop`, `toggle`,
   works on all of these.
 - Drop files or grid clips onto a track to add them there. Audio-only
   clips show ♪ (a waveform can come later).
-- Cue marks: drag a cue from the Parameter Cues panel onto the Cues lane,
-  or right-click the lane › Add mark › (cue). Drag a mark to move it;
+- Cue marks: right-click the Cues lane › Add mark › (cue). (Dragging a cue
+  from the Parameter Cues panel onto the lane isn't built yet.) Drag a mark to move it;
   each mark shows its cue's name. A clip's file cue points show as ticks
   on the clip.
 - Scroll the wheel to move in time, Ctrl + wheel zooms around the pointer.

@@ -47,6 +47,7 @@ mod structure;
 mod text;
 mod theme;
 mod timeline_run;
+mod timeline_ui;
 mod toolbar;
 mod widgets;
 
@@ -233,6 +234,8 @@ pub struct LavmfxApp {
     cue_state: cues_ui::CueState,
     /// The playing timeline (transport, what it put on which layer).
     tl_run: timeline_run::TimelineRun,
+    /// Timeline panel view (zoom, scroll, selection, drags).
+    tl_view: timeline_ui::TimelineView,
     /// SMPTE 1 / 2 timecode inputs.
     smpte: smpte::SmpteState,
     /// Shortcuts › Edit Keyboard / MIDI (learn mode) when on.
@@ -394,6 +397,7 @@ impl LavmfxApp {
             gamepad: Default::default(),
             cue_state: Default::default(),
             tl_run: Default::default(),
+            tl_view: Default::default(),
             smpte: Default::default(),
             learn: None,
             link: None,
@@ -571,6 +575,14 @@ impl LavmfxApp {
                             dock::focus_tab(&mut app.dock, dock::Tab::ExternalFft);
                         }
                         Ok("layer") => dock::focus_tab(&mut app.dock, dock::Tab::Layer),
+                        // `=timeline`: the Timeline panel in place of the clip grid (with
+                        // `LAVMFX_SCREENSHOT_TIMELINE` it shows the demo show).
+                        Ok("timeline") => {
+                            if let Some(p) = app.dock.find_tab(&dock::Tab::Clips) {
+                                app.dock[p.surface][p.node].append_tab(dock::Tab::Timeline);
+                            }
+                            dock::focus_tab(&mut app.dock, dock::Tab::Timeline);
+                        }
                         // `=cues`: the Parameter Cues panel next to the Clip panel, with a base look,
                         // a recorded cue (armed, values shown) and a slow recall running.
                         Ok("cues") => {
@@ -939,6 +951,7 @@ impl LavmfxApp {
                 // Cues belong to the composition being replaced.
                 self.cue_state = Default::default();
                 self.tl_run = Default::default();
+                self.tl_view.selected = None;
                 self.comp = c;
                 self.history_job = None;
                 self.history.reset(&self.comp);
@@ -3963,6 +3976,9 @@ impl LavmfxApp {
             self.clip_drag = None;
             if let Some(at) = at {
                 self.move_clips(from, at, copy);
+            } else if let Some((track, t)) = pos.and_then(|p| self.tl_view.drop_at(p)) {
+                // Dropped on a timeline track: the clip goes on the show there.
+                self.timeline_add_grid(track, t, from);
             }
             return;
         }
@@ -4472,6 +4488,15 @@ impl LavmfxApp {
             return;
         }
         let (files, ..) = self.pending_drop.take().unwrap();
+        // Dropped on a timeline track: the files go there one after another.
+        if moved && let Some((track, mut t)) = pos.and_then(|p| self.tl_view.drop_at(p)) {
+            for f in &files {
+                if self.timeline_add_file(track, t, f) {
+                    t = self.comp.timeline.tracks[track].end().max(t);
+                }
+            }
+            return;
+        }
         let slot = if moved { pos.and_then(|p| self.slot_at(p)) } else { None };
         // Dropped on a stack clip: the files join its list.
         if let Some((li, ci)) = slot
