@@ -10,12 +10,21 @@ are planned to the second instead, like a theatre piece, a fixed installation
 or a set synced to a music track. For those, the timeline lays media out on
 tracks against **show time**. When you press play, every layer shows what
 its track has at the playhead. The grid and the timeline can be used in the
-same composition: a layer follows its track only while the timeline plays.
+same composition: a layer follows its track only while the timeline plays,
+and layers without a track keep playing their grid clips next to the show.
+
+Three tools share the word "cue", and each has its own job:
+
+- **Cue points** mark spots inside one file (Clip panel). The timeline uses
+  them as snap points.
+- **Parameter cues** are stored looks, recalled with a fade (Parameter Cues
+  panel). The timeline recalls them through **cue marks** at set times.
+- **The timeline** puts clips and cue marks at fixed times in a show.
 
 ## Model (`app/crates/core/src/timeline.rs`)
 
 ```
-Composition.timeline: Timeline          saved only when it has tracks
+Composition.timeline: Timeline          saved only when it has tracks or marks
   tracks: [Track]
     id, name, mute
     layer: Option<layer id>             the layer this track plays on
@@ -29,7 +38,10 @@ Composition.timeline: Timeline          saved only when it has tracks
   source: Internal | Smpte | Beats      where show time comes from
   offset                                external time − offset = show time
   region: Option<{start, end}>, looping loop region
-  next_id                               id source for tracks and clips
+  marks: [CueMark]                      sorted by time, one lane above the tracks
+    id, time
+    cue: parameter cue id               recalled with the cue's own fade
+  next_id                               id source for tracks, clips and marks
 ```
 
 - **Times are seconds**, not beats. A show synced to a recording or
@@ -38,6 +50,12 @@ Composition.timeline: Timeline          saved only when it has tracks
   time source.
 - **A track drives one layer, by the layer's id**, so moving layers around
   doesn't rewire the show. A track without a layer plays nothing.
+- **Video and audio go on the same kind of track.** A track holds any
+  clips: videos (with their sound), images, generators and audio-only files
+  (mp3, wav, …), as a grid layer does. A track plays its clips one after
+  another, not on top of each other. A soundtrack running under several
+  video cuts goes on a second track, which is an ordinary track playing on
+  a layer of its own. There is no special audio track.
 - **Sources.** `File` plays a media file directly. `Grid` plays a clip of
   the grid by its id, with that clip's effects, mask and settings, so a look
   built in the grid can be put on the timeline as it is. `Generator` plays a
@@ -46,8 +64,13 @@ Composition.timeline: Timeline          saved only when it has tracks
   do, both show, each at its fade gain. At most two clips show at a time
   (the two that started last). That fits the layer's second slot, which
   the loop crossfade (step 5b) already mixes.
-- **Fades** fade the clip's opacity from 0 and back to 0. When the fade-in
-  and fade-out together are longer than the clip, both shrink in proportion.
+- **Fades** fade the clip's opacity and its sound from 0 and back to 0.
+  When the fade-in and fade-out together are longer than the clip, both
+  shrink in proportion.
+- **Cue marks** recall a parameter cue when the playhead passes them, with
+  that cue's fade and curve, so looks built live go into the show as they
+  are. Changing a cue changes every mark that uses it. A mark whose cue was
+  deleted does nothing.
 - Clips may run past their file's end. Playback then does what the clip's
   play mode does at the end (hold the last frame or loop).
 - Files are checked when they load (`Timeline::sanitize`): values out of
@@ -64,7 +87,8 @@ Composition.timeline: Timeline          saved only when it has tracks
 | Trim start | the end stays; `in_point` follows, so the same frames play there; stops at file time 0 |
 | Trim end | `length` changes; at least 0.04 s |
 | Split | two clips; the picture is continuous across the cut; the left half keeps the fade-in, the right half the fade-out |
-| Snap | to the nearest beat / bar / division within a tolerance (pixels on screen → seconds) |
+| Snap | to the nearest beat / bar / division, or to a cue point of the file under the pointer, other clips' edges, marks or the playhead, within a tolerance (pixels on screen → seconds) |
+| Start at a cue point | a clip's in point set to one of its file's cue points (clip menu › Start at cue …) |
 
 ## Engine (step 18b)
 
@@ -90,7 +114,13 @@ Each frame while the timeline plays:
    - a second active clip goes in the layer's outgoing slot and is mixed
      by gain, the same way as the loop crossfade.
 4. Tracks with nothing at `t` clear their layer. The layer's grid clip
-   comes back when the timeline stops.
+   comes back when the timeline stops. Layers without a track (or with a
+   muted one) aren't touched: their grid clips keep playing next to the show.
+5. Cue marks: the marks passed since the last frame
+   (`Timeline::marks_crossed`) recall their parameter cues. After a jump,
+   a loop wrap or pressing play, the mark in force at the playhead
+   (`Timeline::mark_in_force`) is recalled at once, without its fade, so the
+   show looks as it would have when played through.
 
 The next clip is opened about 0.75 s before it starts, the way folder
 clips (step 6b) open their next item, so cuts land on time.
@@ -104,11 +134,16 @@ clips (step 6b) open their next item, so cuts land on time.
 │          │ 0:00    0:10    0:20    0:30    0:40    0:50    1:00   1:10  │  ruler (beats faint)
 │          │            [=========loop region=========]                   │
 ├──────────┼──────────────────────────────────────────────────────────────┤
-│ Track 1  │ [intro.mov    ◢][◣ city.mov                ]       │         │
+│ Cues     │ ◆ Base look        ◆ Red strobe       ◆ Blackout     │         │  cue marks
+├──────────┼──────────────────────────────────────────────────────────────┤
+│ Track 1  │ [intro.mov    ◢][◣ city.mov  ¦     ¦       ]       │         │  ¦ = cue points
 │ L1 ▾ M   │                                                    │         │
 ├──────────┼────────────────────────────────────────────────────┼─────────┤
 │ Track 2  │        [Gradient    ]     [◣ grid: Strobe ◢]       │playhead │
 │ L2 ▾ M   │                                                    │         │
+├──────────┼────────────────────────────────────────────────────┼─────────┤
+│ Track 3  │ [♪ soundtrack.wav                                         ]  │  audio-only file
+│ L3 ▾ M   │                                                              │
 ├──────────┼──────────────────────────────────────────────────────────────┤
 │ + Track  │                                                              │
 └──────────┴──────────────────────────────────────────────────────────────┘
@@ -119,7 +154,12 @@ clips (step 6b) open their next item, so cuts land on time.
 - Drag a clip body to move it, drag its edges to trim, drag the corner
   handles (◣ ◢) to set the fades. Alt-click splits at the pointer. Snap
   works on all of these.
-- Drop files or grid clips onto a track to add them there.
+- Drop files or grid clips onto a track to add them there. Audio-only
+  clips show ♪ (a waveform can come later).
+- Cue marks: drag a cue from the Parameter Cues panel onto the Cues lane,
+  or right-click the lane › Add mark › (cue). Drag a mark to move it;
+  each mark shows its cue's name. A clip's file cue points show as ticks
+  on the clip.
 - Scroll the wheel to move in time, Ctrl + wheel zooms around the pointer.
   Click the ruler to place the playhead, drag on the ruler to set the loop
   region.
@@ -161,10 +201,10 @@ Track.lanes: [Lane]                    only on animation tracks
   matching MCP tools. Every one goes through the history.
 - OSC / MIDI learn targets: play, stop, loop on/off, go to region start.
 
-## Open questions (for the user)
+## Decided (2026-12-06, the user)
 
-- Should the timeline also stop clips on layers that have no track, or
-  leave them alone? Plan: leave them alone. The grid can keep playing
-  next to the show.
-- Audio: a file clip's sound plays with it (as in the grid). A separate
-  audio-only track for a show soundtrack is not planned yet.
+- Layers without a track keep playing next to the show; the timeline
+  doesn't stop them.
+- No special audio track: audio-only files go on ordinary tracks.
+- Show cues are called "Parameter Cues" in the app; the timeline recalls
+  them through cue marks, and snaps to clips' cue points.
