@@ -98,8 +98,8 @@ Status words used below:
   masks or a slice's input mask. *new*
 - **3D object mapping**: a slice can show a 3D mesh (OBJ file), textured
   with its input, as a projector at a camera position sees it; parts behind
-  other parts are hidden. Projector pose is set by hand for now; point-based
-  calibration comes next. *new*
+  other parts are hidden. Place the projector by hand, or calibrate it from
+  6+ mesh points paired with where they show on the real object. *new*
 - A test card, and a mouse-pointer cross shown on the projector. *stable*
 - **Slice Chase**: a built-in step sequencer for slices. Sequences come from
   a rule (left to right, centre out, clockwise, rows, shuffle and others) or
