@@ -85,6 +85,12 @@ When a check needs sound, start at a low volume.
   - Add, jump to, rename and move cue points.
   - Jump while the clip plays backward or is paused.
   - On a clip that isn't playing, a jump starts it at that cue.
+- **Show timeline** (View › Panels › Timeline):
+  - Build a show of a few minutes from files, grid clips and generators on
+    two or three tracks, with fades and overlaps; save, reopen and play it.
+  - Drop files from your file manager onto a track, and drag grid clips
+    onto it.
+  - Try SMPTE timecode and Ableton Link as the time source.
 - **Parameter cues:**
   - Record with REC, then press GO with a fade. On a big composition (1000+
     clips) the frame rate should hold while REC is armed and during the fade.

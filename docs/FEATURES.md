@@ -138,6 +138,14 @@ Status words used below:
 - **Scheduled playback**: at set times and weekdays, the app opens a
   composition, launches a column or stops everything. Entries can be
   imported from an `.ics` calendar. *new*
+- **Show timeline** (View › Panels › Timeline): lay files, grid clips and
+  generators out on tracks against show time; each track plays on a layer,
+  and layers without a track keep playing their grid clips. Fades, overlaps
+  that dissolve, speed and in points per clip; move, trim and split with
+  snapping to beats, clip edges and cue points. Marks on the Cues lane
+  recall parameter cues. Time comes from the timeline's own clock, SMPTE
+  timecode or the tempo clock (Ableton Link), with a loop region. Play,
+  stop, restart and loop over OSC / REST. *new*
 
 ## Interop
 

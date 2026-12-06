@@ -697,6 +697,34 @@ impl Timeline {
         n.checked_sub(1).map(|i| &self.marks[i])
     }
 
+    /// Move clip `id` to track `to`, starting at `start`; its new (track,
+    /// clip) index.
+    pub fn move_to_track(&mut self, id: u64, to: usize, start: f64) -> Option<(usize, usize)> {
+        let (t, c) = self.find_clip(id)?;
+        if to >= self.tracks.len() {
+            return None;
+        }
+        if t == to {
+            return self.tracks[t].move_clip(c, start).map(|c| (t, c));
+        }
+        let mut clip = self.tracks[t].clips.remove(c);
+        clip.start = start;
+        Some((to, self.tracks[to].insert(clip)))
+    }
+
+    /// Remove clip `id`.
+    pub fn remove_clip(&mut self, id: u64) -> Option<TlClip> {
+        let (t, c) = self.find_clip(id)?;
+        Some(self.tracks[t].clips.remove(c))
+    }
+
+    /// Remove mark `id`.
+    pub fn remove_mark(&mut self, id: u64) -> bool {
+        let n = self.marks.len();
+        self.marks.retain(|m| m.id != id);
+        self.marks.len() != n
+    }
+
     /// (track index, clip index) of a clip id.
     pub fn find_clip(&self, id: u64) -> Option<(usize, usize)> {
         self.tracks
@@ -926,6 +954,24 @@ mod tests {
         assert!(close(tl.wrap(9.0), 9.0), "empty region ignored");
         tl.offset = 3600.0;
         assert!(close(tl.from_external(3605.0), 5.0));
+    }
+
+    #[test]
+    fn clips_between_tracks() {
+        let mut tl = Timeline::default();
+        let a = tl.add_track(None);
+        let b = tl.add_track(None);
+        let (_, x) = tl.add_clip(a, clip(0.0, 2.0)).unwrap();
+        tl.add_clip(b, clip(1.0, 2.0)).unwrap();
+        assert_eq!(tl.move_to_track(x, b, 5.0), Some((b, 1)));
+        assert!(tl.tracks[a].clips.is_empty());
+        assert!(close(tl.tracks[b].clips[1].start, 5.0));
+        assert_eq!(tl.move_to_track(x, b, 0.0), Some((b, 0)), "same track: re-sorted");
+        assert_eq!(tl.move_to_track(x, 9, 0.0), None);
+        assert_eq!(tl.remove_clip(x).map(|c| c.id), Some(x));
+        assert_eq!(tl.find_clip(x), None);
+        let m = tl.add_mark(1.0, 3);
+        assert!(tl.remove_mark(m) && !tl.remove_mark(m));
     }
 
     #[test]
