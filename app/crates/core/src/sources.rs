@@ -34,6 +34,22 @@ pub enum ClipSource {
     Capture(String),
     /// The media files of a folder (its path), played in turn (see [`crate::folder`]).
     Folder(String),
+    /// Several media files stacked in one slot, played in turn (as a folder clip).
+    Stack(Vec<String>),
+}
+
+/// "first-file-name +n" for a stack of files.
+pub fn stack_label(files: &[String]) -> String {
+    let first = files.first().map_or_else(String::new, |f| {
+        std::path::Path::new(f)
+            .file_stem()
+            .map_or_else(|| f.clone(), |n| n.to_string_lossy().into_owned())
+    });
+    match files.len() {
+        0 => "Stack".into(),
+        1 => first,
+        n => format!("{first} +{}", n - 1),
+    }
 }
 
 /// Length of a source / effect clip's timeline (5 s).
@@ -521,6 +537,31 @@ impl Clip {
         self.load_virtual(ids, &label, v);
     }
 
+    /// Make this slot a stack clip playing `files` in turn, named after the
+    /// first ("name +2").
+    pub fn load_stack(&mut self, ids: &mut IdGen, files: Vec<String>) {
+        let params = crate::folder::stack_params(ids);
+        let label = stack_label(&files);
+        let v = VideoTrackClip::without_file(ids, ClipSource::Stack(files), Some(params));
+        self.load_virtual(ids, &label, v);
+    }
+
+    /// A stack clip's file list.
+    pub fn stack_files(&self) -> Option<&[String]> {
+        match self.video.as_ref()?.source.as_ref()? {
+            ClipSource::Stack(f) => Some(f),
+            _ => None,
+        }
+    }
+
+    /// A stack clip's file list, to change.
+    pub fn stack_files_mut(&mut self) -> Option<&mut Vec<String>> {
+        match self.video.as_mut()?.source.as_mut()? {
+            ClipSource::Stack(f) => Some(f),
+            _ => None,
+        }
+    }
+
     /// Make this slot an effect clip with `effect` (internal or display name).
     pub fn load_effect_clip(&mut self, ids: &mut IdGen, effect: &str) -> bool {
         let Some(fx) = VideoEffect::from_catalog(ids, effect) else {
@@ -570,6 +611,28 @@ mod tests {
         assert_eq!(crate::folder::settings(p), (crate::folder::Order::Name, 4.0));
         let back: Clip = serde_json::from_str(&serde_json::to_string(&clip).unwrap()).unwrap();
         assert_eq!(back, clip);
+    }
+
+    #[test]
+    fn stack_clips_load_and_save() {
+        let mut ids = IdGen::new();
+        let mut clip = Clip::empty(&mut ids);
+        clip.load_stack(
+            &mut ids,
+            vec!["/m/intro.mp4".into(), "/m/b.png".into(), "/m/c.mov".into()],
+        );
+        assert_eq!(clip.name.value, "intro +2");
+        let p = clip.video.as_ref().unwrap().sourceparams.as_ref();
+        assert_eq!(crate::folder::settings(p), (crate::folder::Order::List, 4.0));
+        clip.stack_files_mut().unwrap().remove(1);
+        assert_eq!(
+            clip.source(),
+            Some(&ClipSource::Stack(vec!["/m/intro.mp4".into(), "/m/c.mov".into()]))
+        );
+        let back: Clip = serde_json::from_str(&serde_json::to_string(&clip).unwrap()).unwrap();
+        assert_eq!(back, clip);
+        assert_eq!(stack_label(&[]), "Stack");
+        assert_eq!(stack_label(&["x/one.mp4".into()]), "one");
     }
 
     #[test]

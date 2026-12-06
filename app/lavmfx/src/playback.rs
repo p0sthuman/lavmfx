@@ -58,8 +58,24 @@ pub struct Playback {
 /// Folder clip playback: the playing item is this `Playback`'s player; the
 /// next one opens in the background near the item's end and takes over at
 /// it. The folder is scanned again every [`RESCAN`] (watch folder).
+/// What a folder-style clip plays: a folder's files, or a stack's list.
+#[derive(Debug, Clone, PartialEq)]
+pub enum FolderSrc {
+    Dir(PathBuf),
+    Files(Vec<PathBuf>),
+}
+
+impl FolderSrc {
+    fn describe(&self) -> String {
+        match self {
+            FolderSrc::Dir(d) => d.display().to_string(),
+            FolderSrc::Files(_) => "the stack".into(),
+        }
+    }
+}
+
 pub struct FolderPlay {
-    dir: PathBuf,
+    src: FolderSrc,
     pub playlist: lavmfx_core::folder::Playlist,
     /// From the clip each tick ([`Playback::folder_settings`]).
     order: lavmfx_core::folder::Order,
@@ -208,14 +224,33 @@ impl Playback {
 
     /// Make this a folder clip's playback: scans `dir` and plays its files.
     pub fn start_folder(&mut self, dir: PathBuf) {
-        use lavmfx_core::folder::Order;
+        self.start_list(FolderSrc::Dir(dir), lavmfx_core::folder::Order::Name);
+    }
+
+    /// Make this a stack clip's playback: plays `files` in turn.
+    pub fn start_stack(&mut self, files: Vec<PathBuf>) {
+        self.start_list(FolderSrc::Files(files), lavmfx_core::folder::Order::List);
+    }
+
+    /// A stack clip's list changed (added, removed, moved files): look again.
+    pub fn set_stack_files(&mut self, files: &[String]) {
+        if let Some(f) = &mut self.folder
+            && let FolderSrc::Files(cur) = &mut f.src
+            && (cur.len() != files.len() || cur.iter().zip(files).any(|(a, b)| a.as_os_str() != b.as_str()))
+        {
+            *cur = files.iter().map(PathBuf::from).collect();
+            f.last_scan = None;
+        }
+    }
+
+    fn start_list(&mut self, src: FolderSrc, order: lavmfx_core::folder::Order) {
         self.folder = Some(FolderPlay {
-            dir,
+            src,
             playlist: Default::default(),
-            order: Order::Name,
+            order,
             beats: lavmfx_core::folder::DEFAULT_IMAGE_BEATS,
             bpm: 120.0,
-            sorted: Order::Name,
+            sorted: order,
             scan: None,
             last_scan: None,
             scanned: false,
@@ -252,7 +287,7 @@ impl Playback {
 
     /// Folder clip: scan, open the next item in time, swap at the item's end.
     fn tick_folder(&mut self, dt: f64) {
-        use lavmfx_core::folder::{Playlist, item_secs, scan};
+        use lavmfx_core::folder::{Order, Playlist, item_secs, items_of, scan};
         let paused = self.scrubbing || self.settings.direction == Direction::Pause;
         let speed = self.settings.speed.max(0.0);
         let native_bc = self.native_bc;
@@ -265,18 +300,26 @@ impl Playback {
                     f.scan = None;
                     f.error = items
                         .is_empty()
-                        .then(|| format!("No videos or images in {}", f.dir.display()));
+                        .then(|| format!("No videos or images in {}", f.src.describe()));
+                    // A stack in list order also follows a reordered list.
+                    let reordered = f.order == Order::List
+                        && !f
+                            .playlist
+                            .items
+                            .iter()
+                            .map(|i| &i.path)
+                            .eq(items.iter().map(|i| &i.path));
                     if !f.scanned {
                         f.scanned = true;
                         f.playlist = Playlist::new(items, f.order);
                         f.sorted = f.order;
-                    } else if !f.playlist.same_files(&items) {
+                    } else if !f.playlist.same_files(&items) || reordered {
                         f.playlist.refresh(items, f.order);
                     }
                 }
                 Ok(Err(e)) => {
                     f.scan = None;
-                    f.error = Some(format!("{}: {e}", f.dir.display()));
+                    f.error = Some(format!("{}: {e}", f.src.describe()));
                 }
                 Err(mpsc::TryRecvError::Empty) => {}
                 Err(mpsc::TryRecvError::Disconnected) => f.scan = None,
@@ -284,9 +327,12 @@ impl Playback {
         } else if f.last_scan.is_none_or(|t| t.elapsed() >= RESCAN) {
             f.last_scan = Some(Instant::now());
             let (tx, rx) = mpsc::channel();
-            let dir = f.dir.clone();
+            let src = f.src.clone();
             std::thread::spawn(move || {
-                let _ = tx.send(scan(&dir, folder_media));
+                let _ = tx.send(match &src {
+                    FolderSrc::Dir(dir) => scan(dir, folder_media),
+                    FolderSrc::Files(files) => Ok(items_of(files, folder_media)),
+                });
             });
             f.scan = Some(rx);
         }
@@ -294,6 +340,8 @@ impl Playback {
             let items = f.playlist.items.clone();
             f.playlist.refresh(items, f.order);
             f.sorted = f.order;
+            // Back to List: the next look restores the listed order.
+            f.last_scan = None;
         }
         // The first item, once the scan is in.
         let first = self.player.is_none() && f.next.is_none() && f.ready.is_none();
@@ -1192,6 +1240,87 @@ mod sim {
         }
         assert_eq!(pb.folder.as_ref().unwrap().playlist.items.len(), 4);
         assert!(pb.folder.as_ref().unwrap().error.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A stack clip plays its files as listed (not by name), skips what isn't
+    /// media, and follows a reordered or shortened list.
+    #[test]
+    fn stack_clip_plays_its_list_in_order() {
+        let dir = std::env::temp_dir().join(format!("lavmfx-stack-play-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let make = |name: &str, src: &str| {
+            std::process::Command::new("ffmpeg")
+                .args(["-v", "error", "-y", "-f", "lavfi", "-i", src, "-c:v", "mpeg4"])
+                .arg(dir.join(name))
+                .status()
+                .is_ok_and(|s| s.success())
+        };
+        if !(make("z.mp4", "testsrc2=size=64x48:rate=25:duration=0.6")
+            && make("a.mp4", "smptebars=size=64x48:rate=25:duration=0.6"))
+        {
+            eprintln!("ffmpeg CLI missing; skipping");
+            let _ = std::fs::remove_dir_all(&dir);
+            return;
+        }
+        std::fs::write(dir.join("notes.txt"), b"not media").unwrap();
+        let s = |n: &str| dir.join(n).to_string_lossy().into_owned();
+        let slot = Slot {
+            deck: 0,
+            layer: 0,
+            col: 0,
+            clip: 1,
+        };
+        let mut pb = Playback::without_file(slot, 5.0, 0.0);
+        pb.native_bc = false;
+        pb.settings.mode = PlayMode::Loop;
+        pb.start_stack(
+            [s("z.mp4"), s("notes.txt"), s("a.mp4")]
+                .iter()
+                .map(PathBuf::from)
+                .collect(),
+        );
+        pb.folder_settings(lavmfx_core::folder::Order::List, 1.0, 120.0);
+        let order = |pb: &Playback| {
+            pb.folder
+                .as_ref()
+                .unwrap()
+                .playlist
+                .items
+                .iter()
+                .map(|i| i.path.clone())
+                .collect::<Vec<_>>()
+        };
+        let t0 = Instant::now();
+        while order(&pb).len() < 2 && t0.elapsed().as_secs() < 10 {
+            pb.tick(0.04);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(
+            order(&pb),
+            [dir.join("z.mp4"), dir.join("a.mp4")],
+            "as listed, text left out"
+        );
+        assert!(pb.folder.as_ref().unwrap().error.is_none());
+        // Reordered and shortened in the Clip panel: the playlist follows.
+        pb.set_stack_files(&[s("a.mp4")]);
+        let t1 = Instant::now();
+        while order(&pb).len() != 1 && t1.elapsed().as_secs() < 10 {
+            pb.tick(0.04);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(order(&pb), [dir.join("a.mp4")]);
+        pb.set_stack_files(&[]);
+        let t2 = Instant::now();
+        while pb.folder.as_ref().unwrap().error.is_none() && t2.elapsed().as_secs() < 10 {
+            pb.tick(0.04);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(
+            pb.folder.as_ref().unwrap().error.as_deref(),
+            Some("No videos or images in the stack")
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
