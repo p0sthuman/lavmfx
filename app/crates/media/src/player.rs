@@ -155,6 +155,34 @@ impl Player {
     }
 }
 
+impl Player {
+    /// Everything due at `pos` has been handed out by [`Self::update`]: the
+    /// frame after it is already decoded (or this is a still that was
+    /// shown). Offline rendering waits for this before taking a frame.
+    pub fn caught_up(&mut self, pos: f64) -> bool {
+        if self.info.is_still {
+            return !self.seek_pending();
+        }
+        if self.seek_pending() {
+            return false;
+        }
+        let (lap, offset) = split(pos, self.duration());
+        loop {
+            if self.next.is_none() {
+                match self.frames.try_recv() {
+                    Ok(t) if t.generation < self.generation => continue,
+                    Ok(t) => self.next = Some(t),
+                    Err(TryRecvError::Disconnected) => return true,
+                    Err(TryRecvError::Empty) => return false,
+                }
+            }
+            let t = self.next.as_ref().expect("filled above");
+            // Not due yet: what's on screen is the right frame.
+            return (t.lap, t.frame.pts.as_secs_f64()) > (lap, offset + 1e-4);
+        }
+    }
+}
+
 impl Drop for Player {
     fn drop(&mut self) {
         self.cmd = None; // disconnects: the thread exits
@@ -332,6 +360,30 @@ mod tests {
         p.seek(3.5); // scrub into lap 3
         assert_eq!(frame_at(&mut p, 3.5), 5);
         assert_eq!(frame_at(&mut p, 4.05), 0);
+    }
+
+    /// Stepping frame by frame and waiting for `caught_up` gives every frame
+    /// exactly once, across the loop.
+    #[test]
+    fn caught_up_gives_exact_frames() {
+        let mut p = fake();
+        let mut shown = None;
+        for i in 0..25u32 {
+            let pos = f64::from(i) * 0.1;
+            let mut waited = 0;
+            loop {
+                if let Some(f) = p.update(pos) {
+                    shown = Some(f.planes[0].data[0]);
+                }
+                if p.caught_up(pos) {
+                    break;
+                }
+                waited += 1;
+                assert!(waited < 2000, "never caught up at {pos}");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            assert_eq!(shown, Some((i % 10) as u8), "frame at {pos}");
+        }
     }
 
     /// One-frame decoder that counts how often it decodes.

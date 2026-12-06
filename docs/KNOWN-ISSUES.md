@@ -46,6 +46,12 @@ approach. See [CONTRIBUTING.md](../CONTRIBUTING.md).
   entry's name. Monthly and yearly rules, INTERVAL above 1, all-day events
   and changed single occurrences are skipped, each with a reason.
 
+- **Show render:** live inputs (cameras, NDI, shared video) are taken as
+  they arrive, so they aren't in step with the rendered time. The second
+  decoder of a Loop Crossfade overlap isn't waited for, so its frames can
+  be a frame or two off in a render. Output windows show the render while it
+  runs.
+
 ## Audio
 
 - The audio effects' 0..1 parameter mapping is our own guess and hasn't been

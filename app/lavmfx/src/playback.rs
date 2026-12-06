@@ -536,6 +536,18 @@ impl Playback {
         }
     }
 
+    /// The frame on screen is the one due at the playhead (see
+    /// [`Player::caught_up`]); always true without a file or for live input.
+    /// Offline rendering waits for this. The Loop Crossfade overlap's second
+    /// decoder isn't waited for.
+    pub fn caught_up(&mut self) -> bool {
+        if self.live_src.is_some() || self.scrubbing {
+            return true;
+        }
+        let at = self.head.unwrapped(self.duration());
+        self.player.as_mut().is_none_or(|p| p.caught_up(at))
+    }
+
     /// Overlap length in use (0 unless Loop Crossfade with an overlap of at
     /// least a frame).
     pub fn overlap_secs(&self) -> f64 {

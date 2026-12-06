@@ -210,10 +210,15 @@ impl LavmfxApp {
                 (bpm > 0.0).then(|| self.clock.beats() * 60.0 / bpm)
             }
         };
-        let dt = wall * self.comp.speed.value;
-        let Some(step) = self.tl_run.transport.tick(&self.comp.timeline, dt, external) else {
-            return;
+        let step = match &self.show_render {
+            // Rendering: the show moves one frame at a time.
+            Some(r) => self.tl_run.transport.step_to(r.time()),
+            None => self
+                .tl_run
+                .transport
+                .tick(&self.comp.timeline, wall * self.comp.speed.value, external),
         };
+        let Some(step) = step else { return };
         if step.jumped {
             self.tl_run.written.clear();
             self.tl_run.started.clear();

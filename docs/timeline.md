@@ -1,8 +1,8 @@
 # Show timeline: design
 
 Status: model (18a), engine (18b, 18b2), panel (18c) and parameter
-animation (18d), REST + MCP (18e1) built. Show rendering (18e2) and proxies
-(18e3) follow (`docs/feature-roadmap.md`).
+animation (18d), REST + MCP (18e1) and show rendering (18e2) built.
+Proxies (18e3) follow (`docs/feature-roadmap.md`).
 
 ## What it is for
 
@@ -218,10 +218,25 @@ Timeline.lanes: [Lane]                 rows below the tracks
 
 ## Render and control (step 18e)
 
-- **Render the show:** play the timeline from start to end (or over the
-  loop region) without a clock, frame by frame at the output frame rate,
-  into the recorder (`media/record.rs`). It doesn't need to run in real
-  time.
+- **Render the show (18e2, built; `app/show_render.rs`):** Timeline ›
+  Render… plays the show from 0 to its end (the last clip end, mark or key),
+  or over the loop region while looping, on virtual time, into a movie file
+  with the format, frame rate and sound of Preferences › Recording. The live
+  engine renders it, so grid layers next to the show, effects, groups, cue
+  marks and lanes are all in it.
+  - Each UI frame moves show time by exactly one frame. A frame is taken
+    only when every playing clip shows the frame due at its position
+    (`Player::caught_up`: the next decoded frame is already later) and the
+    sound of every clip is decoded; until then time stands still. A frame
+    that waits over 5 s is taken anyway and counted as late.
+  - The tempo clock runs on the same virtual time (`Clock::hold`), Ableton
+    Link is ignored meanwhile, and the sound is mixed offline
+    (`mixer::Offline`, the live mixer's code without a device): exactly the
+    samples of each frame, with every effect and bus. Audio-reactive
+    parameters follow that offline mix. The speakers stay quiet.
+  - A progress window shows the frame and the time left, with Cancel. The
+    file goes into Preferences › Folders › Renders and the Render Queue.
+    REST `POST timeline/render`, MCP `timeline_transport` › render.
 - **Proxies:** an optional low-resolution copy of heavy files (made in the
   background with FFmpeg), used while editing. The originals are used for
   rendering and for shows.

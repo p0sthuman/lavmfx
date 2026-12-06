@@ -244,10 +244,19 @@ impl Recorder {
         self.status.lock().map(|s| s.clone()).unwrap_or_default()
     }
 
-    /// Stereo interleaved samples at the settings' rate (ignored without audio).
+    /// Stereo interleaved samples at the settings' rate (ignored without
+    /// audio). Live: dropped when the encoder is busy.
     pub fn push_audio(&self, samples: Vec<f32>) {
         if let Some(tx) = &self.tx {
             let _ = tx.try_send(Msg::Audio(samples));
+        }
+    }
+
+    /// Offline rendering: like [`Self::push_audio`], but waits while the
+    /// encoder is busy, so no sound is lost.
+    pub fn push_audio_wait(&self, samples: Vec<f32>) {
+        if let Some(tx) = &self.tx {
+            let _ = tx.send(Msg::Audio(samples));
         }
     }
 
@@ -507,6 +516,11 @@ impl Encoder {
         while self.video.receive_packet(&mut pkt).is_ok() {
             bytes += pkt.size() as u64;
             pkt.set_stream(0);
+            // Each frame lasts one frame: without a duration the file's
+            // length ends at the last frame's start and players drop it.
+            if pkt.duration() <= 0 {
+                pkt.set_duration(1);
+            }
             pkt.rescale_ts(self.vtb, ost_tb);
             pkt.write_interleaved(&mut self.octx).map_err(err)?;
         }
@@ -800,6 +814,10 @@ mod tests {
             let params = ff::codec::context::Context::from_parameters(v.parameters()).unwrap();
             let dec = params.decoder().video().unwrap();
             assert_eq!((dec.width(), dec.height()), (w, h), "{}", p.name);
+            // The last frame counts: 15 frames at 30 fps last 0.5 s.
+            let tb = v.time_base();
+            let secs = v.duration() as f64 * f64::from(tb.numerator()) / f64::from(tb.denominator());
+            assert!((secs - 0.5).abs() < 0.02, "{}: video lasts {secs} s", p.name);
             assert!(
                 ictx.streams().best(ff::media::Type::Audio).is_some(),
                 "{}: audio",

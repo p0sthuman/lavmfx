@@ -436,6 +436,66 @@ impl State {
     }
 }
 
+/// The mixer without a device, for rendering offline: each call mixes
+/// exactly the frames asked for, with the voices and buses given (the same
+/// mixing, effects and analysis as the live output).
+pub struct Offline {
+    state: State,
+    shared: Arc<Mutex<Shared>>,
+    generation: u64,
+    out_comp: Arc<SharedSpectrum>,
+    out_layers: Arc<Vec<SharedSpectrum>>,
+}
+
+impl Offline {
+    pub fn new(rate: u32) -> Self {
+        let shared = Arc::new(Mutex::new(Shared::default()));
+        let out_comp: Arc<SharedSpectrum> = Arc::default();
+        let out_layers: Arc<Vec<SharedSpectrum>> =
+            Arc::new((0..MAX_LAYERS).map(|_| SharedSpectrum::default()).collect());
+        let state = State::new(
+            rate.max(1),
+            shared.clone(),
+            out_comp.clone(),
+            out_layers.clone(),
+            Arc::default(),
+        );
+        Self {
+            state,
+            shared,
+            generation: 0,
+            out_comp,
+            out_layers,
+        }
+    }
+
+    pub fn rate(&self) -> u32 {
+        self.state.rate
+    }
+
+    /// Mix `frames` stereo frames (interleaved L, R) of these voices; voice
+    /// positions are taken as of now (`Voice::stamp` ≈ the call).
+    pub fn render(&mut self, voices: Vec<Voice>, buses: Vec<Bus>, frames: usize) -> Vec<f32> {
+        self.generation += 1;
+        if let Ok(mut s) = self.shared.lock() {
+            s.voices = voices;
+            s.buses = buses;
+            s.generation = self.generation;
+        }
+        let mut out = vec![0.0; frames * 2];
+        self.state.render(&mut out, 2);
+        out
+    }
+
+    pub fn composition(&self) -> Spectrum {
+        self.out_comp.load()
+    }
+
+    pub fn layer_spectrum(&self, layer: usize) -> Spectrum {
+        self.out_layers.get(layer).map_or(fft::SILENT, |s| s.load())
+    }
+}
+
 /// A copy of the final mix (stereo interleaved f32) while `on`, for
 /// recording. The audio thread never waits: a busy lock drops that block.
 #[derive(Default)]
@@ -545,6 +605,19 @@ mod tests {
             bus: 0,
             fx: Vec::new(),
         }
+    }
+
+    #[test]
+    fn offline_mixes_exact_frame_counts() {
+        let pcm = ramp(1000);
+        let mut m = Offline::new(1000);
+        let a = m.render(vec![voice(&pcm, 0.0, 1.0)], Vec::new(), 100);
+        assert_eq!(a.len(), 200);
+        let b = m.render(vec![voice(&pcm, 0.1, 1.0)], Vec::new(), 100);
+        // Continues where the first block ended (no resync jump): frame 100 ≈ 100.
+        let k = 32768.0;
+        assert!((b[0] * k - 100.0).abs() < 2.0, "{}", b[0] * k);
+        assert!((b[198] * k - 199.0).abs() < 2.0, "{}", b[198] * k);
     }
 
     #[test]

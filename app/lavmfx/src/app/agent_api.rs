@@ -28,6 +28,7 @@
 //! | GET  | `timeline` | | the show timeline (tracks, clips, marks, lanes), `playing`, `time` |
 //! | POST | `timeline/play`, `timeline/stop` | | 204 |
 //! | POST | `timeline/seek` | `{"time"}` | 204 |
+//! | POST | `timeline/render` | | `{"rendering": true}`; progress in `GET timeline` › `rendering` |
 //! | POST | `timeline/<edit>` | see `lavmfx_core::timeline_api` | `{"track"}`, `{"id"}`, … |
 //!
 //! Layers, columns and effect indices are 1-based, as in control addresses.
@@ -270,7 +271,18 @@ impl LavmfxApp {
                 let mut v = lavmfx_core::timeline_api::view(&self.comp);
                 v["playing"] = json!(self.tl_run.playing());
                 v["time"] = json!(self.tl_run.transport.time);
+                v["rendering"] = self.show_render.as_ref().map_or(J::Null, |s| json!(s.progress()));
                 r.json(&v)
+            }
+            ("POST", "timeline/render") => {
+                if self.show_rendering() {
+                    return bad(r, "the show is already rendering");
+                }
+                self.start_show_render();
+                match &self.show_render {
+                    Some(_) => r.json(&json!({ "rendering": true })),
+                    None => bad(r, self.status.clone()),
+                }
             }
             ("POST", "timeline/play") => {
                 if self.comp.timeline.is_empty() {
