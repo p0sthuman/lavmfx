@@ -5,6 +5,7 @@ mod app;
 mod audio;
 mod dirs;
 mod dmx;
+mod drop_pos;
 mod live_out;
 mod objects;
 mod output;

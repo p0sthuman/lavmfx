@@ -25,10 +25,17 @@ serde.workspace = true
 serde_json.workspace = true
 ab_glyph = "0.2"
 libloading = "0.8" # GPU usage via the NVIDIA driver's NVML (ISC)
+# Pointer position after a file drop, from the window system (MIT / Apache-2.0; both already used by winit).
+raw-window-handle = "0.6"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+x11-dl = "2.21" # XQueryPointer after a file drop (MIT)
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [ # CPU / RAM usage for the status bar (MIT / Apache-2.0)
     "Win32_Foundation",
     "Win32_System_SystemInformation",
     "Win32_System_Threading",
+    "Win32_Graphics_Gdi",
+    "Win32_UI_WindowsAndMessaging",
 ] }
