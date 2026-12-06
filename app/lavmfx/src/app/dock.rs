@@ -535,6 +535,8 @@ impl TabViewer for Viewer<'_> {
     fn ui(&mut self, ui: &mut Ui, tab: &mut Tab) {
         let rect = ui.clip_rect();
         super::prof::mark("dock: tabs/frames");
+        // Sections folded in a panel are saved with the composition, per panel.
+        super::widgets::set_fold_scope(ui.ctx(), Some(tab.title()));
         match tab {
             Tab::Clips => self.app.clip_grid(ui),
             Tab::Monitor => self.app.preview(ui),
@@ -552,6 +554,7 @@ impl TabViewer for Viewer<'_> {
             Tab::Timeline => self.app.timeline_panel(ui),
             Tab::Clip => self.app.clip_panel(ui),
         }
+        super::widgets::set_fold_scope(ui.ctx(), None);
         // Effects dropped anywhere on a panel join that panel's chain.
         if let Some(t) = self.app.panel_fx_target(*tab) {
             super::effects_ui::panel_drop(ui, &mut self.app.comp, t, rect);

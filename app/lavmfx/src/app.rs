@@ -188,6 +188,9 @@ pub struct LavmfxApp {
     /// Fingerprint of the composition as last saved / opened / created (the
     /// quit dialog only asks when it differs), or the worker computing it.
     saved_key: Option<u64>,
+    /// A composition was opened or made: show its saved view (folds,
+    /// selection, timeline zoom) at the next frame.
+    restore_view: bool,
     saved_job: Option<mpsc::Receiver<u64>>,
     /// Layout JSON last written to `layout.json` (to save only on change).
     layout_saved: String,
@@ -390,6 +393,7 @@ impl LavmfxApp {
             quit_ok: false,
             quit_after_save: false,
             saved_key: None,
+            restore_view: false,
             saved_job: None,
             layout_saved: String::new(),
             layout_checked: Instant::now(),
@@ -942,6 +946,57 @@ impl LavmfxApp {
             .unwrap_or_else(|| PathBuf::from("."))
     }
 
+    /// Put the selection and the timeline's zoom into the composition's saved
+    /// view (the folds are kept there every frame).
+    fn capture_view_state(&mut self) {
+        let c = &self.comp;
+        let clip = self
+            .selected_clip
+            .and_then(|(l, k)| c.layers.get(l)?.clips.get(k))
+            .map(|k| k.id);
+        let layer = self.selected_layer.and_then(|l| c.layers.get(l)).map(|l| l.id);
+        let group = self.selected_group.and_then(|g| c.layergroups.get(g)).map(|g| g.id);
+        let timeline = (!c.timeline.is_empty()).then(|| self.tl_view.saved());
+        let v = &mut self.comp.view_state;
+        v.selected_clip = clip;
+        v.selected_layer = layer;
+        v.selected_group = group;
+        v.timeline = timeline;
+    }
+
+    /// Show the view saved with the composition just opened: folded
+    /// sections, selection, timeline zoom.
+    fn apply_view_state(&mut self, ctx: &egui::Context) {
+        let v = self.comp.view_state.clone();
+        widgets::load_folds(ctx, &v.folds);
+        let slot = v.selected_clip.and_then(|id| {
+            self.comp
+                .layers
+                .iter()
+                .enumerate()
+                .find_map(|(l, layer)| layer.clips.iter().position(|k| k.id == id).map(|k| (l, k)))
+        });
+        match slot {
+            Some(s) => {
+                self.select_only(s);
+                self.reveal = Some(s);
+            }
+            None => self.select_none(),
+        }
+        if let Some(l) = v
+            .selected_layer
+            .and_then(|id| self.comp.layers.iter().position(|l| l.id == id))
+        {
+            self.selected_layer = Some(l);
+        }
+        self.selected_group = v
+            .selected_group
+            .and_then(|id| self.comp.layergroups.iter().position(|g| g.id == id));
+        if let Some(t) = &v.timeline {
+            self.tl_view.restore(t);
+        }
+    }
+
     /// Save to the current file (or a new one in the default folder); true on success.
     fn save(&mut self) -> bool {
         let path = self.path.clone().unwrap_or_else(|| {
@@ -955,7 +1010,10 @@ impl LavmfxApp {
             .parent()
             .map_or(Ok(()), std::fs::create_dir_all)
             .map_err(Into::into)
-            .and_then(|_| lavmfx_project::save(&self.comp, &path));
+            .and_then(|_| {
+                self.capture_view_state();
+                lavmfx_project::save(&self.comp, &path)
+            });
         let ok = res.is_ok();
         self.status = match res {
             Ok(()) => {
@@ -991,6 +1049,7 @@ impl LavmfxApp {
                 self.tl_run = Default::default();
                 self.tl_view.selected = None;
                 self.comp = c;
+                self.restore_view = true;
                 self.history_job = None;
                 self.comp.sync_dmx(&self.outputs.setup.lumiverses);
                 self.history.reset(&self.comp);
@@ -1397,6 +1456,7 @@ impl LavmfxApp {
         self.stop_all();
         self.resume.clear();
         self.comp = Composition::new("New Composition", 3, 8);
+        self.restore_view = true;
         self.chase_loaded();
         self.history_job = None;
         self.comp.sync_dmx(&self.outputs.setup.lumiverses);
@@ -4939,6 +4999,15 @@ impl eframe::App for LavmfxApp {
             self.selected_layer = Some(l);
         }
         prof::frame();
+        // The composition's saved view: shown once after opening, then kept current.
+        if std::mem::take(&mut self.restore_view) {
+            self.apply_view_state(&ctx);
+        } else {
+            let folds = widgets::saved_folds(&ctx);
+            if folds != self.comp.view_state.folds {
+                self.comp.view_state.folds = folds;
+            }
+        }
         widgets::guard_wheel(&ctx);
         if self.monitors_polled.is_none_or(|t| t.elapsed().as_secs_f32() > 2.0) {
             self.monitors_polled = Some(Instant::now());

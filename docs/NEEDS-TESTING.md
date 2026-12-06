@@ -100,6 +100,11 @@ When a check needs sound, start at a low volume.
   - Try it on a real object with a projector: line the picture up with the
     Object and Projector rows, then calibrate it with Pick on canvas (6 or
     more points spread over the object) and report the error it shows.
+- **Reopening a saved composition:** fold and open sections in the
+  Composition, Layer, Group and Clip panels and in effects (also Transform's
+  Scale / Rotation / Anchor), select a clip, zoom the timeline, save, close
+  the app and open the file again: everything looks as it was. Folding alone
+  doesn't mark the composition as unsaved, and Undo doesn't unfold anything.
 - **Wheel on horizontal scroll bars:** with the pointer on the bottom scroll
   bar of the clip grid or a panel, the wheel scrolls sideways. Also with a
   touchpad.

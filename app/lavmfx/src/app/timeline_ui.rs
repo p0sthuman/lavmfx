@@ -155,6 +155,28 @@ impl TimelineView {
         self.scroll = (t - f64::from(x - self.x0) / f64::from(self.px_per_sec)).max(0.0);
     }
 
+    /// Zoom, scroll and snap, to save with the composition.
+    pub fn saved(&self) -> lavmfx_core::viewstate::TimelineView {
+        lavmfx_core::viewstate::TimelineView {
+            px_per_sec: self.px_per_sec,
+            scroll: self.scroll,
+            snap: format!("{:?}", self.snap),
+        }
+    }
+
+    /// Take the zoom, scroll and snap saved with a composition.
+    pub fn restore(&mut self, v: &lavmfx_core::viewstate::TimelineView) {
+        if v.px_per_sec.is_finite() {
+            self.px_per_sec = v.px_per_sec.clamp(MIN_PX_PER_SEC, MAX_PX_PER_SEC);
+        }
+        if v.scroll.is_finite() {
+            self.scroll = v.scroll.max(0.0);
+        }
+        if let Some((s, _)) = Snap::ALL.iter().find(|(s, _)| format!("{s:?}") == v.snap) {
+            self.snap = *s;
+        }
+    }
+
     /// (track, show time) under a screen point, from the latest layout
     /// (this frame's or last frame's; none while the panel is hidden). The
     /// track index may be one past the last track: the new-track row.
@@ -1682,6 +1704,16 @@ mod tests {
         v.zoom_at(200.0, 2.0);
         assert!((v.px_per_sec - 100.0).abs() < 1e-4);
         assert!((v.t_of(200.0) - 4.0).abs() < 1e-6, "the time under the pointer stays");
+        let saved = v.saved();
+        let mut back = TimelineView {
+            snap: Snap::Off,
+            ..TimelineView::default()
+        };
+        back.restore(&saved);
+        assert_eq!(
+            (back.px_per_sec, back.scroll, back.snap),
+            (v.px_per_sec, v.scroll, v.snap)
+        );
         v.zoom_at(100.0, 1e6);
         assert!((v.px_per_sec - MAX_PX_PER_SEC).abs() < 1e-4);
         v.rows = vec![(Rect::from_min_max(pos2(100.0, 50.0), pos2(500.0, 94.0)), 3)];

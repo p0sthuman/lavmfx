@@ -183,6 +183,9 @@ Status words used below:
 - Themes: accent, background, panel and text colours, light or dark, and a
   UI scale. *stable*
 - Long labels end in "…" and show their full text on hover.
+- **A saved composition reopens as you left it**: folded and open panel
+  sections (effects, Transform groups, Transport, Video, Audio…), the
+  selected clip, layer and group, and the timeline's zoom. *new*
 
 ## Platforms and packages
 

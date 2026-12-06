@@ -136,7 +136,8 @@ fn strip(v: &mut J) {
         J::Object(m) => {
             // `screen_name` / `slice_name`: Slice Chase's cache for finding
             // slices again (relinking it isn't an edit). `collapsed`: an
-            // effect folded in its panel (a view change, not an edit).
+            // effect folded in its panel, `view_state` the panels' look (view
+            // changes, not edits).
             for k in [
                 "id",
                 "ids",
@@ -145,6 +146,7 @@ fn strip(v: &mut J) {
                 "screen_name",
                 "slice_name",
                 "collapsed",
+                "view_state",
             ] {
                 m.remove(k);
             }
@@ -213,5 +215,26 @@ mod tests {
         // Open effects don't write the field (older files and REST stay as they were).
         let open = serde_json::to_string(&Composition::new("T", 1, 1)).unwrap();
         assert!(!open.contains("collapsed"));
+    }
+
+    #[test]
+    fn view_state_is_saved_but_not_an_edit() {
+        let mut c = Composition::new("T", 1, 1);
+        let mut h = History::default();
+        h.reset(&c);
+        let key = undo_key(&c);
+        c.view_state.set_fold("Layer/\"Video\"", false, true);
+        c.view_state.selected_layer = Some(c.layers[0].id);
+        assert!(!h.commit(&c), "folding a panel section isn't an undo step");
+        assert_eq!(undo_key(&c), key, "nor an unsaved change");
+        let back: Composition = serde_json::from_str(&serde_json::to_string(&c).unwrap()).unwrap();
+        assert_eq!(back.view_state, c.view_state, "saved and loaded");
+        let rest = crate::control::owner_json(&c, &crate::control::Selection::default(), "/composition").unwrap();
+        assert!(rest.get("view_state").is_none(), "not in the REST shape");
+        assert!(
+            !serde_json::to_string(&Composition::new("T", 1, 1))
+                .unwrap()
+                .contains("view_state")
+        );
     }
 }

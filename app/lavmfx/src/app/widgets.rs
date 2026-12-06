@@ -2087,13 +2087,102 @@ pub fn section_header_dim(
     accent: bool,
     dim: bool,
 ) -> Section {
+    let key = fold_key(ui.ctx(), &id_salt);
     let id = ui.make_persistent_id(("section", id_salt));
     let mut st = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, default_open);
+    if let Some(open) = key.as_deref().map(|k| remembered_fold(ui.ctx(), k, default_open)) {
+        st.set_open(open);
+    }
     let mut open = st.is_open();
     let s = section_band(ui, id, title, &mut open, accent, dim);
     st.set_open(open);
     st.store(ui.ctx());
+    if let Some(k) = key {
+        remember_fold(ui.ctx(), &k, open, default_open);
+    }
     s
+}
+
+// ------------------------------------------------------------ saved folds
+
+/// Folded / open sections of the open composition, saved with it
+/// (`Composition::view_state`). Panels set a scope while they draw; sections
+/// drawn in a scope are remembered here under "scope/key", everything else
+/// only in egui's memory.
+#[derive(Clone, Default)]
+struct Folds {
+    scope: Option<&'static str>,
+    folds: std::collections::BTreeMap<String, bool>,
+}
+
+fn folds_id() -> egui::Id {
+    egui::Id::unique("lavmfx-saved-folds")
+}
+
+/// Sections drawn from now on belong to panel `scope` (`None`: not saved).
+pub fn set_fold_scope(ctx: &egui::Context, scope: Option<&'static str>) {
+    ctx.data_mut(|d| d.get_temp_mut_or_default::<Folds>(folds_id()).scope = scope);
+}
+
+/// Take the folds of a composition just opened.
+pub fn load_folds(ctx: &egui::Context, folds: &std::collections::BTreeMap<String, bool>) {
+    ctx.data_mut(|d| d.get_temp_mut_or_default::<Folds>(folds_id()).folds = folds.clone());
+}
+
+/// The folds to save with the composition.
+pub fn saved_folds(ctx: &egui::Context) -> std::collections::BTreeMap<String, bool> {
+    ctx.data(|d| d.get_temp::<Folds>(folds_id()).map(|f| f.folds).unwrap_or_default())
+}
+
+/// The saved key of a section in the current scope.
+pub fn fold_key(ctx: &egui::Context, salt: &impl std::fmt::Debug) -> Option<String> {
+    let scope = ctx.data(|d| d.get_temp::<Folds>(folds_id()).and_then(|f| f.scope))?;
+    Some(format!("{scope}/{salt:?}"))
+}
+
+/// A saved section's state (`default_open` when not stored).
+pub fn remembered_fold(ctx: &egui::Context, key: &str, default_open: bool) -> bool {
+    ctx.data(|d| d.get_temp::<Folds>(folds_id()).and_then(|f| f.folds.get(key).copied()))
+        .unwrap_or(default_open)
+}
+
+/// Remember a saved section's state; only states other than the default are kept.
+pub fn remember_fold(ctx: &egui::Context, key: &str, open: bool, default_open: bool) {
+    if remembered_fold(ctx, key, default_open) == open {
+        return;
+    }
+    ctx.data_mut(|d| {
+        let f = &mut d.get_temp_mut_or_default::<Folds>(folds_id()).folds;
+        if open == default_open {
+            f.remove(key);
+        } else {
+            f.insert(key.to_owned(), open);
+        }
+    });
+}
+
+/// An animated egui fold ([`egui::collapsing_header::CollapsingState`])
+/// whose state is saved with the composition when drawn in a scope: call
+/// before showing it, and [`store_fold`] after.
+pub fn load_fold(
+    ui: &egui::Ui,
+    salt: &impl std::fmt::Debug,
+    st: &mut egui::collapsing_header::CollapsingState,
+    default_open: bool,
+) {
+    if let Some(k) = fold_key(ui.ctx(), salt) {
+        let open = remembered_fold(ui.ctx(), &k, default_open);
+        if st.is_open() != open {
+            st.set_open(open);
+        }
+    }
+}
+
+/// See [`load_fold`].
+pub fn store_fold(ui: &egui::Ui, salt: &impl std::fmt::Debug, open: bool, default_open: bool) {
+    if let Some(k) = fold_key(ui.ctx(), salt) {
+        remember_fold(ui.ctx(), &k, open, default_open);
+    }
 }
 
 /// [`section_header_dim`] whose open state is the caller's `open` (kept in

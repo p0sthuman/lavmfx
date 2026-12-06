@@ -58,6 +58,11 @@ pub struct Composition {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub dmx: Vec<crate::dmx::FixtureControls>,
 
+    /// How the panels looked at the last save (folds, selection, timeline
+    /// zoom). Not an edit and not part of the REST schema.
+    #[serde(default, skip_serializing_if = "crate::viewstate::ViewState::is_empty")]
+    pub view_state: crate::viewstate::ViewState,
+
     /// Id source for new objects. Not part of the REST schema; the REST
     /// layer (M7) serialises a view without it.
     #[serde(default)]
