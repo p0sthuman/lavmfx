@@ -2994,6 +2994,7 @@ fn object_rows(ui: &mut egui::Ui, sl: &mut Slice) -> bool {
             .pick_file()
             .map(|p| p.to_string_lossy().to_string())
     };
+    let output = sl.output;
     let aspect = {
         let (lo, hi) = lavmfx_core::output::bounds(&sl.output);
         (hi[0] - lo[0]).max(1.0) / (hi[1] - lo[1]).max(1.0)
@@ -3074,6 +3075,14 @@ fn object_rows(ui: &mut egui::Ui, sl: &mut Slice) -> bool {
             }
             c
         };
+        ch |= calibration_rows(ui, map, &output);
+        if map.projection.is_some() {
+            if remove {
+                sl.object = None;
+                ch = true;
+            }
+            return;
+        }
         ui.label(RichText::new("Object").strong());
         ch |= v3(ui, "Position", &mut map.position, 0.0);
         for (k, axis) in ["X", "Y", "Z"].iter().enumerate() {
@@ -3099,6 +3108,92 @@ fn object_rows(ui: &mut egui::Ui, sl: &mut Slice) -> bool {
             ch = true;
         }
     });
+    ch
+}
+
+/// Calibration of a 3D object slice: the point pairs (mesh point ↔ screen
+/// pixel), Solve and Clear. While solved, the projection replaces the hand
+/// placement.
+fn calibration_rows(ui: &mut egui::Ui, map: &mut lavmfx_core::object3d::ObjectMap, output: &[Pt; 4]) -> bool {
+    use lavmfx_core::object3d::MIN_POINTS;
+    let mut ch = false;
+    ui.label(RichText::new("Calibration").strong());
+    let msg_id = ui.make_persistent_id(("ao-calibration-msg", map.path.as_str()));
+    let mut drop = None;
+    for (k, p) in map.points.iter_mut().enumerate() {
+        ui.horizontal(|ui| {
+            ui.add(
+                egui::Label::new(
+                    RichText::new(format!(
+                        "{}  ({:.2}, {:.2}, {:.2})",
+                        k + 1,
+                        p.object[0],
+                        p.object[1],
+                        p.object[2]
+                    ))
+                    .weak(),
+                )
+                .truncate(),
+            )
+            .on_hover_text("Mesh point (object space)");
+            ch |= ui
+                .add(egui::DragValue::new(&mut p.screen[0]).speed(0.25).max_decimals(1))
+                .on_hover_text("Screen X (px)")
+                .changed();
+            ch |= ui
+                .add(egui::DragValue::new(&mut p.screen[1]).speed(0.25).max_decimals(1))
+                .on_hover_text("Screen Y (px)")
+                .changed();
+            if ui.small_button("×").on_hover_text("Remove this point").clicked() {
+                drop = Some(k);
+            }
+        });
+    }
+    if let Some(k) = drop {
+        map.points.remove(k);
+        ch = true;
+    }
+    if map.points.is_empty() {
+        ui.add(
+            egui::Label::new(
+                RichText::new(format!(
+                    "Pair {MIN_POINTS} or more mesh points, not all on one plane, with where they show on the real object."
+                ))
+                .weak(),
+            )
+            .wrap(),
+        );
+    }
+    ui.horizontal(|ui| {
+        let enough = map.points.len() >= MIN_POINTS;
+        if ui
+            .add_enabled(enough, egui::Button::new("Solve"))
+            .on_hover_text(format!("Work out the projector from the points ({MIN_POINTS} or more)"))
+            .clicked()
+        {
+            let msg = match map.calibrate(output) {
+                Ok(rms) => format!("Solved · error {rms:.1} px"),
+                Err(e) => format!("Can't solve: {e}"),
+            };
+            ui.data_mut(|d| d.insert_temp(msg_id, msg));
+            ch = true;
+        }
+        if map.projection.is_some()
+            && ui
+                .button("Clear")
+                .on_hover_text("Forget the solved projector: back to the hand placement")
+                .clicked()
+        {
+            map.projection = None;
+            ui.data_mut(|d| d.remove::<String>(msg_id));
+            ch = true;
+        }
+    });
+    if let Some(msg) = ui.data(|d| d.get_temp::<String>(msg_id)) {
+        ui.label(RichText::new(msg).weak());
+    } else if map.projection.is_some() {
+        ui.label(RichText::new("Calibrated: the points place the projector.").weak());
+    }
     ch
 }
 
@@ -3654,7 +3749,7 @@ impl LavmfxApp {
             smooth_points(&mut cut.points);
             sl.bezier_masks.push(cut);
         }
-        if tab == "object" {
+        if tab.starts_with("object") {
             // Slice 2: two stacked boxes (written to the temp folder), turned
             // so three faces show; full screen output, whole composition.
             let mut obj = String::new();
@@ -3696,6 +3791,28 @@ impl LavmfxApp {
                 };
                 if let Ok(m) = crate::objects::mesh(&map.path) {
                     map.frame(&m, w / h.max(1.0));
+                    if tab == "object-cal" {
+                        // Seven corners as picked on the real object, then solved.
+                        let out = sl.output;
+                        let hm = lavmfx_core::output::Homography::square_to_quad(&out);
+                        let mut corners: Vec<[f32; 3]> = Vec::new();
+                        for p in &m.positions {
+                            if !corners.contains(p) && corners.len() < 7 {
+                                corners.push(*p);
+                            }
+                        }
+                        map.points = corners
+                            .iter()
+                            .filter_map(|p| {
+                                let (q, _) = map.camera.project(map.to_world(*p), w / h.max(1.0))?;
+                                Some(lavmfx_core::object3d::CalPoint {
+                                    object: *p,
+                                    screen: hm.apply(q),
+                                })
+                            })
+                            .collect();
+                        let _ = map.calibrate(&out);
+                    }
                 }
                 sl.object = Some(map);
                 setup.screens[0].slices[0].enabled = false;

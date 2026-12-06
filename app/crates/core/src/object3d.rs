@@ -52,7 +52,26 @@ pub struct ObjectMap {
     pub rotation: V3,
     pub scale: f32,
     pub camera: Camera,
+    /// Calibration points: mesh points and where they show on the screen.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub points: Vec<CalPoint>,
+    /// Solved projection (object space → output-quad picture 0..1, as a
+    /// row-major 3 × 4 matrix). While set it replaces the placement and
+    /// camera above.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub projection: Option<[f64; 12]>,
 }
+
+/// One calibration pair: a point on the mesh (object space) and the screen
+/// pixel where the real object's point is lit.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct CalPoint {
+    pub object: V3,
+    pub screen: Pt,
+}
+
+/// Fewest calibration points for [`ObjectMap::calibrate`].
+pub const MIN_POINTS: usize = 6;
 
 impl Default for ObjectMap {
     fn default() -> Self {
@@ -62,6 +81,8 @@ impl Default for ObjectMap {
             rotation: [0.0; 3],
             scale: 1.0,
             camera: Camera::default(),
+            points: Vec::new(),
+            projection: None,
         }
     }
 }
@@ -287,6 +308,211 @@ impl Camera {
     }
 }
 
+/// A solved projection applied to an object point: (picture point, depth).
+/// The depth's scale is arbitrary; it is positive in front of the projector.
+pub fn apply_projection(m: &[f64; 12], p: V3) -> Option<(Pt, f32)> {
+    let x = [p[0] as f64, p[1] as f64, p[2] as f64, 1.0];
+    let row = |r: usize| (0..4).map(|k| m[r * 4 + k] * x[k]).sum::<f64>();
+    let w = row(2);
+    let ww = if w.abs() < 1e-12 { 1e-12 } else { w };
+    Some(([(row(0) / ww) as f32, (row(1) / ww) as f32], w as f32))
+}
+
+/// Eigen decomposition of a symmetric n × n matrix (row-major) by Jacobi
+/// rotations: (eigenvalues, eigenvectors as columns of a row-major matrix).
+fn sym_eigen(a: &[f64], n: usize) -> (Vec<f64>, Vec<f64>) {
+    let mut a = a.to_vec();
+    let mut v = vec![0.0; n * n];
+    for i in 0..n {
+        v[i * n + i] = 1.0;
+    }
+    for _sweep in 0..100 {
+        let off: f64 = (0..n)
+            .flat_map(|i| (0..n).filter(move |&j| j != i).map(move |j| (i, j)))
+            .map(|(i, j)| a[i * n + j] * a[i * n + j])
+            .sum();
+        let scale: f64 = (0..n).map(|i| a[i * n + i] * a[i * n + i]).sum::<f64>().max(1e-300);
+        if off <= 1e-30 * scale {
+            break;
+        }
+        for p in 0..n {
+            for q in p + 1..n {
+                let apq = a[p * n + q];
+                if apq.abs() < 1e-300 {
+                    continue;
+                }
+                let theta = (a[q * n + q] - a[p * n + p]) / (2.0 * apq);
+                let t = theta.signum() / (theta.abs() + (theta * theta + 1.0).sqrt());
+                let t = if theta == 0.0 { 1.0 } else { t };
+                let c = 1.0 / (t * t + 1.0).sqrt();
+                let s = t * c;
+                for k in 0..n {
+                    let (akp, akq) = (a[k * n + p], a[k * n + q]);
+                    a[k * n + p] = c * akp - s * akq;
+                    a[k * n + q] = s * akp + c * akq;
+                }
+                for k in 0..n {
+                    let (apk, aqk) = (a[p * n + k], a[q * n + k]);
+                    a[p * n + k] = c * apk - s * aqk;
+                    a[q * n + k] = s * apk + c * aqk;
+                }
+                for k in 0..n {
+                    let (vkp, vkq) = (v[k * n + p], v[k * n + q]);
+                    v[k * n + p] = c * vkp - s * vkq;
+                    v[k * n + q] = s * vkp + c * vkq;
+                }
+            }
+        }
+    }
+    ((0..n).map(|i| a[i * n + i]).collect(), v)
+}
+
+/// Solve the 3 × 4 projection taking `object` points to `image` points
+/// (normalised direct linear transform; at least [`MIN_POINTS`] pairs, not
+/// all on one plane). The result puts the points in front (positive depth).
+pub fn solve_projection(object: &[V3], image: &[Pt]) -> Result<[f64; 12], String> {
+    let n = object.len().min(image.len());
+    if n < MIN_POINTS {
+        return Err(format!("needs {MIN_POINTS} points or more ({n} so far)"));
+    }
+    let mut distinct: Vec<V3> = object[..n].to_vec();
+    distinct.sort_by(|a, b| {
+        a.iter()
+            .zip(b)
+            .map(|(x, y)| x.total_cmp(y))
+            .find(|o| o.is_ne())
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    distinct.dedup();
+    if distinct.len() < MIN_POINTS {
+        return Err(format!(
+            "needs {MIN_POINTS} different mesh points or more ({} so far)",
+            distinct.len()
+        ));
+    }
+    let obj: Vec<[f64; 3]> = object[..n].iter().map(|p| p.map(f64::from)).collect();
+    let img: Vec<[f64; 2]> = image[..n].iter().map(|p| p.map(f64::from)).collect();
+    // Normalise: centroid to 0, mean distance √3 (object) / √2 (image).
+    let c3 = (0..3)
+        .map(|k| obj.iter().map(|p| p[k]).sum::<f64>() / n as f64)
+        .collect::<Vec<_>>();
+    let c2 = (0..2)
+        .map(|k| img.iter().map(|p| p[k]).sum::<f64>() / n as f64)
+        .collect::<Vec<_>>();
+    let d3 = obj
+        .iter()
+        .map(|p| ((p[0] - c3[0]).powi(2) + (p[1] - c3[1]).powi(2) + (p[2] - c3[2]).powi(2)).sqrt())
+        .sum::<f64>()
+        / n as f64;
+    let d2 = img
+        .iter()
+        .map(|p| ((p[0] - c2[0]).powi(2) + (p[1] - c2[1]).powi(2)).sqrt())
+        .sum::<f64>()
+        / n as f64;
+    if d3 < 1e-12 || d2 < 1e-12 {
+        return Err("the points are all in one place".into());
+    }
+    let (s3, s2) = (3f64.sqrt() / d3, 2f64.sqrt() / d2);
+    let on = |p: &[f64; 3]| [(p[0] - c3[0]) * s3, (p[1] - c3[1]) * s3, (p[2] - c3[2]) * s3];
+    let im = |p: &[f64; 2]| [(p[0] - c2[0]) * s2, (p[1] - c2[1]) * s2];
+    // Points on one plane can't fix a projector: check the spread.
+    let mut cov = [0.0; 9];
+    for p in &obj {
+        let q = on(p);
+        for i in 0..3 {
+            for j in 0..3 {
+                cov[i * 3 + j] += q[i] * q[j];
+            }
+        }
+    }
+    let (ev, _) = sym_eigen(&cov, 3);
+    let (lo, hi) = ev.iter().fold((f64::MAX, 0.0f64), |(l, h), e| (l.min(*e), h.max(*e)));
+    if lo < 1e-6 * hi {
+        return Err("the points are all on one plane: add points off it".into());
+    }
+    // AᵀA of the DLT system, then its eigenvector of the smallest eigenvalue.
+    let mut ata = [0.0; 144];
+    for (p, q) in obj.iter().zip(&img) {
+        let x = on(p);
+        let u = im(q);
+        let xh = [x[0], x[1], x[2], 1.0];
+        let mut r1 = [0.0; 12];
+        let mut r2 = [0.0; 12];
+        for k in 0..4 {
+            r1[k] = xh[k];
+            r1[8 + k] = -u[0] * xh[k];
+            r2[4 + k] = xh[k];
+            r2[8 + k] = -u[1] * xh[k];
+        }
+        for r in [r1, r2] {
+            for i in 0..12 {
+                for j in 0..12 {
+                    ata[i * 12 + j] += r[i] * r[j];
+                }
+            }
+        }
+    }
+    let (ev, vecs) = sym_eigen(&ata, 12);
+    let mut order: Vec<usize> = (0..12).collect();
+    order.sort_by(|&a, &b| ev[a].total_cmp(&ev[b]));
+    let k = order[0];
+    // A second (near) zero: more than one projector fits the points.
+    let top = ev[order[11]].max(1e-300);
+    if ev[order[1]] < 1e-10 * top {
+        return Err("the points don't pin the projector down: add points in other places on the object".into());
+    }
+    let pn: Vec<f64> = (0..12).map(|i| vecs[i * 12 + k]).collect();
+    // Undo the normalisation: P = T⁻¹ · Pn · U.
+    let u = [
+        [s3, 0.0, 0.0, -s3 * c3[0]],
+        [0.0, s3, 0.0, -s3 * c3[1]],
+        [0.0, 0.0, s3, -s3 * c3[2]],
+        [0.0, 0.0, 0.0, 1.0],
+    ];
+    let tinv = [[1.0 / s2, 0.0, c2[0]], [0.0, 1.0 / s2, c2[1]], [0.0, 0.0, 1.0]];
+    let mut pu = [[0.0; 4]; 3];
+    for (r, row) in pu.iter_mut().enumerate() {
+        for (c, v) in row.iter_mut().enumerate() {
+            *v = (0..4).map(|k| pn[r * 4 + k] * u[k][c]).sum();
+        }
+    }
+    let mut m = [0.0; 12];
+    for r in 0..3 {
+        for c in 0..4 {
+            m[r * 4 + c] = (0..3).map(|k| tinv[r][k] * pu[k][c]).sum();
+        }
+    }
+    // Depth positive in front; scale so the depth row has unit direction.
+    let front = obj
+        .iter()
+        .filter(|p| m[8] * p[0] + m[9] * p[1] + m[10] * p[2] + m[11] > 0.0)
+        .count();
+    let sign = if front * 2 >= n { 1.0 } else { -1.0 };
+    let norm = (m[8] * m[8] + m[9] * m[9] + m[10] * m[10]).sqrt().max(1e-300);
+    Ok(m.map(|v| v * sign / norm))
+}
+
+impl ObjectMap {
+    /// Solve the projection from the calibration points (screen pixels go
+    /// through this slice's output quad). Gives the RMS reprojection error in
+    /// screen pixels; on failure the projection is left as it was.
+    pub fn calibrate(&mut self, output: &[Pt; 4]) -> Result<f32, String> {
+        let h = Homography::square_to_quad(output);
+        let inv = h.inverse().ok_or("the output quad is flat")?;
+        let object: Vec<V3> = self.points.iter().map(|p| p.object).collect();
+        let image: Vec<Pt> = self.points.iter().map(|p| inv.apply(p.screen)).collect();
+        let m = solve_projection(&object, &image)?;
+        let mut sum = 0.0;
+        for p in &self.points {
+            let (s, _) = apply_projection(&m, p.object).unwrap_or(([0.0; 2], 0.0));
+            let q = h.apply(s);
+            sum += (q[0] - p.screen[0]).powi(2) + (q[1] - p.screen[1]).powi(2);
+        }
+        self.projection = Some(m);
+        Ok((sum / self.points.len().max(1) as f32).sqrt())
+    }
+}
+
 /// One projected vertex of an object slice.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ObjectVertex {
@@ -311,7 +537,10 @@ impl Slice {
         let proj: Vec<Option<(Pt, f32)>> = mesh
             .positions
             .iter()
-            .map(|p| map.camera.project(map.to_world(*p), aspect))
+            .map(|p| match &map.projection {
+                Some(m) => apply_projection(m, *p),
+                None => map.camera.project(map.to_world(*p), aspect),
+            })
             .collect();
         // Depth range from what is in front of the camera.
         let (mut near, mut far) = (f32::MAX, 0.0f32);
@@ -480,6 +709,156 @@ f 1 2 6 5
             assert!(d > 0.0);
             assert!((0.0..=1.0).contains(&s[0]) && (0.0..=1.0).contains(&s[1]), "{s:?}");
         }
+    }
+
+    /// A projector with lens shift and a non-square picture, as a matrix.
+    fn synthetic(cam: &Camera, aspect: f32, shift: Pt) -> impl Fn(V3) -> Pt {
+        let cam = *cam;
+        move |p| {
+            let (s, _) = cam.project(p, aspect).unwrap();
+            [s[0] + shift[0], s[1] + shift[1]]
+        }
+    }
+
+    fn cloud() -> Vec<V3> {
+        // Corners of two boxes plus a few odd points: not on one plane.
+        let mut v = Vec::new();
+        for k in 0..8 {
+            v.push([
+                if k & 1 == 0 { -1.0 } else { 1.0 },
+                if k & 2 == 0 { -1.0 } else { 1.0 },
+                if k & 4 == 0 { -1.0 } else { 1.0 },
+            ]);
+        }
+        v.extend([[0.3, 1.5, 0.2], [-0.7, 0.2, 0.9], [0.5, -0.4, -0.6]]);
+        v
+    }
+
+    #[test]
+    fn solves_a_synthetic_projector() {
+        let cam = Camera {
+            position: [3.0, 2.0, 8.0],
+            target: [0.2, -0.3, 0.0],
+            fov: 32.0,
+            roll: 4.0,
+        };
+        let f = synthetic(&cam, 16.0 / 9.0, [0.0, -0.25]);
+        let pts = cloud();
+        let img: Vec<Pt> = pts.iter().map(|p| f(*p)).collect();
+        let m = solve_projection(&pts[..7], &img[..7]).unwrap();
+        // Every point, also those not used, lands where the camera puts it.
+        for (p, q) in pts.iter().zip(&img) {
+            let (s, d) = apply_projection(&m, *p).unwrap();
+            assert!(d > 0.0, "in front");
+            assert!(
+                (s[0] - q[0]).abs() < 1e-4 && (s[1] - q[1]).abs() < 1e-4,
+                "{s:?} vs {q:?}"
+            );
+        }
+        // Depth follows distance from the projector.
+        let near = apply_projection(&m, [1.0, 1.0, 1.0]).unwrap().1;
+        let far = apply_projection(&m, [-1.0, -1.0, -1.0]).unwrap().1;
+        assert!(near < far);
+    }
+
+    #[test]
+    fn noisy_points_still_solve() {
+        let cam = Camera {
+            position: [-4.0, 1.0, 6.0],
+            target: [0.0; 3],
+            fov: 45.0,
+            roll: 0.0,
+        };
+        let f = synthetic(&cam, 1.6, [0.0; 2]);
+        let pts = cloud();
+        // ±1 px of a 1920 px picture.
+        let img: Vec<Pt> = pts
+            .iter()
+            .enumerate()
+            .map(|(k, p)| {
+                let q = f(*p);
+                let e = if k % 2 == 0 { 0.5 / 1920.0 } else { -0.5 / 1920.0 };
+                [q[0] + e, q[1] - e]
+            })
+            .collect();
+        let m = solve_projection(&pts, &img).unwrap();
+        let s = apply_projection(&m, [0.0, 0.0, 0.0]).unwrap().0;
+        let q = f([0.0, 0.0, 0.0]);
+        assert!((s[0] - q[0]).abs() * 1920.0 < 2.0 && (s[1] - q[1]).abs() * 1080.0 < 2.0);
+    }
+
+    #[test]
+    fn refuses_too_few_or_flat_points() {
+        let pts = cloud();
+        let img: Vec<Pt> = pts.iter().map(|p| [p[0], p[1]]).collect();
+        assert!(solve_projection(&pts[..5], &img[..5]).unwrap_err().contains("6 points"));
+        let flat: Vec<V3> = (0..8).map(|k| [k as f32, (k * k % 5) as f32, 0.0]).collect();
+        let fi: Vec<Pt> = flat.iter().map(|p| [p[0], p[1]]).collect();
+        assert!(solve_projection(&flat, &fi).unwrap_err().contains("one plane"));
+        assert!(solve_projection(&[[1.0; 3]; 6], &[[0.0; 2]; 6]).is_err());
+        // Five different points (one picked twice) aren't enough.
+        let mut dup = pts[..6].to_vec();
+        dup[5] = dup[0];
+        let di: Vec<Pt> = dup.iter().map(|p| [p[0] * 0.1 + 0.5, p[1] * 0.1 + 0.5]).collect();
+        assert!(solve_projection(&dup, &di).unwrap_err().contains("different"));
+        // Four on a plane + two on a line through the projector: no unique fit.
+        let line = [
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [1.0, 1.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0],
+            [0.0, 0.0, 2.0],
+        ];
+        let cam = Camera::default();
+        let li: Vec<Pt> = line.iter().map(|p| cam.project(*p, 1.0).unwrap().0).collect();
+        assert!(solve_projection(&line, &li).is_err());
+    }
+
+    #[test]
+    fn calibrate_uses_the_output_quad_and_drives_the_mesh() {
+        let mesh = parse_obj(CUBE).unwrap();
+        let cam = Camera {
+            position: [2.0, 3.0, 7.0],
+            target: [0.0; 3],
+            fov: 35.0,
+            roll: 0.0,
+        };
+        let sl = Slice::new(1, "Object", (1920, 1080), (1920, 1080));
+        let truth = ObjectMap {
+            camera: cam,
+            ..Default::default()
+        };
+        let (want, _) = sl.object_mesh(&truth, &mesh, (1920, 1080));
+        // Pick the screen positions of the cloud as a user would.
+        let f = synthetic(&cam, 16.0 / 9.0, [0.0; 2]);
+        let mut map = ObjectMap {
+            // A wrong camera: the calibration takes over.
+            camera: Camera::default(),
+            points: cloud()
+                .iter()
+                .map(|p| {
+                    let s = f(*p);
+                    CalPoint {
+                        object: *p,
+                        screen: [s[0] * 1920.0, s[1] * 1080.0],
+                    }
+                })
+                .collect(),
+            ..Default::default()
+        };
+        let rms = map.calibrate(&sl.output).unwrap();
+        assert!(rms < 0.01, "rms {rms}");
+        let (got, idx) = sl.object_mesh(&map, &mesh, (1920, 1080));
+        assert_eq!(idx.len(), 36);
+        for (a, b) in got.iter().zip(&want) {
+            assert!((a.pos[0] - b.pos[0]).abs() < 0.05 && (a.pos[1] - b.pos[1]).abs() < 0.05);
+            assert!((a.depth[0] - b.depth[0]).abs() < 1e-3, "{:?} {:?}", a.depth, b.depth);
+        }
+        // Too few points: an error, the projection stays.
+        map.points.truncate(3);
+        assert!(map.calibrate(&sl.output).is_err());
+        assert!(map.projection.is_some());
     }
 
     #[test]
