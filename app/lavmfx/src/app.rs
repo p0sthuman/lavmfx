@@ -29,6 +29,7 @@ pub(crate) mod prefs;
 mod presets;
 pub(crate) mod prof;
 mod remote;
+mod schedule;
 mod screens_ui;
 mod shortcuts;
 mod smpte;
@@ -143,6 +144,8 @@ pub struct LavmfxApp {
     picker: Option<mpsc::Receiver<Vec<PathBuf>>>,
     /// Clip panel › Stack › Add files…: the stack clip and the dialog's answer.
     stack_picker: Option<(Id, mpsc::Receiver<Vec<PathBuf>>)>,
+    /// Preferences › Schedule: the clock watcher and what fired.
+    schedule: schedule::Scheduler,
     /// GPU samples BC textures, so HAP decodes to raw blocks.
     native_bc: bool,
     /// Docked panels.
@@ -334,6 +337,7 @@ impl LavmfxApp {
             slot_rects: Vec::new(),
             picker: None,
             stack_picker: None,
+            schedule: Default::default(),
             pending_drop: None,
             drag: None,
             native_bc,
@@ -563,7 +567,7 @@ impl LavmfxApp {
                         log::info!("{}", app.status);
                     }
                     // Debug: `LAVMFX_SCREENSHOT_PREFS=1` opens Preferences (Defaults page).
-                    // `LAVMFX_SCREENSHOT_PREFS=audio` / `video` / `dmx` / `appearance` opens that page.
+                    // `LAVMFX_SCREENSHOT_PREFS=audio` / `video` / `dmx` / `appearance` / `schedule` opens that page.
                     if let Some(v) = std::env::var_os("LAVMFX_SCREENSHOT_PREFS") {
                         app.prefs_win.open = true;
                         app.prefs_win.page = if v == "audio" {
@@ -574,6 +578,8 @@ impl LavmfxApp {
                             prefs::Page::Dmx
                         } else if v == "appearance" {
                             prefs::Page::Appearance
+                        } else if v == "schedule" {
+                            prefs::Page::Schedule
                         } else {
                             prefs::Page::Defaults
                         };
@@ -4644,6 +4650,8 @@ impl eframe::App for LavmfxApp {
         prof::mark("layers/spare column");
         self.tick_remote();
         prof::mark("remote (OSC/REST)");
+        self.tick_schedule();
+        prof::mark("schedule");
         self.tick_midi(&ctx);
         self.tick_dmx_in();
         prof::mark("midi");
