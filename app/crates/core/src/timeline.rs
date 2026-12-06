@@ -3,9 +3,15 @@
 //! of the composition; while the timeline plays, the layer shows whatever
 //! the track has at the current show time. See `docs/timeline.md`.
 //!
+//! A track holds any clips: video, images, generators and audio-only files
+//! (a soundtrack is a track of audio files on a layer of its own). Layers
+//! without a track keep playing their grid clips next to the show. Cue
+//! marks recall parameter cues ([`crate::showcues`]) at set times.
+//!
 //! This module is the model and its time math only (no playback): which
 //! clip a track has at a time, the file time it shows, the fade gain, edits
-//! that keep a track sorted (move, trim, split), snapping, the loop region.
+//! that keep a track sorted (move, trim, split), snapping (to beats and to
+//! clips' cue points), the loop region, which cue marks the playhead passes.
 
 use serde::{Deserialize, Serialize};
 
@@ -88,6 +94,22 @@ impl TlClip {
     /// File time shown at show time `t`.
     pub fn source_time(&self, t: f64) -> f64 {
         self.in_point + (t - self.start) * self.speed
+    }
+
+    /// Show time at which file time `file_t` is shown (the inverse of
+    /// [`source_time`](Self::source_time); may lie outside the clip).
+    pub fn show_time(&self, file_t: f64) -> f64 {
+        self.start + (file_t - self.in_point) / self.speed.max(MIN_SPEED)
+    }
+
+    /// Show times of the file's cue points (file seconds, see
+    /// [`crate::cues`]) that fall inside the clip: snap targets.
+    pub fn cue_times(&self, cue_points: &[f64]) -> Vec<f64> {
+        cue_points
+            .iter()
+            .map(|&c| self.show_time(c))
+            .filter(|&t| self.contains(t))
+            .collect()
     }
 
     /// Opacity 0..1 at show time `t` from the fades (0 outside the clip).
@@ -265,6 +287,19 @@ impl Track {
     }
 }
 
+/// A marker that recalls a parameter cue (with the cue's own fade) when the
+/// playhead passes it.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CueMark {
+    pub id: u64,
+    /// Show time (seconds).
+    pub time: f64,
+    /// The parameter cue's id ([`crate::showcues::ShowCue::id`]); a mark
+    /// whose cue was deleted does nothing.
+    pub cue: u64,
+}
+
 /// Where show time comes from while the timeline plays.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum TimeSource {
@@ -315,13 +350,16 @@ pub struct Timeline {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub region: Option<Region>,
     pub looping: bool,
-    /// Id source for tracks and clips.
+    /// Parameter cue marks, sorted by time (one lane above the tracks).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub marks: Vec<CueMark>,
+    /// Id source for tracks, clips and marks.
     pub next_id: u64,
 }
 
 impl Timeline {
     pub fn is_empty(&self) -> bool {
-        self.tracks.is_empty()
+        self.tracks.is_empty() && self.marks.is_empty()
     }
 
     fn alloc(&mut self) -> u64 {
@@ -369,6 +407,46 @@ impl Timeline {
         self.tracks[track].split(clip, t, id)
     }
 
+    /// Add a mark recalling parameter cue `cue` at show time `time`; its id.
+    pub fn add_mark(&mut self, time: f64, cue: u64) -> u64 {
+        let id = self.alloc();
+        let time = if time.is_finite() { time.max(0.0) } else { 0.0 };
+        let i = self.marks.partition_point(|m| m.time <= time);
+        self.marks.insert(i, CueMark { id, time, cue });
+        id
+    }
+
+    /// Move mark `id` to `time` (the list stays sorted).
+    pub fn move_mark(&mut self, id: u64, time: f64) -> bool {
+        let Some(i) = self.marks.iter().position(|m| m.id == id) else {
+            return false;
+        };
+        let m = self.marks.remove(i);
+        let time = if time.is_finite() { time.max(0.0) } else { m.time };
+        let j = self.marks.partition_point(|x| x.time <= time);
+        self.marks.insert(j, CueMark { time, ..m });
+        true
+    }
+
+    /// Marks the playhead passed going forward from `from` to `to` (after
+    /// `from`, up to and with `to`), in order. Nothing when it went back
+    /// (a seek or a loop wrap: see [`mark_in_force`](Self::mark_in_force)).
+    pub fn marks_crossed(&self, from: f64, to: f64) -> &[CueMark] {
+        if to <= from {
+            return &[];
+        }
+        let a = self.marks.partition_point(|m| m.time <= from);
+        let b = self.marks.partition_point(|m| m.time <= to);
+        &self.marks[a..b]
+    }
+
+    /// The last mark at or before `t`: the look in force there, recalled
+    /// after a jump so the show looks as it would have played.
+    pub fn mark_in_force(&self, t: f64) -> Option<&CueMark> {
+        let n = self.marks.partition_point(|m| m.time <= t);
+        n.checked_sub(1).map(|i| &self.marks[i])
+    }
+
     /// (track index, clip index) of a clip id.
     pub fn find_clip(&self, id: u64) -> Option<(usize, usize)> {
         self.tracks
@@ -410,6 +488,14 @@ impl Timeline {
             }
             tr.sort();
         }
+        for m in &mut self.marks {
+            if !m.time.is_finite() {
+                m.time = 0.0;
+            }
+            m.time = m.time.max(0.0);
+            top = top.max(m.id);
+        }
+        self.marks.sort_by(|a, b| a.time.total_cmp(&b.time));
         if !self.offset.is_finite() {
             self.offset = 0.0;
         }
@@ -434,6 +520,17 @@ pub fn snap(t: f64, bpm: f64, division: f64, tolerance: f64) -> f64 {
     let step = 60.0 / bpm * division;
     let s = (t / step).round() * step;
     if (s - t).abs() <= tolerance { s.max(0.0) } else { t }
+}
+
+/// `t` moved to the nearest of `points` within `tolerance` seconds, else
+/// unchanged (cue points, clip edges, marks, the playhead).
+pub fn snap_to_points(t: f64, points: &[f64], tolerance: f64) -> f64 {
+    points
+        .iter()
+        .copied()
+        .filter(|p| p.is_finite() && (p - t).abs() <= tolerance)
+        .min_by(|a, b| (a - t).abs().total_cmp(&(b - t).abs()))
+        .unwrap_or(t)
 }
 
 #[cfg(test)]
@@ -582,6 +679,50 @@ mod tests {
     }
 
     #[test]
+    fn cue_marks() {
+        let mut tl = Timeline::default();
+        let a = tl.add_mark(4.0, 10);
+        let b = tl.add_mark(1.0, 11);
+        let c = tl.add_mark(4.0, 12);
+        let order: Vec<u64> = tl.marks.iter().map(|m| m.id).collect();
+        assert_eq!(order, [b, a, c], "sorted; equal times keep insertion order");
+        assert!(!tl.is_empty(), "marks alone are saved");
+        let ids = |ms: &[CueMark]| ms.iter().map(|m| m.cue).collect::<Vec<_>>();
+        assert_eq!(ids(tl.marks_crossed(0.0, 1.0)), [11], "the end is included");
+        assert!(tl.marks_crossed(1.0, 3.0).is_empty(), "the start is not");
+        assert_eq!(ids(tl.marks_crossed(0.5, 9.0)), [11, 10, 12]);
+        assert!(tl.marks_crossed(9.0, 2.0).is_empty(), "going back fires nothing");
+        assert_eq!(tl.mark_in_force(0.5), None);
+        assert_eq!(tl.mark_in_force(3.0).map(|m| m.cue), Some(11));
+        assert_eq!(
+            tl.mark_in_force(4.0).map(|m| m.cue),
+            Some(12),
+            "the later one at the same time"
+        );
+        assert!(tl.move_mark(b, 6.0));
+        assert_eq!(tl.marks.last().map(|m| m.id), Some(b));
+        assert!(!tl.move_mark(999, 1.0));
+    }
+
+    #[test]
+    fn cue_point_snapping() {
+        // A clip at 10 s showing file 2 s onward at double speed.
+        let c = TlClip {
+            in_point: 2.0,
+            speed: 2.0,
+            ..clip(10.0, 5.0)
+        };
+        assert!(close(c.show_time(c.source_time(12.3)), 12.3));
+        // File cue points at 1 (before the in point), 4, 8 and 20 (past the end).
+        let ts = c.cue_times(&[1.0, 4.0, 8.0, 20.0]);
+        assert_eq!(ts.len(), 2);
+        assert!(close(ts[0], 11.0) && close(ts[1], 13.0));
+        assert!(close(snap_to_points(12.9, &ts, 0.2), 13.0));
+        assert!(close(snap_to_points(12.0, &ts, 0.2), 12.0), "too far");
+        assert!(close(snap_to_points(12.1, &[11.0, 12.0, 13.0], 5.0), 12.0), "nearest");
+    }
+
+    #[test]
     fn snapping() {
         // 120 BPM: a beat every 0.5 s, a bar every 2 s.
         assert!(close(snap(1.04, 120.0, 1.0, 0.1), 1.0));
@@ -619,6 +760,7 @@ mod tests {
         );
         tl.region = Some(Region { start: 1.0, end: 2.0 });
         tl.source = TimeSource::Smpte;
+        tl.add_mark(2.5, 1);
         let json = serde_json::to_string(&tl).unwrap();
         let back: Timeline = serde_json::from_str(&json).unwrap();
         assert_eq!(back, tl);
@@ -636,7 +778,8 @@ mod tests {
             r#"{"tracks":[{"id":4,"clips":[
                 {"id":9,"start":5,"length":-1,"speed":0},
                 {"id":2,"start":-3,"in_point":-1,"fade_in":-2}
-            ]}],"region":{"start":5,"end":1},"next_id":1}"#,
+            ]}],"marks":[{"id":12,"time":3},{"id":11,"time":-1}],
+            "region":{"start":5,"end":1},"next_id":1}"#,
         )
         .unwrap();
         tl.sanitize();
@@ -645,6 +788,8 @@ mod tests {
         assert!(close(cs[0].start, 0.0) && close(cs[0].in_point, 0.0) && close(cs[0].fade_in, 0.0));
         assert!(close(cs[1].length, MIN_CLIP_SECS) && close(cs[1].speed, MIN_SPEED));
         assert_eq!(tl.region, None);
-        assert_eq!(tl.next_id, 10, "ids stay unique");
+        assert_eq!(tl.marks.iter().map(|m| m.id).collect::<Vec<_>>(), [11, 12]);
+        assert!(close(tl.marks[0].time, 0.0));
+        assert_eq!(tl.next_id, 13, "ids stay unique");
     }
 }
