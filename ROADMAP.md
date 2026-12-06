@@ -22,6 +22,7 @@ mapping › audio-reactive control › DMX**.
 | Live control | Keyboard and MIDI learn, OSC, a REST API, Ableton Link, tap tempo, quantised launch, SMPTE timecode in (LTC / MTC), an Open Stage Control tablet layout, undo for every change |
 | Interop | Import of Resolume Arena `.avc` compositions, ISF shaders, NDI in / out, PipeWire video sharing and capture devices (Linux), Spout video sharing (Windows), FFGL plugins (Linux, Windows) |
 | Recording | Record the output (with audio), snapshots, render clips with their effects; codec presets |
+| Feature round (0.3) | Show timeline with cue marks, keyframe lanes, show rendering and proxies; parameter cues; 3D object mapping with projector calibration; ILDA export and Helios laser DACs; cue points, folder and stack clips, Loop Crossfade; beat detection, per-channel FFT, BPM Rate drive; scheduled playback with `.ics` import; OSC wildcards and OSC Query; game controllers; Bezier masks and warp handles, SVG import; fixture channels as parameters; Art-Net timecode; NDI HX input; more still formats |
 
 ## Being finished
 
@@ -43,7 +44,7 @@ mapping › audio-reactive control › DMX**.
   machines. macOS builds from source.
 - Installers next: an Arch `PKGBUILD`, a Windows installer and a macOS
   package.
-- Then GitHub CI and the first stable release (0.x are pre-releases).
+- Then the first stable release (0.x are pre-releases).
 
 ## Later
 
@@ -59,9 +60,7 @@ These are wanted, but not scheduled yet:
 - **Effects**: ISF transitions and image / audio inputs, shader auto-reload.
 - **NDI**: audio, per-layer and per-screen outputs.
 - **DMX**: sACN input, ArtSync, node discovery.
-- **UI**: panels in separate OS windows, multi-screen layout presets.
-- **Ideas**: a "collect project" command (all media and settings in one
-  folder).
+- **UI**: multi-screen layout presets.
 
 Want to help with something here? See [CONTRIBUTING.md](CONTRIBUTING.md). Open
 an issue first for anything big, so we can agree on the approach.

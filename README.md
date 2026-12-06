@@ -23,7 +23,7 @@ reads other apps' files, such as Resolume Arena's `.avc` compositions, but
 shares no code with them.
 
 > Early days: the app works and is used for testing. The latest pre-release,
-> 0.2.8, is on the [Releases](https://github.com/p0sthuman/lavmfx/releases)
+> 0.3.0, is on the [Releases](https://github.com/p0sthuman/lavmfx/releases)
 > page ([what changed](CHANGELOG.md)). Linux and Windows builds are tested;
 > on macOS, build it from source for now.
 
@@ -35,33 +35,46 @@ shares no code with them.
   transport (loop, bounce, BPM sync, timeline, SMPTE), blend modes, transitions,
   groups, crossfader. Plays H.264 / HEVC / ProRes / HAP / DXV and more through
   FFmpeg, with hardware decoding where available; audio files and clip audio.
+  Cue points, folder and stack clips (playlists), Loop Crossfade.
+- **Show timeline**: files, grid clips and generators on tracks against show
+  time, with fades, cue marks and keyframed parameter lanes; runs on its own
+  clock, SMPTE timecode or Ableton Link, and renders the show to a movie file
+  frame by frame ([docs/timeline.md](docs/timeline.md)).
+- **Parameter cues**: store looks and recall them with fades, by hand, on
+  the beat or from any controller. Scheduled playback by time and weekday.
 - **Media Manager**: every file a composition uses, with the missing ones
   marked; relink them one by one, by searching a folder for the file names, or
   by swapping a path prefix (a show moved to another drive or machine).
 - **Effects**: about 100 GPU video effects and 17 generators, ISF shaders,
   FFGL plugins (Linux, Windows), and six audio effects, on clips, layers, groups and the
   composition.
-- **Audio-reactive and tempo-driven**: FFT from an audio input or the clips,
-  envelopes, LFO-style timelines, BPM sync, tap tempo, Ableton Link.
+- **Audio-reactive and tempo-driven**: FFT from an audio input or the clips
+  (per channel too), beat detection, envelopes, LFO-style timelines, BPM sync,
+  tap tempo, Ableton Link.
 - **Projection mapping**: multiple outputs and fullscreen per display, slices,
-  input crop, corner-pin / bezier / grid warp, masks, soft edges, polygon
-  slices, a test card.
+  input crop, corner-pin / bezier / grid warp, masks and Bezier masks, soft
+  edges, polygon slices, SVG import, a test card. **3D object mapping** onto
+  OBJ meshes with projector calibration
+  ([docs/object-mapping.md](docs/object-mapping.md)). Lasers: ILDA export and
+  Helios DACs.
 - **Slice Chase**: a built-in step sequencer for slices. Sequences come from a
   rule (left → right, centre → out, clockwise, rows or columns together,
   shuffle) or are made by hand on a map of the outputs, and step on the beat,
   by time, on FFT hits or by button. Six effects play them: Sequencer, Wipe,
   Runner, Tiles, Sample and Delay.
 - **DMX / pixel mapping**: Art-Net and sACN output, lumiverses and fixtures,
-  fixture library and editor, Art-Net input for control.
+  fixture library and editor, Art-Net input for control, fixture channels as
+  live parameters.
 - **Your look and layout**: pick the accent, background, panel and text
   colours (panels, fields and buttons follow in shades of the panel colour),
   light or dark, and the UI scale. Five built-in panel layouts, drag any panel
   to dock it elsewhere or pull it out into its own window, and save your own
   layouts.
-- **Live control**: keyboard and MIDI learn, OSC and a REST API, an
+- **Live control**: keyboard, MIDI and game controller learn, OSC (with
+  wildcards and OSC Query) and a REST API, an
   Open Stage Control tablet layout (`remote/`), an MCP server for AI
   assistants ([docs/mcp.md](docs/mcp.md)), undo for every change.
-- **Interop**: NDI in / out, video sharing (PipeWire on Linux, Spout on Windows), recording and clip
+- **Interop**: NDI in / out (NDI HX input), Art-Net timecode, video sharing (PipeWire on Linux, Spout on Windows), recording and clip
   rendering, and import of Resolume Arena `.avc` compositions.
 
 ## Screenshots
