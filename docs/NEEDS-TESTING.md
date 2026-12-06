@@ -91,6 +91,8 @@ When a check needs sound, start at a low volume.
   - Drop files from your file manager onto a track, and drag grid clips
     onto it.
   - Try SMPTE timecode and Ableton Link as the time source.
+  - Animation lanes on different kinds of parameters: opacity, effect
+    values, switches and choices.
 - **Parameter cues:**
   - Record with REC, then press GO with a fade. On a big composition (1000+
     clips) the frame rate should hold while REC is armed and during the fade.

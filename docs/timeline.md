@@ -1,7 +1,7 @@
 # Show timeline: design
 
-Status: model (18a), engine (18b, 18b2) and panel (18c) built.
-Parameter animation and show rendering follow in steps 18d–18e
+Status: model (18a), engine (18b, 18b2), panel (18c) and parameter
+animation (18d) built. Show rendering and REST / MCP follow in step 18e
 (`docs/feature-roadmap.md`).
 
 ## What it is for
@@ -194,17 +194,25 @@ addresses parameter cues use (17a), so anything a cue or OSC can set can be
 animated:
 
 ```
-Track.lanes: [Lane]                    only on animation tracks
+Timeline.lanes: [Lane]                 rows below the tracks
+  id, mute
   address: "/composition/layers/1/video/opacity"
   keys: [{ time, value: CueValue, curve: Curve }]   sorted by time
 ```
 
-- Range parameters glide between keys along each key's curve (Linear,
-  Smooth, Ease In, Ease Out: the same curves as cues). Switches, choices
+- Range parameters glide between keys along the curve of the key they
+  travel to (Linear, Smooth, Ease In, Ease Out: the same curves as cues).
+  Before the first key the lane holds the first value, after the last key
+  the last one. Switches, choices
   and text change when a key is reached.
-- While the timeline plays, values are written the way cue fades write
-  them, so the composition shows them, but they make one undo step only
-  when an edit stops.
+- While the timeline plays, values are written through the control layer
+  (`control::apply_many`), the way cue fades write them, and only when they
+  change. A hand edit made while a lane holds a value stays until the lane
+  moves again. Playback alone makes no undo steps.
+- In the panel: + Lane searches the parameter addresses; + key adds a key at
+  the playhead with the current value; double-click adds a key (for range
+  parameters at that height); keys drag in time and value; right-click sets
+  the curve or value, or deletes the key.
 - Tests: evaluating curves between keys, before the first key and after
   the last one.
 

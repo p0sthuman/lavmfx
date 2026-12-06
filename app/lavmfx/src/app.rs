@@ -887,6 +887,12 @@ impl LavmfxApp {
             );
             let cue_id = cue.id;
             app.comp.timeline.add_mark(3.0 + later, cue_id);
+            // An animation lane: layer 2's opacity from 100 % to 20 % over 2–6 s.
+            let l = app.comp.timeline.add_lane("/composition/layers/2/video/opacity");
+            use lavmfx_core::showcues::{CueValue, Curve};
+            let lane = &mut app.comp.timeline.lanes[l];
+            lane.add_key(2.0 + later, CueValue::Float(1.0), Curve::Linear);
+            lane.add_key(6.0 + later, CueValue::Float(0.2), Curve::Smooth);
             app.timeline_play();
         }
         // Debug: `LAVMFX_SCREENSHOT_MEDIA=1` opens the Media Manager (embedded).

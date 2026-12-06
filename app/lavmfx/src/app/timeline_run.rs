@@ -38,6 +38,9 @@ pub struct TimelineRun {
     /// open, its player waiting for the start.
     ahead: HashMap<usize, (Id, Opening)>,
     ready: HashMap<usize, (Id, lavmfx_media::Player)>,
+    /// Animation lanes: the value last written per address (written again
+    /// only when it changes, so a hand edit on a held value stays).
+    written: HashMap<String, lavmfx_core::control::Value>,
 }
 
 impl TimelineRun {
@@ -179,6 +182,7 @@ impl LavmfxApp {
         self.tl_run.under.clear();
         self.tl_run.ahead.clear();
         self.tl_run.ready.clear();
+        self.tl_run.written.clear();
         self.unstage_unused();
         self.status = "Timeline stopped".into();
     }
@@ -211,6 +215,7 @@ impl LavmfxApp {
             return;
         };
         if step.jumped {
+            self.tl_run.written.clear();
             self.tl_run.started.clear();
             self.tl_run.ahead.clear();
             self.tl_run.ready.clear();
@@ -221,6 +226,19 @@ impl LavmfxApp {
             if let Some(i) = self.comp.cuelist.index_of(mark.cue) {
                 self.recall_cue_cut(i, cut);
             }
+        }
+        // Animation lanes.
+        let fresh: Vec<(String, lavmfx_core::control::Value)> = self
+            .comp
+            .timeline
+            .lane_values(step.to)
+            .into_iter()
+            .filter(|(a, v)| self.tl_run.written.get(a) != Some(v))
+            .collect();
+        if !fresh.is_empty() {
+            let sel = self.control_selection();
+            lavmfx_core::control::apply_many(&mut self.comp, &sel, &fresh);
+            self.tl_run.written.extend(fresh);
         }
         // Layers.
         let ids: Vec<Id> = self.comp.layers.iter().map(|l| l.id).collect();

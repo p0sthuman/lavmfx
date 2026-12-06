@@ -143,7 +143,8 @@ Status words used below:
   and layers without a track keep playing their grid clips. Fades, overlaps
   that dissolve, speed and in points per clip; move, trim and split with
   snapping to beats, clip edges and cue points. Marks on the Cues lane
-  recall parameter cues. Time comes from the timeline's own clock, SMPTE
+  recall parameter cues, and animation lanes move any parameter between
+  keyframes along curves. Time comes from the timeline's own clock, SMPTE
   timecode or the tempo clock (Ableton Link), with a loop region. Play,
   stop, restart and loop over OSC / REST. *new*
 
