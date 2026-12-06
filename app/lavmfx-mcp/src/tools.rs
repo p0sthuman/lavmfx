@@ -166,6 +166,20 @@ fn tools() -> Vec<Tool> {
             },
         },
         Tool {
+            name: "show_cue",
+            title: "Recall a show cue",
+            description: "Show cues are stored looks (Cues panel). action 'list' answers the cue list (names, \
+                fade seconds, stored values); 'go' recalls cue n (1-based) with its fade, or without n the next \
+                one after the last recalled (the first when none was); 'back' recalls the one before.",
+            read_only: false,
+            schema: || {
+                json!({ "type": "object", "required": ["action"], "properties": {
+                    "action": { "type": "string", "enum": ["list", "go", "back"] },
+                    "cue": { "type": "integer", "minimum": 1 }
+                }})
+            },
+        },
+        Tool {
             name: "disconnect_all",
             title: "Stop all clips",
             description: "Stop (disconnect) every playing clip.",
@@ -517,6 +531,18 @@ fn cue_address(args: &J) -> Result<String, String> {
     })
 }
 
+/// Control address of a show_cue go / back (None for 'list').
+fn show_cue_address(args: &J) -> Result<Option<String>, String> {
+    let cue = args.get("cue").map(|_| int_arg(args, "cue")).transpose()?;
+    Ok(Some(match (str_arg(args, "action")?, cue) {
+        ("list", _) => return Ok(None),
+        ("go", Some(n)) => format!("/composition/cuelist/{n}/go"),
+        ("go", None) => "/composition/cuelist/go".into(),
+        ("back", _) => "/composition/cuelist/back".into(),
+        (a, _) => return Err(format!("unknown action '{a}' (list, go, back)")),
+    }))
+}
+
 fn int_arg(args: &J, key: &str) -> Result<u64, String> {
     args.get(key)
         .and_then(J::as_u64)
@@ -614,6 +640,10 @@ fn run(api: &dyn Api, name: &str, args: &J) -> Result<String, String> {
         )),
         "connect_column" => press(format!("/composition/columns/{}/connect", int_arg(args, "column")?)),
         "cue" => press(cue_address(args)?),
+        "show_cue" => match show_cue_address(args)? {
+            Some(a) => press(a),
+            None => send(api, "GET", "/api/v1/composition/cuelist", None),
+        },
         "disconnect_all" => press("/composition/disconnectall".into()),
         "list_effects" => {
             let all: J = serde_json::from_str(&lav("GET", "effects", None)?).map_err(|e| e.to_string())?;
@@ -798,6 +828,25 @@ fn send(api: &dyn Api, method: &str, path: &str, body: Option<&J>) -> Result<Str
 mod tests {
     use super::*;
     use std::cell::RefCell;
+
+    #[test]
+    fn show_cue_addresses() {
+        let a = |v: J| show_cue_address(&v);
+        assert_eq!(
+            a(json!({"action": "go", "cue": 2})).unwrap().as_deref(),
+            Some("/composition/cuelist/2/go")
+        );
+        assert_eq!(
+            a(json!({"action": "go"})).unwrap().as_deref(),
+            Some("/composition/cuelist/go")
+        );
+        assert_eq!(
+            a(json!({"action": "back"})).unwrap().as_deref(),
+            Some("/composition/cuelist/back")
+        );
+        assert_eq!(a(json!({"action": "list"})).unwrap(), None);
+        assert!(a(json!({"action": "jump"})).is_err());
+    }
 
     #[test]
     fn cue_addresses() {

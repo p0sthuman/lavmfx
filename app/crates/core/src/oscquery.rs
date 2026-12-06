@@ -46,8 +46,14 @@ pub fn tree(comp: &Composition) -> J {
         ("selectnextdeck", "Next deck"),
         ("tempocontroller/tempotap", "Tap tempo"),
         ("tempocontroller/resync", "Resync the beat"),
+        ("cuelist/go", "Recall the next show cue"),
+        ("cuelist/back", "Recall the previous show cue"),
     ] {
         action(&mut root, format!("/composition/{seg}"), what);
+    }
+    for (i, cue) in comp.cuelist.cues.iter().enumerate() {
+        let what = format!("Recall show cue {}", cue.name);
+        action(&mut root, format!("/composition/cuelist/{}/go", i + 1), &what);
     }
     for ci in 1..=comp.columns.len() {
         action(
