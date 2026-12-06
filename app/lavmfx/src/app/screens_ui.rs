@@ -1155,6 +1155,9 @@ impl LavmfxApp {
             })
             .response
             .on_hover_text("Add a screen or a slice");
+            ui.menu_button("Lasers", |ui| self.lasers_menu(ui, ed))
+                .response
+                .on_hover_text("Draw screens' slice outlines with Helios laser DACs");
         });
         if let Some(a) = load {
             self.outputs.setup = a;
@@ -1191,28 +1194,7 @@ impl LavmfxApp {
     }
 
     fn ilda_menu(&mut self, ui: &mut egui::Ui, ed: &mut Editor) {
-        let o = &mut ed.ilda;
-        super::widgets::toggle(ui, &mut o.masks, "Output masks", "Draw the output masks' outlines too");
-        ui.horizontal(|ui| {
-            ui.color_edit_button_srgb(&mut o.rgb);
-            ui.label("Colour");
-        });
-        ui.horizontal(|ui| {
-            ui.add(egui::DragValue::new(&mut o.max_step).range(100.0..=8000.0).speed(10.0));
-            ui.label("Max step").on_hover_text(
-                "Longest line between two points (65536 = full width): lower is smoother but needs more points",
-            );
-        });
-        ui.horizontal(|ui| {
-            ui.add(egui::DragValue::new(&mut o.corner_dwell).range(0..=30));
-            ui.label("Corner points")
-                .on_hover_text("Points the beam waits at a sharp corner, so the corner stays sharp");
-        });
-        ui.horizontal(|ui| {
-            ui.add(egui::DragValue::new(&mut o.blank_dwell).range(0..=30));
-            ui.label("Blank points")
-                .on_hover_text("Points the beam waits, dark, before and after jumping between shapes");
-        });
+        path_options(ui, &mut ed.ilda);
         ui.separator();
         let Some(screen) = self.outputs.setup.screens.get(ed.screen) else {
             return;
@@ -1230,6 +1212,119 @@ impl LavmfxApp {
                     Err(e) => format!("Can't write {}: {e}", p.display()),
                 };
             }
+        }
+    }
+
+    fn lasers_menu(&mut self, ui: &mut egui::Ui, ed: &mut Editor) {
+        let before = self.outputs.setup.lasers.clone();
+        let found = self.lasers.found();
+        let screens: Vec<(u64, String)> = self
+            .outputs
+            .setup
+            .screens
+            .iter()
+            .map(|s| (s.id, s.name.clone()))
+            .collect();
+        let mut remove = None;
+        for (i, l) in self.outputs.setup.lasers.iter_mut().enumerate() {
+            ui.horizontal(|ui| {
+                ui.checkbox(&mut l.enabled, "")
+                    .on_hover_text("Laser on: the DAC draws the screen's outlines");
+                ui.menu_button(l.name.clone(), |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label("Name");
+                        ui.text_edit_singleline(&mut l.name);
+                    });
+                    let screen_name = screens
+                        .iter()
+                        .find(|s| s.0 == l.screen)
+                        .map_or("(none)".to_string(), |s| s.1.clone());
+                    ui.horizontal(|ui| {
+                        egui::ComboBox::from_id_salt(("laser-screen", l.id))
+                            .selected_text(screen_name)
+                            .show_ui(ui, |ui| {
+                                for (id, name) in &screens {
+                                    ui.selectable_value(&mut l.screen, *id, name);
+                                }
+                            });
+                        ui.label("Screen");
+                    });
+                    ui.horizontal(|ui| {
+                        let shown = if l.dac.is_empty() {
+                            "First found".to_string()
+                        } else {
+                            l.dac.clone()
+                        };
+                        egui::ComboBox::from_id_salt(("laser-dac", l.id))
+                            .selected_text(shown)
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(&mut l.dac, String::new(), "First found");
+                                for d in &found {
+                                    ui.selectable_value(&mut l.dac, d.clone(), d);
+                                }
+                            });
+                        ui.label("DAC");
+                    });
+                    ui.horizontal(|ui| {
+                        ui.add(
+                            egui::DragValue::new(&mut l.pps)
+                                .range(lavmfx_io::helios::MIN_PPS..=lavmfx_io::helios::MAX_PPS)
+                                .speed(100.0),
+                        );
+                        ui.label("Points / s")
+                            .on_hover_text("Scan rate: what your scanners are rated for (often 20 000 – 30 000)");
+                    });
+                    ui.horizontal(|ui| {
+                        ui.add(egui::Slider::new(&mut l.size, 0.0..=1.0).show_value(true));
+                        ui.label("Size");
+                    });
+                    ui.horizontal(|ui| {
+                        ui.checkbox(&mut l.flip_x, "Flip X");
+                        ui.checkbox(&mut l.flip_y, "Flip Y");
+                    });
+                    ui.separator();
+                    path_options(ui, &mut l.path);
+                    ui.separator();
+                    if ui.button("Remove").clicked() {
+                        remove = Some(i);
+                        ui.close();
+                    }
+                });
+            });
+        }
+        if let Some(i) = remove {
+            self.outputs.setup.lasers.remove(i);
+        }
+        if !self.outputs.setup.lasers.is_empty() {
+            ui.separator();
+        }
+        if ui
+            .button("+ Laser")
+            .on_hover_text("A laser drawing the selected screen (starts off)")
+            .clicked()
+        {
+            let id = self.outputs.setup.new_id();
+            let screen = self.outputs.setup.screens.get(ed.screen).map_or(0, |s| s.id);
+            let n = self.outputs.setup.lasers.len() + 1;
+            self.outputs.setup.lasers.push(lavmfx_core::ilda::Laser {
+                id,
+                name: format!("Laser {n}"),
+                screen,
+                ..Default::default()
+            });
+        }
+        ui.separator();
+        let dacs = if found.is_empty() {
+            "No Helios DAC found".to_string()
+        } else {
+            format!("DACs: {}", found.join(", "))
+        };
+        ui.add(egui::Label::new(dacs).truncate());
+        if ui.button("Look for DACs again").clicked() {
+            self.lasers.rescan();
+        }
+        if self.outputs.setup.lasers != before {
+            self.outputs.touch();
         }
     }
 
@@ -4170,6 +4265,31 @@ impl LavmfxApp {
             }
         }
     }
+}
+
+/// The laser path settings (ILDA export and live lasers).
+fn path_options(ui: &mut egui::Ui, o: &mut lavmfx_core::ilda::Options) {
+    super::widgets::toggle(ui, &mut o.masks, "Output masks", "Draw the output masks' outlines too");
+    ui.horizontal(|ui| {
+        ui.color_edit_button_srgb(&mut o.rgb);
+        ui.label("Colour");
+    });
+    ui.horizontal(|ui| {
+        ui.add(egui::DragValue::new(&mut o.max_step).range(100.0..=8000.0).speed(10.0));
+        ui.label("Max step").on_hover_text(
+            "Longest line between two points (65536 = full width): lower is smoother but needs more points",
+        );
+    });
+    ui.horizontal(|ui| {
+        ui.add(egui::DragValue::new(&mut o.corner_dwell).range(0..=30));
+        ui.label("Corner points")
+            .on_hover_text("Points the beam waits at a sharp corner, so the corner stays sharp");
+    });
+    ui.horizontal(|ui| {
+        ui.add(egui::DragValue::new(&mut o.blank_dwell).range(0..=30));
+        ui.label("Blank points")
+            .on_hover_text("Points the beam waits, dark, before and after jumping between shapes");
+    });
 }
 
 #[cfg(test)]

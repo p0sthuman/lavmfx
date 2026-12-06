@@ -104,6 +104,10 @@ Status words used below:
 - **ILDA laser export**: a screen's slice outlines (and output masks) as an
   `.ild` laser file, with colour, point spacing and corner / blanking dwell.
   *new*
+- **Helios laser DACs**: lasers draw a screen's slice outlines live over
+  USB, with point rate, size, flip, colour and blanking settings; BLACKOUT
+  darkens them. Linux needs `packaging/60-lavmfx-helios.rules` for USB access.
+  *new*
 - A test card, and a mouse-pointer cross shown on the projector. *stable*
 - **Slice Chase**: a built-in step sequencer for slices. Sequences come from
   a rule (left to right, centre out, clockwise, rows, shuffle and others) or

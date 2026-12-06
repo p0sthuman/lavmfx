@@ -40,6 +40,7 @@ mod ffgl_host;
 mod gpu_check;
 mod help;
 mod isf_host;
+mod laser;
 mod preview;
 mod proxies;
 mod record_ui;
@@ -232,6 +233,7 @@ pub struct LavmfxApp {
     midi: shortcuts::MidiState,
     dmx_in: shortcuts::DmxInState,
     gamepad: shortcuts::GamepadState,
+    lasers: laser::Lasers,
     /// Show cues: armed cue, running fade.
     cue_state: cues_ui::CueState,
     /// The playing timeline (transport, what it put on which layer).
@@ -401,6 +403,7 @@ impl LavmfxApp {
             midi: Default::default(),
             dmx_in: Default::default(),
             gamepad: Default::default(),
+            lasers: Default::default(),
             cue_state: Default::default(),
             tl_run: Default::default(),
             show_render: None,
@@ -4961,6 +4964,8 @@ impl eframe::App for LavmfxApp {
         self.tick_gamepad();
         self.tick_dmx_in();
         prof::mark("midi");
+        self.lasers.tick(&self.outputs.setup, self.comp.bypassed.value);
+        prof::mark("lasers");
         // A show render runs the tempo clock on its own (virtual) time.
         if !self.show_rendering() {
             self.tick_link();

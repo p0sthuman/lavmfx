@@ -44,6 +44,10 @@ When a check needs sound, start at a low volume.
 - **Capture devices:** webcams and capture cards on Linux (V4L2 / PipeWire),
   Windows (DirectShow) and macOS.
 
+- **Helios laser DAC:** live outlines on a real laser (Advanced Output ›
+  Lasers): drawing follows slice edits, BLACKOUT and unticking go dark,
+  unplug / replug recovers. Linux: install `packaging/60-lavmfx-helios.rules`.
+
 ## Networks and other apps
 
 - **OSC Query:**

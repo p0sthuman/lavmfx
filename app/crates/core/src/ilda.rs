@@ -8,6 +8,8 @@
 //! `max_step`, sharp corners and the ends of every blanked move repeat their
 //! point (dwell) so the beam doesn't overshoot or smear.
 
+use serde::{Deserialize, Serialize};
+
 use crate::output::{Pt, Screen};
 
 /// One point as stored in the file: ILDA coordinates (−32768…32767, y up),
@@ -20,7 +22,8 @@ pub struct Point {
     pub rgb: [u8; 3],
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Options {
     /// Colour of the lit lines.
     pub rgb: [u8; 3],
@@ -46,6 +49,65 @@ impl Default for Options {
             corner_angle: 45.0,
             masks: false,
         }
+    }
+}
+
+/// A laser output: one screen's outlines drawn by a laser DAC.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Laser {
+    pub id: u64,
+    pub name: String,
+    pub enabled: bool,
+    /// Id of the screen whose outlines it draws.
+    pub screen: u64,
+    /// Name of the DAC to use; empty = the first one found.
+    pub dac: String,
+    /// Points per second the DAC plays.
+    pub pps: u32,
+    /// Size of the picture, 0..1 of the scanner's full range.
+    pub size: f32,
+    pub flip_x: bool,
+    pub flip_y: bool,
+    pub path: Options,
+}
+
+impl Default for Laser {
+    fn default() -> Self {
+        Self {
+            id: 0,
+            name: "Laser".into(),
+            // Off until the user turns it on: a laser must never light up by itself.
+            enabled: false,
+            screen: 0,
+            dac: String::new(),
+            pps: 30_000,
+            size: 1.0,
+            flip_x: false,
+            flip_y: false,
+            path: Options::default(),
+        }
+    }
+}
+
+impl Laser {
+    /// This laser's frame from its screen (none when the screen is gone):
+    /// the path scaled by `size` and flipped as set.
+    pub fn frame(&self, screens: &[Screen]) -> Option<Vec<Point>> {
+        let screen = screens.iter().find(|s| s.id == self.screen)?;
+        let mut pts = frame(
+            &screen_shapes(screen, self.path.masks),
+            (screen.width, screen.height),
+            &self.path,
+        );
+        let k = self.size.clamp(0.0, 1.0);
+        let fx = if self.flip_x { -k } else { k };
+        let fy = if self.flip_y { -k } else { k };
+        for p in &mut pts {
+            p.x = (p.x as f32 * fx).round().clamp(-32768.0, 32767.0) as i16;
+            p.y = (p.y as f32 * fy).round().clamp(-32768.0, 32767.0) as i16;
+        }
+        Some(pts)
     }
 }
 
@@ -367,6 +429,36 @@ mod tests {
         assert_eq!(b.len(), 32 + n * 8 + 32);
         assert_eq!(b[32 + (n - 1) * 8 + 4] & 0x80, 0x80, "last flag on the last point");
         assert!((0..n - 1).all(|i| b[32 + i * 8 + 4] & 0x80 == 0));
+    }
+
+    #[test]
+    fn laser_frame_scales_flips_and_needs_its_screen() {
+        let mut s = Screen {
+            id: 7,
+            ..Default::default()
+        };
+        s.slices.push(Slice::default());
+        let mut l = Laser {
+            screen: 7,
+            ..Default::default()
+        };
+        assert!(!l.enabled, "lasers start off");
+        let full = l.frame(std::slice::from_ref(&s)).unwrap();
+        l.size = 0.5;
+        l.flip_x = true;
+        let half = l.frame(std::slice::from_ref(&s)).unwrap();
+        assert_eq!(full.len(), half.len());
+        for (a, b) in full.iter().zip(&half) {
+            assert!((b.x as i32 + a.x as i32 / 2).abs() <= 1, "x halved and mirrored");
+            assert!((b.y as i32 - a.y as i32 / 2).abs() <= 1);
+        }
+        l.screen = 8;
+        assert!(l.frame(&[s]).is_none());
+        // Saved and read back; old setups without lasers still load.
+        let j = serde_json::to_string(&l).unwrap();
+        assert_eq!(serde_json::from_str::<Laser>(&j).unwrap(), l);
+        let a: crate::output::AdvancedOutput = serde_json::from_str("{\"screens\":[]}").unwrap();
+        assert!(a.lasers.is_empty());
     }
 
     #[test]
