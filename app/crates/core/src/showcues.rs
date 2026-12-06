@@ -166,6 +166,14 @@ impl Default for AutoPlay {
     }
 }
 
+/// Auto's next recall after the beat jumped back to `beats`: the next
+/// multiple of `every` beats counted from bar 1, so after a resync the cues
+/// fall every `every` beats from the new bar 1 again.
+pub fn auto_realign(beats: f64, every: f64) -> f64 {
+    let every = every.max(1.0);
+    ((beats.max(0.0) / every).floor() + 1.0) * every
+}
+
 /// The cue Auto recalls next among `n`: in order after `current` (wrapping;
 /// the first when none was recalled), backward with `reverse` (wrapping to
 /// the last; the last first), or with `random` any other one, picked by `seed`.
@@ -393,6 +401,15 @@ impl Fade {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn auto_realigns_after_resync() {
+        // 8 bars = 32 beats: just after a resync the next recall is at bar 9.
+        assert_eq!(auto_realign(0.0, 32.0), 32.0);
+        assert_eq!(auto_realign(0.4, 32.0), 32.0);
+        assert_eq!(auto_realign(40.0, 32.0), 64.0);
+        assert_eq!(auto_realign(-3.0, 32.0), 32.0);
+    }
+
     use super::*;
 
     #[test]

@@ -101,7 +101,13 @@ impl LavmfxApp {
         let beats = self.clock.beats();
         let every = 4.0 * f64::from(self.comp.cuelist.auto.bars.max(1));
         let downbeat = |b: f64| (b / 4.0).ceil() * 4.0;
-        let at = *self.cue_state.auto_at.get_or_insert_with(|| downbeat(beats));
+        let mut at = *self.cue_state.auto_at.get_or_insert_with(|| downbeat(beats));
+        if at - beats > every {
+            // The beat jumped back (resync, restart): count again from the
+            // new bar 1, on the same grid of `every` bars.
+            at = showcues::auto_realign(beats, every);
+            self.cue_state.auto_at = Some(at);
+        }
         if beats < at {
             return;
         }

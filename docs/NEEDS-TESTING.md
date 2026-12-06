@@ -149,6 +149,8 @@ When a check needs sound, start at a low volume.
     order (back to the first after the last), Reverse (back to the last
     before the first) and Random (never the same cue twice in a row), and
     change the number of bars while it runs.
+  - Hit RESYNC while AUTO runs: "next in" starts again from the full
+    number of bars and the cues keep coming on that new grid.
   - `/composition/cuelist/go` and `/composition/cuelist/auto` work over OSC
     and REST, and AUTO can be learnt to a MIDI pad.
   - The cue list survives save and reopen.
