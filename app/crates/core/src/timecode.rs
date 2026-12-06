@@ -507,6 +507,14 @@ impl SharedTimecode {
         }
     }
 
+    /// For threads that may wait (network): never drops the reading.
+    pub fn store_wait(&self, r: Reading) {
+        if let Ok(mut l) = self.last.lock() {
+            *l = Some(r);
+            self.count.fetch_add(1, Ordering::Release);
+        }
+    }
+
     pub fn load(&self) -> Option<Reading> {
         self.last.lock().ok().and_then(|l| *l)
     }
