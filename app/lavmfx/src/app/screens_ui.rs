@@ -115,6 +115,8 @@ pub struct Editor {
     pan: Vec2,
     pan_tool: bool,
     snap: bool,
+    /// Settings of the ILDA laser export (editor only, not saved).
+    ilda: lavmfx_core::ilda::Options,
     /// Grid divisions across the canvas (0 = off); snapping uses its lines.
     grid: u32,
     grab: Option<(Grab, [Pt; 4], Pos2)>,
@@ -231,6 +233,7 @@ impl Editor {
             pan: Vec2::ZERO,
             pan_tool: false,
             snap: true,
+            ilda: Default::default(),
             grid: 0,
             grab: None,
             grab_slice: None,
@@ -1012,6 +1015,9 @@ impl LavmfxApp {
                         }
                     }
                 }
+                ui.menu_button("Export ILDA laser file", |ui| self.ilda_menu(ui, ed))
+                    .response
+                    .on_hover_text("The selected screen's slice outlines as one laser frame (.ild)");
                 if let Some(name) = self.outputs.preset.clone()
                     && ui.button(format!("Remove \"{name}\"")).clicked()
                 {
@@ -1180,6 +1186,49 @@ impl LavmfxApp {
             Err(e) => {
                 self.status = format!("Can't load the input guide {path}: {e}");
                 self.outputs.setup.screens[ed.screen].input_guide = None;
+            }
+        }
+    }
+
+    fn ilda_menu(&mut self, ui: &mut egui::Ui, ed: &mut Editor) {
+        let o = &mut ed.ilda;
+        super::widgets::toggle(ui, &mut o.masks, "Output masks", "Draw the output masks' outlines too");
+        ui.horizontal(|ui| {
+            ui.color_edit_button_srgb(&mut o.rgb);
+            ui.label("Colour");
+        });
+        ui.horizontal(|ui| {
+            ui.add(egui::DragValue::new(&mut o.max_step).range(100.0..=8000.0).speed(10.0));
+            ui.label("Max step").on_hover_text(
+                "Longest line between two points (65536 = full width): lower is smoother but needs more points",
+            );
+        });
+        ui.horizontal(|ui| {
+            ui.add(egui::DragValue::new(&mut o.corner_dwell).range(0..=30));
+            ui.label("Corner points")
+                .on_hover_text("Points the beam waits at a sharp corner, so the corner stays sharp");
+        });
+        ui.horizontal(|ui| {
+            ui.add(egui::DragValue::new(&mut o.blank_dwell).range(0..=30));
+            ui.label("Blank points")
+                .on_hover_text("Points the beam waits, dark, before and after jumping between shapes");
+        });
+        ui.separator();
+        let Some(screen) = self.outputs.setup.screens.get(ed.screen) else {
+            return;
+        };
+        if ui.button("Export…").clicked() {
+            ui.close();
+            let bytes = lavmfx_core::ilda::export_screen(screen, &ed.ilda);
+            if let Some(p) = rfd::FileDialog::new()
+                .add_filter("ILDA laser file", &["ild"])
+                .set_file_name(format!("{}.ild", screen.name))
+                .save_file()
+            {
+                self.status = match std::fs::write(&p, bytes) {
+                    Ok(()) => format!("Exported {}", p.display()),
+                    Err(e) => format!("Can't write {}: {e}", p.display()),
+                };
             }
         }
     }

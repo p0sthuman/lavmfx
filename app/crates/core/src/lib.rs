@@ -27,6 +27,7 @@ pub mod groups;
 pub mod history;
 pub mod ics;
 pub mod id;
+pub mod ilda;
 pub mod isf;
 pub mod media;
 pub mod mix;

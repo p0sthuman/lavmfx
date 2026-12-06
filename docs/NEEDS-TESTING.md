@@ -159,6 +159,9 @@ When a check needs sound, start at a low volume.
   transition duration set, switching from a video to a generator (or an
   effect clip) now fades the video out under it instead of cutting. Try
   the different transition blend modes.
+- **ILDA laser export:** open an exported `.ild` in laser software, or play
+  it on a laser: outlines in the right place, sharp corners, no lines between
+  shapes.
 - **Slice Chase:**
   - Every rule, the hand-made sequences and all six effects on a real slice
     wall.
