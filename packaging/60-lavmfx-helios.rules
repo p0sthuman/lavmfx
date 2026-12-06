@@ -1,0 +1,4 @@
+# Lets the logged-in user open Helios laser DACs (USB 1209:e500) without root.
+# Install: sudo cp 60-lavmfx-helios.rules /etc/udev/rules.d/ && sudo udevadm control --reload
+# then plug the DAC in again.
+SUBSYSTEM=="usb", ATTR{idVendor}=="1209", ATTR{idProduct}=="e500", MODE="0660", TAG+="uaccess"

@@ -37,6 +37,8 @@ while todo:
         if any(k["kind"] is None for k in d["dep_kinds"]):
             todo.append(d["pkg"])
 
+# C libraries built into a crate, whose licences sit below the crate's root.
+BUNDLED = {"libusb1-sys": ["libusb/COPYING"]}  # libusb, LGPL-2.1-or-later
 LICENSE_PREFIXES = ("license", "licence", "copying", "notice", "copyright", "unlicense")
 crates = sorted((pkgs[i] for i in seen if i not in workspace), key=lambda p: (p["name"], p["version"]))
 texts = {}  # hash -> (text, [crate labels])
@@ -46,9 +48,11 @@ for p in crates:
     lic = p.get("license") or (f'see {p["license_file"]}' if p.get("license_file") else "unknown")
     pdir = os.path.dirname(p["manifest_path"])
     refs = []
-    for f in sorted(os.listdir(pdir)):
+    files = [f for f in sorted(os.listdir(pdir)) if f.lower().startswith(LICENSE_PREFIXES)]
+    files += BUNDLED.get(p["name"], [])
+    for f in files:
         full = os.path.join(pdir, f)
-        if os.path.isfile(full) and f.lower().startswith(LICENSE_PREFIXES):
+        if os.path.isfile(full):
             with open(full, encoding="utf-8", errors="replace") as fh:
                 text = fh.read().strip()
             h = hashlib.sha256(text.encode()).hexdigest()[:12]

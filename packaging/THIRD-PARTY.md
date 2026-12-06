@@ -11,6 +11,16 @@ listed in `licenses/rust-crates.txt`. All of them are under licences
 compatible with the GPL-3.0 (mostly MIT / Apache-2.0; Ableton Link through
 `rusty_link` is GPL-2.0-or-later).
 
+## libusb (built into the program)
+
+The Helios laser DAC support uses libusb 1.0.27, compiled from the source
+that ships with the `libusb1-sys` crate and linked into the program
+statically. libusb is under the GNU Lesser General Public License v2.1 or
+later; its text is in `licenses/rust-crates.txt` under `libusb1-sys`. Its
+source: <https://github.com/libusb/libusb/tree/v1.0.27>. Since LAVMFX's own
+source is published under the GPL, you can rebuild the program with a changed
+libusb.
+
 ## FFmpeg (bundled in the Windows `.zip`, the portable Linux `.tar.gz` and the `.AppImage`)
 
 The FFmpeg libraries (`avcodec`, `avformat`, `avutil`, `avfilter`,

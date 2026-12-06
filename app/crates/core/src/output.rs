@@ -21,6 +21,9 @@ pub struct AdvancedOutput {
     pub screens: Vec<Screen>,
     /// DMX pixel mapping (lumiverses).
     pub lumiverses: Vec<crate::dmx::Lumiverse>,
+    /// Laser outputs: screens' outlines sent to laser DACs.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lasers: Vec<crate::ilda::Laser>,
     /// Next id for screens / slices / lumiverses / fixtures.
     pub next_id: u64,
 }
@@ -43,6 +46,7 @@ impl Default for AdvancedOutput {
         Self {
             screens: Vec::new(),
             lumiverses: Vec::new(),
+            lasers: Vec::new(),
             next_id: 1,
         }
     }
