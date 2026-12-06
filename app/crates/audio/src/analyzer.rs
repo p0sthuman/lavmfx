@@ -210,6 +210,47 @@ impl Analyzer {
     }
 }
 
+/// Most input channels analysed one by one (more are still in the mix).
+pub const MAX_CHANNELS: usize = 8;
+
+/// The mixed spectrum (as [`Analyzer::push_interleaved`] picks it) plus one
+/// spectrum per input channel. Allocates only in `new`.
+pub struct ChannelAnalyzers {
+    pub mixed: Analyzer,
+    pub channels: Vec<Analyzer>,
+}
+
+impl ChannelAnalyzers {
+    pub fn new(sample_rate: u32, channels: usize) -> Self {
+        Self {
+            mixed: Analyzer::new(sample_rate),
+            channels: (0..channels.min(MAX_CHANNELS))
+                .map(|_| Analyzer::new(sample_rate))
+                .collect(),
+        }
+    }
+
+    /// Same gain and fan noise reduction for all.
+    pub fn set(&mut self, gain: f32, noise: f32) {
+        for a in std::iter::once(&mut self.mixed).chain(self.channels.iter_mut()) {
+            a.gain = gain;
+            a.noise = noise;
+        }
+    }
+
+    /// Feed interleaved frames: the mixed analyser reads `pick` (None = all
+    /// channels averaged), each channel analyser its own channel.
+    pub fn push_interleaved(&mut self, data: &[f32], channels: usize, pick: Option<usize>) {
+        self.mixed.push_interleaved(data, channels, pick);
+        let ch = channels.max(1);
+        for (c, a) in self.channels.iter_mut().enumerate() {
+            for frame in data.chunks_exact(ch) {
+                a.push(std::slice::from_ref(&frame.get(c).copied().unwrap_or(0.0)));
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -323,5 +364,37 @@ mod tests {
         assert!(a.spectrum().iter().all(|&v| v == 0.0), "right is silent");
         a.push_interleaved(&data, 2, Some(0));
         assert!(a.spectrum()[band_of(100.0)] > 0.9);
+    }
+
+    #[test]
+    fn each_channel_gets_its_own_spectrum() {
+        let sr = 48_000;
+        // Left: 100 Hz, right: 2 kHz.
+        let (l, r) = (sine(100.0, 1.0, sr, N * 2), sine(2000.0, 1.0, sr, N * 2));
+        let data: Vec<f32> = l.iter().zip(&r).flat_map(|(&a, &b)| [a, b]).collect();
+        let mut a = ChannelAnalyzers::new(sr, 2);
+        a.set(1.0, 0.0);
+        a.push_interleaved(&data, 2, None);
+        let (lo, hi) = (band_of(100.0), band_of(2000.0));
+        let left = a.channels[0].spectrum();
+        let right = a.channels[1].spectrum();
+        assert!(left[lo] > 0.9 && left[hi] < 0.3, "left {} / {}", left[lo], left[hi]);
+        assert!(
+            right[hi] > 0.9 && right[lo] < 0.3,
+            "right {} / {}",
+            right[hi],
+            right[lo]
+        );
+        // The mix (average) has both, 6 dB down.
+        let mix = a.mixed.spectrum();
+        assert!(mix[lo] > 0.8 && mix[hi] > 0.8, "mix {} / {}", mix[lo], mix[hi]);
+        // Gain reaches every analyser.
+        a.set(0.0, 0.0);
+        a.push_interleaved(&data, 2, None);
+        assert!(a.channels.iter().all(|c| c.spectrum().iter().all(|&v| v == 0.0)));
+        // More channels than analysed: capped, nothing breaks.
+        let mut many = ChannelAnalyzers::new(sr, 16);
+        assert_eq!(many.channels.len(), MAX_CHANNELS);
+        many.push_interleaved(&vec![0.1; 16 * 64], 16, Some(12));
     }
 }
