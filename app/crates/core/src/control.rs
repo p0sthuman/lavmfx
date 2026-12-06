@@ -100,12 +100,27 @@ pub enum Action {
     RecallCue(CueTarget),
     /// Show cues' Auto on / off (`/composition/cuelist/auto`).
     ToggleCueAuto,
+    /// Timeline transport (`/composition/timeline/…`).
+    Timeline(TimelineCmd),
     /// Set cue `cue` at the playhead (None, or past the last: a new one).
     SetCue {
         layer: usize,
         column: Option<usize>,
         cue: Option<usize>,
     },
+}
+
+/// Timeline transport commands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TimelineCmd {
+    Play,
+    Stop,
+    /// Play when stopped, stop when playing.
+    Toggle,
+    /// Back to the start (of the loop region while looping).
+    Restart,
+    /// Loop region on / off.
+    Loop,
 }
 
 /// Which cue a jump goes to.
@@ -216,6 +231,11 @@ fn action(segs: &[&str]) -> Option<Action> {
         ["cuelist", "back"] => RecallCue(CueTarget::Prev),
         ["cuelist", "auto"] => ToggleCueAuto,
         ["cuelist", n, "go"] => RecallCue(CueTarget::Index(index(n)?)),
+        ["timeline", "play"] => Timeline(TimelineCmd::Play),
+        ["timeline", "stop"] => Timeline(TimelineCmd::Stop),
+        ["timeline", "toggle"] => Timeline(TimelineCmd::Toggle),
+        ["timeline", "restart"] => Timeline(TimelineCmd::Restart),
+        ["timeline", "loop"] => Timeline(TimelineCmd::Loop),
         ["columns", n, "connect"] => ConnectColumn(index(n)?),
         ["decks", n, "select"] => SelectDeck(index(n)?),
         ["layers", n, "select"] => SelectLayer(index(n)?),
@@ -1253,6 +1273,18 @@ mod tests {
             a("/composition/cuelist/auto", Value::Trigger),
             Outcome::Action(Action::ToggleCueAuto)
         );
+        for (seg, cmd) in [
+            ("play", TimelineCmd::Play),
+            ("stop", TimelineCmd::Stop),
+            ("toggle", TimelineCmd::Toggle),
+            ("restart", TimelineCmd::Restart),
+            ("loop", TimelineCmd::Loop),
+        ] {
+            assert_eq!(
+                a(&format!("/composition/timeline/{seg}"), Value::Trigger),
+                Outcome::Action(Action::Timeline(cmd))
+            );
+        }
         let mut c = Composition::new("T", 1, 1);
         c.cuelist.add(Vec::new());
         let j = owner_json(&c, &s, "/composition/cuelist").unwrap();
