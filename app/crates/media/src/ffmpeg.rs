@@ -290,7 +290,7 @@ impl FfmpegDecoder {
         // The hw device opened but the codec fell back to software (e.g. the
         // GPU went to sleep: CUDA_ERROR_NO_DEVICE): say so in the decode path.
         if hw_format.is_some_and(|f| f != self.frame.format()) && !self.info.decode_path.starts_with("software") {
-            log::warn!(
+            log::debug!(
                 "{}: {} decoding unavailable, decoding in software",
                 self.info.path.display(),
                 self.info.decode_path

@@ -386,7 +386,8 @@ impl LavmfxApp {
         }
         match open.as_slice() {
             [] => {}
-            [p] if !lavmfx_media::is_media_file(p) => app.load(p),
+            // A composition; a folder becomes a folder clip like a media file.
+            [p] if !lavmfx_media::is_media_file(p) && !p.is_dir() => app.load(p),
             files => {
                 for (li, p) in files.iter().enumerate() {
                     while app.comp.layers.len() <= li {
@@ -1327,6 +1328,10 @@ impl LavmfxApp {
         let mut settings = TransportSettings::for_clip(clip, self.clock.bpm);
         settings.speed *= self.comp.layer_speed(li);
         let name = clip.name.value.clone();
+        let folder = match clip.source() {
+            Some(lavmfx_core::sources::ClipSource::Folder(dir)) => Some(PathBuf::from(dir)),
+            _ => None,
+        };
         self.ensure_layers();
         self.opening[li] = None;
         if let Some(pb) = &mut self.playing[li]
@@ -1345,6 +1350,10 @@ impl LavmfxApp {
         self.transition_out(li, old);
         let mut pb = Playback::without_file(slot, lavmfx_core::sources::VIRTUAL_SECONDS, start);
         pb.settings = settings;
+        pb.native_bc = self.native_bc;
+        if let Some(dir) = folder {
+            pb.start_folder(dir);
+        }
         pb.live_src = clip_live_source(&self.comp, slot);
         if let Some(e) = pb.connect_live() {
             self.status = format!("{name}: {e}");
@@ -1582,6 +1591,17 @@ impl LavmfxApp {
     /// Put a video file into slot (layer, column) of the active deck,
     /// adding columns as needed. Returns false if it can't be opened.
     fn put_file(&mut self, path: &Path, (li, ci): (usize, usize)) -> bool {
+        // A folder becomes a folder clip: its videos and images in turn.
+        if path.is_dir() {
+            while ci >= self.comp.columns.len() {
+                self.comp.add_column();
+            }
+            let Some(layer) = self.comp.layers.get_mut(li) else {
+                return false;
+            };
+            layer.clips[ci].load_folder(&mut self.comp.ids, &path.to_string_lossy());
+            return true;
+        }
         if !lavmfx_media::is_media_file(path) && path.extension().is_some() {
             self.status = format!("Not a video, image or audio file: {}", path.display());
             return false;
@@ -1736,6 +1756,11 @@ impl LavmfxApp {
                 Some(c) if c.id == s.clip => {
                     pb.settings = TransportSettings::for_clip(c, bpm);
                     pb.settings.speed *= self.comp.layer_speed(li);
+                    if let Some(lavmfx_core::sources::ClipSource::Folder(_)) = c.source() {
+                        let p = c.video.as_ref().and_then(|v| v.sourceparams.as_ref());
+                        let (order, beats) = lavmfx_core::folder::settings(p);
+                        pb.folder_settings(order, beats, bpm);
+                    }
                     pb.smpte_time = smpte::clip_time(&self.smpte.now, &pb.settings);
                     let ended = match pb.tick(dt) {
                         Tick::Frame(f) => {
@@ -1841,9 +1866,11 @@ impl LavmfxApp {
                 let Some(c) = self.comp.clip(s.deck, s.layer, s.col).filter(|c| c.id == s.clip) else {
                     continue;
                 };
-                let Some(path) = c.video_path().map(PathBuf::from) else {
+                // A folder clip sounds its current file.
+                let Some(path) = c.video_path().map(PathBuf::from).or_else(|| pb.folder_file()) else {
                     continue;
                 };
+                let tag = tag ^ pb.folder.as_ref().map_or(0, |f| f.serial << 40);
                 let (cv, cp) = c.audio.as_ref().map_or((1.0, 0.0), |a| {
                     (
                         lavmfx_core::mix::db_gain(a.track.volume.value),
@@ -2812,6 +2839,45 @@ impl LavmfxApp {
                 };
                 ui.label(RichText::new(line).weak());
             });
+        }
+        // Folder clip: where it reads, what it plays, order and image length.
+        if let Some(lavmfx_core::sources::ClipSource::Folder(dir)) = self.comp.layers[li].clips[ci].source().cloned() {
+            let line = match self.clip_target(li, live).filter(|p| p.slot.clip == clip_id) {
+                None => "Not playing".to_owned(),
+                Some(pb) => match pb.folder.as_ref() {
+                    None => "Preview shows no folder clips; trigger it".to_owned(),
+                    Some(f) => match (&f.error, f.playlist.current()) {
+                        (Some(e), _) => e.clone(),
+                        (None, Some(item)) => format!(
+                            "{} / {} · {}",
+                            f.playlist.index + 1,
+                            f.playlist.items.len(),
+                            item.path.file_name().map(|n| n.to_string_lossy()).unwrap_or_default()
+                        ),
+                        (None, None) => "Scanning…".to_owned(),
+                    },
+                },
+            };
+            let sec = widgets::section_header(ui, ("folder-section", clip_id), "Folder", true, true);
+            if sec.open {
+                ui.add(egui::Label::new(dir.as_str()).truncate())
+                    .on_hover_text(dir.as_str());
+                ui.label(RichText::new(line).small().weak());
+                if let Some(params) = self.comp.layers[li].clips[ci]
+                    .video
+                    .as_mut()
+                    .and_then(|v| v.sourceparams.as_mut())
+                {
+                    for (k, p) in params.iter_mut() {
+                        effects_ui::param_widget(ui, k, p, ("folder", clip_id), None);
+                    }
+                }
+                ui.label(
+                    RichText::new("Videos play to their end; files added to the folder join in.")
+                        .small()
+                        .weak(),
+                );
+            }
         }
         let clip = &mut self.comp.layers[li].clips[ci];
         if let Some(v) = clip.video.as_mut()
