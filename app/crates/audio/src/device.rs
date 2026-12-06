@@ -11,7 +11,7 @@ use cpal::{FromSample, SizedSample};
 use lavmfx_core::fft::{BANDS, Spectrum};
 use lavmfx_core::timecode::{Fps, LtcDecoder, Reading, SharedTimecode};
 
-use crate::analyzer::Analyzer;
+use crate::analyzer::{ChannelAnalyzers, MAX_CHANNELS};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct DeviceInfo {
@@ -123,6 +123,8 @@ pub struct TapConfig {
 pub struct InputTap {
     _stream: cpal::Stream,
     pub spectrum: Arc<SharedSpectrum>,
+    /// Each input channel's spectrum (up to [`MAX_CHANNELS`]), while FFT is on.
+    pub channel_spectra: Arc<Vec<SharedSpectrum>>,
     /// Decoded LTC of SMPTE 1 / SMPTE 2.
     pub timecode: [Arc<SharedTimecode>; 2],
     gain: Arc<AtomicU32>,
@@ -139,6 +141,11 @@ impl InputTap {
         let channels = sc.channels();
         let sample_rate = sc.sample_rate();
         let spectrum = Arc::new(SharedSpectrum::default());
+        let channel_spectra: Arc<Vec<SharedSpectrum>> = Arc::new(
+            (0..(channels as usize).min(MAX_CHANNELS))
+                .map(|_| SharedSpectrum::default())
+                .collect(),
+        );
         let timecode = [Arc::new(SharedTimecode::default()), Arc::new(SharedTimecode::default())];
         let gain = Arc::new(AtomicU32::new(cfg.gain.to_bits()));
         let noise = Arc::new(AtomicU32::new(cfg.noise.to_bits()));
@@ -154,6 +161,7 @@ impl InputTap {
                 ltc: cfg.ltc,
                 fps: cfg.ltc_fps,
                 spectrum: spectrum.clone(),
+                channel_spectra: channel_spectra.clone(),
                 timecode: timecode.clone(),
                 gain: gain.clone(),
                 noise: noise.clone(),
@@ -186,6 +194,7 @@ impl InputTap {
         Ok(Self {
             _stream: stream,
             spectrum,
+            channel_spectra,
             timecode,
             gain,
             noise,
@@ -212,6 +221,7 @@ struct Tap {
     ltc: [Option<usize>; 2],
     fps: Fps,
     spectrum: Arc<SharedSpectrum>,
+    channel_spectra: Arc<Vec<SharedSpectrum>>,
     timecode: [Arc<SharedTimecode>; 2],
     gain: Arc<AtomicU32>,
     noise: Arc<AtomicU32>,
@@ -222,8 +232,8 @@ where
     T: SizedSample + Send + 'static,
     f32: FromSample<T>,
 {
-    let mut an = Analyzer::new(config.sample_rate);
     let channels = config.channels as usize;
+    let mut an = ChannelAnalyzers::new(config.sample_rate, channels);
     let sr = config.sample_rate as f64;
     let mut ltc: [Option<LtcDecoder>; 2] = std::array::from_fn(|i| {
         tap.ltc[i]
@@ -259,11 +269,18 @@ where
                 }
             }
             if let Some(ch) = tap.fft {
-                an.gain = f32::from_bits(tap.gain.load(Ordering::Relaxed));
-                an.noise = f32::from_bits(tap.noise.load(Ordering::Relaxed));
+                an.set(
+                    f32::from_bits(tap.gain.load(Ordering::Relaxed)),
+                    f32::from_bits(tap.noise.load(Ordering::Relaxed)),
+                );
                 an.push_interleaved(&buf, channels, ch);
-                if an.take_fresh() {
-                    tap.spectrum.store(an.spectrum());
+                if an.mixed.take_fresh() {
+                    tap.spectrum.store(an.mixed.spectrum());
+                }
+                for (a, out) in an.channels.iter_mut().zip(tap.channel_spectra.iter()) {
+                    if a.take_fresh() {
+                        out.store(a.spectrum());
+                    }
                 }
             }
         },

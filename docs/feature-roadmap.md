@@ -55,7 +55,7 @@ hardware). Ask, record the answer under the step, then go.
 - [x] (2026-12-06, `feat/06b-folder-clip-playback`; `playback.rs` `FolderPlay`: background scan every 2 s (watch folder), the next item opens 0.75 s before the current one ends and takes over at its end; images last Image Beats at the tempo, videos play to their end at clip speed; files that fail to open are skipped; audio follows the current file; autopilot Loops counts passes through the folder; folder dropped on a slot or given on the command line → Folder clip; Clip panel Folder section (path, item n / m, Order, Image Beats)) 6b Playback: swap the player per item (`playback.rs`), reuse still / video timing; *watch folder* by polling every 2 s (no new crate); drop a folder on a slot → Folder clip (`app.rs` `put_file`).
 
 ### 7. Per-channel FFT
-- [ ] 7a Audio: analyse each input channel separately (`crates/audio/src/analyzer.rs`), keep the mixed spectrum as today. Tests with a two-channel synthetic signal.
+- [x] (2026-12-06, `feat/07a-per-channel-fft`; `analyzer::ChannelAnalyzers`: the mixed analyser as before plus one per input channel (up to 8), same gain / noise reduction; the input tap publishes them as `InputTap::channel_spectra`) 7a Audio: analyse each input channel separately (`crates/audio/src/analyzer.rs`), keep the mixed spectrum as today. Tests with a two-channel synthetic signal.
 - [ ] 7b Drive + UI: External FFT drive gets a Channel param (All / 1 / 2 / …) (`crates/core/src/fft.rs`, `drive.rs`); External FFT panel shows one strip per channel (`app/toolbar.rs`).
 
 ### 8. Beat detection
