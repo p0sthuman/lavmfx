@@ -131,6 +131,7 @@ hardware). Ask, record the answer under the step, then go.
 
 ### 22. Capture cards
 - [x] Gate (2026-12-06): AJA NTV2 (MIT) with logic tests that skip without a card; DeckLink to the Deferred backlog.
+- **Cancelled** by the user (2026-12-06): no AJA support for now (no card to test with; libajantv2 would need a CMake build); it can be added if someone needs it.
 - [ ] 22a AJA input as a live source (`media/capture.rs` pattern); 22b output; 22c DeckLink if allowed. Hardware tests by the user only; logic tests skip without a card.
 
 ### 23. 3D object mapping
