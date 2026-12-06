@@ -12,6 +12,8 @@
 //!   first call).
 //! * [`receiver`]: one receiving thread per source name, shared (layers and
 //!   the preview reading the same source get the same frames); RGBA frames.
+//!   HX sources (H.264 / HEVC) need nothing extra: the standard runtime
+//!   decodes them; YUV frames (UYVY, UYVA, NV12, I420) are converted here.
 //! * [`Sender`]: one sending thread; frames are dropped while it's busy.
 
 use std::ffi::{CStr, CString, c_char, c_void};
@@ -101,6 +103,10 @@ const FOURCC_RGBA: u32 = fourcc(b"RGBA");
 const FOURCC_RGBX: u32 = fourcc(b"RGBX");
 const FOURCC_BGRA: u32 = fourcc(b"BGRA");
 const FOURCC_BGRX: u32 = fourcc(b"BGRX");
+const FOURCC_UYVY: u32 = fourcc(b"UYVY");
+const FOURCC_UYVA: u32 = fourcc(b"UYVA");
+const FOURCC_NV12: u32 = fourcc(b"NV12");
+const FOURCC_I420: u32 = fourcc(b"I420");
 const COLOR_RGBX_RGBA: i32 = 2;
 const BANDWIDTH_HIGHEST: i32 = 100;
 const FRAME_VIDEO: i32 = 1;
@@ -363,6 +369,87 @@ fn pixel_of(four_cc: u32) -> Option<Pixel> {
     })
 }
 
+/// Bytes a frame of this format takes (`stride` = bytes per row of the
+/// first plane); None for formats we don't read.
+fn frame_len(four_cc: u32, w: usize, h: usize, stride: usize) -> Option<usize> {
+    if w == 0 || h == 0 {
+        return None;
+    }
+    let (cw, ch) = (w.div_ceil(2), h.div_ceil(2));
+    Some(match four_cc {
+        _ if pixel_of(four_cc).is_some() => stride * (h - 1) + w * 4,
+        FOURCC_UYVY => stride * (h - 1) + cw * 4,
+        // The alpha plane (one byte per pixel, rows of `w`) follows the UYVY rows.
+        FOURCC_UYVA => stride * h + w * h,
+        // Chroma rows are as long as luma rows (interleaved U, V).
+        FOURCC_NV12 => stride * h + stride * (ch - 1) + cw * 2,
+        // Two chroma planes of half-stride rows.
+        FOURCC_I420 => stride * h + 2 * (stride / 2) * ch,
+        _ => return None,
+    })
+}
+
+/// Y′CbCr (limited range) → RGB; BT.709 for HD and up, BT.601 below, as
+/// NDI senders tag them.
+fn yuv_rgb(y: u8, u: u8, v: u8, hd: bool) -> [u8; 3] {
+    let (c, d, e) = (
+        1.164 * (f32::from(y) - 16.0),
+        f32::from(u) - 128.0,
+        f32::from(v) - 128.0,
+    );
+    let (rv, gu, gv, bu) = if hd {
+        (1.793, 0.213, 0.533, 2.112)
+    } else {
+        (1.596, 0.392, 0.813, 2.017)
+    };
+    let k = |x: f32| x.round().clamp(0.0, 255.0) as u8;
+    [k(c + rv * e), k(c - gu * d - gv * e), k(c + bu * d)]
+}
+
+/// Any frame format the runtime may hand over → tight RGBA. The receiver
+/// asks for RGBX / RGBA (the runtime decodes HX, i.e. H.264 / HEVC, and
+/// converts), but some runtimes and decoders give YUV anyway.
+fn decode(four_cc: u32, src: &[u8], w: usize, h: usize, stride: usize) -> Option<Vec<u8>> {
+    if src.len() < frame_len(four_cc, w, h, stride)? {
+        return None;
+    }
+    if let Some(px) = pixel_of(four_cc) {
+        return to_rgba(src, w, h, stride, px);
+    }
+    let hd = h >= 720;
+    let mut out = Vec::with_capacity(w * h * 4);
+    for row in 0..h {
+        for x in 0..w {
+            let (y, u, v, a) = match four_cc {
+                FOURCC_UYVY | FOURCC_UYVA => {
+                    let p = row * stride + (x / 2) * 4;
+                    let y = src[p + 1 + (x & 1) * 2];
+                    let a = if four_cc == FOURCC_UYVA {
+                        src[stride * h + row * w + x]
+                    } else {
+                        255
+                    };
+                    (y, src[p], src[p + 2], a)
+                }
+                FOURCC_NV12 => {
+                    let c = stride * h + (row / 2) * stride + (x / 2) * 2;
+                    (src[row * stride + x], src[c], src[c + 1], 255)
+                }
+                _ => {
+                    // I420
+                    let cs = stride / 2;
+                    let (u0, v0) = (stride * h, stride * h + cs * h.div_ceil(2));
+                    let c = (row / 2) * cs + x / 2;
+                    (src[row * stride + x], src[u0 + c], src[v0 + c], 255)
+                }
+            };
+            let [r, g, b] = yuv_rgb(y, u, v, hd);
+            out.extend_from_slice(&[r, g, b, a]);
+        }
+    }
+    Some(out)
+}
+
 struct SendPtr(Inst);
 unsafe impl Send for SendPtr {}
 
@@ -418,14 +505,17 @@ fn recv_loop(api: &Api, source: &str, sh: &Shared, st: &AtomicBool) {
         }
         let (w, h) = (v.xres.max(0) as usize, v.yres.max(0) as usize);
         let stride = v.line_stride_in_bytes.max(0) as usize;
-        let px = pixel_of(v.four_cc);
-        let data = match px {
-            Some(px) if !v.p_data.is_null() && w > 0 && h > 0 => {
-                let src = unsafe { std::slice::from_raw_parts(v.p_data, stride * (h - 1) + w * 4) };
-                to_rgba(src, w, h, stride, px)
-            }
-            _ => None,
-        };
+        let data = frame_len(v.four_cc, w, h, stride)
+            .filter(|_| !v.p_data.is_null())
+            .and_then(|len| {
+                decode(
+                    v.four_cc,
+                    unsafe { std::slice::from_raw_parts(v.p_data, len) },
+                    w,
+                    h,
+                    stride,
+                )
+            });
         let fps = if v.frame_rate_d > 0 {
             v.frame_rate_n as f64 / v.frame_rate_d as f64
         } else {
@@ -609,6 +699,48 @@ mod tests {
         assert_eq!(pixel_of(FOURCC_BGRX), Some(Pixel::Bgrx));
         assert_eq!(pixel_of(FOURCC_RGBA), Some(Pixel::Rgba));
         assert_eq!(pixel_of(fourcc(b"UYVY")), None);
+    }
+
+    fn close(a: &[u8], b: &[u8]) -> bool {
+        a.iter().zip(b).all(|(x, y)| x.abs_diff(*y) <= 2)
+    }
+
+    #[test]
+    fn yuv_colours() {
+        // White, black and limited-range red (BT.709 and BT.601).
+        assert_eq!(yuv_rgb(235, 128, 128, true), [255, 255, 255]);
+        assert_eq!(yuv_rgb(16, 128, 128, false), [0, 0, 0]);
+        assert!(close(&yuv_rgb(63, 102, 240, true), &[255, 0, 0]));
+        assert!(close(&yuv_rgb(81, 90, 240, false), &[255, 0, 0]));
+    }
+
+    #[test]
+    fn uyvy_and_uyva_frames() {
+        // 2 × 1, stride with padding: white then black.
+        let src = [128, 235, 128, 16, 0, 0, 0, 0];
+        let out = decode(FOURCC_UYVY, &src, 2, 1, 8).unwrap();
+        assert_eq!(out, vec![255, 255, 255, 255, 0, 0, 0, 255]);
+        let src = [128, 235, 128, 16, 7, 200];
+        let out = decode(FOURCC_UYVA, &src, 2, 1, 4).unwrap();
+        assert_eq!((out[3], out[7]), (7, 200), "alpha plane after the rows");
+        // Short buffers are refused, not read past.
+        assert_eq!(decode(FOURCC_UYVA, &src[..5], 2, 1, 4), None);
+        assert_eq!(decode(fourcc(b"P216"), &src, 2, 1, 4), None);
+    }
+
+    #[test]
+    fn nv12_and_i420_frames() {
+        // 2 × 2 grey-to-white luma, neutral chroma; stride 4 (padded).
+        let y = [16, 235, 0, 0, 235, 16, 0, 0];
+        let mut nv12 = y.to_vec();
+        nv12.extend_from_slice(&[128, 128, 0, 0]);
+        let a = decode(FOURCC_NV12, &nv12, 2, 2, 4).unwrap();
+        let mut i420 = y.to_vec();
+        i420.extend_from_slice(&[128, 0, 128, 0]);
+        let b = decode(FOURCC_I420, &i420, 2, 2, 4).unwrap();
+        assert_eq!(a, b);
+        assert_eq!(&a[0..8], &[0, 0, 0, 255, 255, 255, 255, 255]);
+        assert_eq!(decode(FOURCC_NV12, &nv12[..9], 2, 2, 4), None);
     }
 
     /// Needs the NDI runtime (skips without): send a gradient as "lavmfx-test",

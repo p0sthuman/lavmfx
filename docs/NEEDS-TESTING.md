@@ -171,6 +171,9 @@ When a check needs sound, start at a low volume.
     wall.
   - Stepping on FFT hits, on the beat and by MIDI.
 
+- **NDI HX sources** (phone camera apps, HX cameras, Screen Capture HX):
+  received like any NDI source; check the colours and that 4K HX keeps up.
+
 ## Platforms and packages
 
 - **AppImage on other distributions:**

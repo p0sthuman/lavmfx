@@ -170,7 +170,7 @@ Status words used below:
 
 ## Interop
 
-- NDI input and output. *stable on Linux*
+- NDI input and output, including NDI HX sources (H.264 / HEVC) as input. *stable on Linux*
 - Video sharing: PipeWire on Linux, Spout on Windows. *stable / built*
 - Recording the output with audio, snapshots, and rendering clips with their
   effects, with codec presets. *stable*
