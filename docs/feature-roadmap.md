@@ -120,12 +120,13 @@ hardware). Ask, record the answer under the step, then go.
 
 ### 20. Audio plugin hosting
 - [x] Gate: skipped by the user (2026-12-06): to STATUS.md › Deferred backlog.
+- **Cancelled** by the user (2026-12-06): 20a / 20b won't be built.
 - [ ] 20a Scan + load one format; plugins as audio effects in `crates/audio/src/fx.rs`'s chain; parameters as normal params.
 - [ ] 20b Plugin editor windows (only when the user opens them), presets, other formats.
 
 ### 21. NDI HX
 - [x] Gate (2026-12-06): do 21a; sending HX (21b) goes to the Deferred backlog.
-- [ ] 21a Check what the standard NDI 6 runtime already *receives* (HX2 / HX3 sources) through `media/ndi.rs`; fix gaps.
+- [x] (2026-12-06, `feat/21a-ndi-hx`; finding: the standard NDI 6.4 runtime decodes HX2 / HX3 (H.264 / HEVC) itself, and with `RGBX_RGBA` it hands over RGBX / RGBA like any NDI source, so HX receive already worked; gap fixed: any other format the runtime gives (the SDK says formats vary by platform / decoder) was refused as "unsupported pixel format": `ndi.rs` now also reads UYVY, UYVA (alpha plane), NV12 and I420 (BT.709 for HD, BT.601 below), checks each buffer's size before reading; no automatic HX test: sending HX needs the Advanced SDK) 21a Check what the standard NDI 6 runtime already *receives* (HX2 / HX3 sources) through `media/ndi.rs`; fix gaps.
 - [ ] 21b Sending HX, only if the gate allows.
 
 ### 22. Capture cards
