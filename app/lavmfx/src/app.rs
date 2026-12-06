@@ -21,6 +21,7 @@ mod agent_api;
 mod audio_fx_ui;
 mod chase_ui;
 mod clipboard;
+mod cues_ui;
 mod dock;
 mod effects_ui;
 mod live;
@@ -221,6 +222,8 @@ pub struct LavmfxApp {
     midi: shortcuts::MidiState,
     dmx_in: shortcuts::DmxInState,
     gamepad: shortcuts::GamepadState,
+    /// Show cues: armed cue, running fade.
+    cue_state: cues_ui::CueState,
     /// SMPTE 1 / 2 timecode inputs.
     smpte: smpte::SmpteState,
     /// Shortcuts › Edit Keyboard / MIDI (learn mode) when on.
@@ -370,6 +373,7 @@ impl LavmfxApp {
             midi: Default::default(),
             dmx_in: Default::default(),
             gamepad: Default::default(),
+            cue_state: Default::default(),
             smpte: Default::default(),
             learn: None,
             link: None,
@@ -547,6 +551,30 @@ impl LavmfxApp {
                             dock::focus_tab(&mut app.dock, dock::Tab::ExternalFft);
                         }
                         Ok("layer") => dock::focus_tab(&mut app.dock, dock::Tab::Layer),
+                        // `=cues`: the Cues panel next to the Clip panel, with a base look,
+                        // a recorded cue (armed, values shown) and a slow recall running.
+                        Ok("cues") => {
+                            if let Some(p) = app.dock.find_tab(&dock::Tab::Clip) {
+                                app.dock[p.surface][p.node].append_tab(dock::Tab::Cues);
+                            }
+                            dock::focus_tab(&mut app.dock, dock::Tab::Cues);
+                            let sel = app.control_selection();
+                            let look = lavmfx_core::showcues::base_look(&mut app.comp, &sel);
+                            let i = app.comp.cuelist.add(look);
+                            app.comp.cuelist.cues[i].name = "Base look".into();
+                            let j = app.comp.cuelist.add(Vec::new());
+                            let cue = &mut app.comp.cuelist.cues[j];
+                            cue.name = "Dark verse".into();
+                            cue.fade = 30.0;
+                            use lavmfx_core::showcues::CueValue;
+                            cue.set("/composition/layers/1/video/opacity", CueValue::Float(0.25));
+                            cue.set("/composition/master", CueValue::Float(0.6));
+                            cue.set("/composition/layers/2/bypassed", CueValue::Bool(true));
+                            let id = cue.id;
+                            app.cue_state.armed = Some(id);
+                            app.cue_state.open = Some(id);
+                            app.recall_cue(j);
+                        }
                         Ok("composition") => dock::focus_tab(&mut app.dock, dock::Tab::Composition),
                         Ok(_) => dock::focus_tab(&mut app.dock, dock::Tab::Sources),
                         Err(_) => {}
@@ -838,6 +866,8 @@ impl LavmfxApp {
                 self.stop_all();
                 self.stop_preview();
                 self.resume.clear();
+                // Cues belong to the composition being replaced.
+                self.cue_state = Default::default();
                 self.comp = c;
                 self.history_job = None;
                 self.history.reset(&self.comp);
@@ -4668,6 +4698,8 @@ impl eframe::App for LavmfxApp {
         prof::mark("remote (OSC/REST)");
         self.tick_schedule();
         prof::mark("schedule");
+        self.tick_cues();
+        prof::mark("cues");
         self.tick_midi(&ctx);
         self.tick_gamepad();
         self.tick_dmx_in();

@@ -1,0 +1,285 @@
+//! Cues panel (docked): the composition's show cues ([`lavmfx_core::showcues`]).
+//! GO recalls a cue with its fade; REC arms one, and from then on every
+//! parameter edit (any source: mouse, MIDI, OSC…) is stored in it until it's
+//! disarmed. "Base look" stores the whole look as a new cue.
+
+use std::collections::HashMap;
+use std::time::Instant;
+
+use eframe::egui::{self, RichText};
+use lavmfx_core::showcues::{self, CueValue, Curve, Fade};
+
+use super::LavmfxApp;
+use super::widgets::{self, Icon};
+
+/// How often an armed cue looks for edits (reading every value has a cost
+/// on big compositions).
+const RECORD_EVERY_SECS: f32 = 0.5;
+
+#[derive(Default)]
+pub struct CueState {
+    /// Cue (id) that takes edits.
+    pub armed: Option<u64>,
+    /// Values when armed / last looked, to find what changed.
+    rec_base: Option<HashMap<String, serde_json::Value>>,
+    rec_at: Option<Instant>,
+    /// Running recall.
+    pub fade: Option<Fade>,
+    /// Last recalled cue (id).
+    pub current: Option<u64>,
+    last_tick: Option<Instant>,
+    /// Cue whose values are listed in the panel.
+    pub open: Option<u64>,
+}
+
+impl LavmfxApp {
+    /// Once per frame: the running fade, and recording into the armed cue.
+    pub(super) fn tick_cues(&mut self) {
+        let now = Instant::now();
+        let dt = self
+            .cue_state
+            .last_tick
+            .map_or(0.0, |t| (now - t).as_secs_f64().min(0.25));
+        self.cue_state.last_tick = Some(now);
+        if let Some(mut f) = self.cue_state.fade.take() {
+            let sel = self.control_selection();
+            if !f.step(&mut self.comp, &sel, dt) {
+                self.cue_state.fade = Some(f);
+            }
+            // The fade's own changes aren't edits to record.
+            self.cue_state.rec_base = None;
+            return;
+        }
+        let Some(armed) = self.cue_state.armed else { return };
+        let Some(ci) = self.comp.cuelist.index_of(armed) else {
+            self.cue_state.armed = None;
+            return;
+        };
+        if self
+            .cue_state
+            .rec_at
+            .is_some_and(|t| t.elapsed().as_secs_f32() < RECORD_EVERY_SECS)
+        {
+            return;
+        }
+        self.cue_state.rec_at = Some(now);
+        let values = showcues::edit_values(&self.comp);
+        if let Some(base) = &self.cue_state.rec_base {
+            let addrs = showcues::changed(base, &values);
+            if !addrs.is_empty() {
+                let sel = self.control_selection();
+                let got = showcues::capture(&mut self.comp, &sel, &addrs);
+                let cue = &mut self.comp.cuelist.cues[ci];
+                for e in got {
+                    cue.set(&e.address, e.value);
+                }
+            }
+        }
+        self.cue_state.rec_base = Some(values);
+    }
+
+    /// Recall cue `i` with its fade.
+    pub(super) fn recall_cue(&mut self, i: usize) {
+        let Some(cue) = self.comp.cuelist.cues.get(i).cloned() else {
+            return;
+        };
+        let sel = self.control_selection();
+        self.cue_state.fade = Some(Fade::start(&mut self.comp, &sel, &cue));
+        self.cue_state.current = Some(cue.id);
+        self.status = format!("Cue: {}", cue.name);
+    }
+
+    fn arm_cue(&mut self, id: Option<u64>) {
+        self.cue_state.armed = id;
+        self.cue_state.rec_base = None;
+        self.cue_state.rec_at = None;
+    }
+
+    pub(super) fn cues_panel(&mut self, ui: &mut egui::Ui) {
+        let pal = super::theme::pal(ui);
+        ui.horizontal(|ui| {
+            if ui
+                .button("+ Cue")
+                .on_hover_text("A new empty cue, armed: the edits you make now go into it")
+                .clicked()
+            {
+                let i = self.comp.cuelist.add(Vec::new());
+                let id = self.comp.cuelist.cues[i].id;
+                self.arm_cue(Some(id));
+                self.cue_state.open = Some(id);
+            }
+            if ui
+                .button("Base look")
+                .on_hover_text(
+                    "A new cue with the whole look as it is now: composition, groups, layers and \
+                     their effects (not each clip's own settings)",
+                )
+                .clicked()
+            {
+                let sel = self.control_selection();
+                let look = showcues::base_look(&mut self.comp, &sel);
+                let i = self.comp.cuelist.add(look);
+                self.comp.cuelist.cues[i].name = "Base look".into();
+            }
+        });
+        if let Some(f) = &self.cue_state.fade {
+            let name = self
+                .comp
+                .cuelist
+                .index_of(f.cue_id)
+                .map_or("", |i| self.comp.cuelist.cues[i].name.as_str());
+            ui.add(
+                egui::ProgressBar::new(f.progress() as f32)
+                    .desired_width(ui.available_width())
+                    .text(format!("Fading to {name}")),
+            );
+        }
+        if self.comp.cuelist.is_empty() {
+            ui.add(
+                egui::Label::new(
+                    RichText::new(
+                        "A cue stores a look: values of parameters, recalled with a fade. \
+                         + Cue starts one and records your edits (REC); GO recalls it.",
+                    )
+                    .weak(),
+                )
+                .wrap(),
+            );
+            return;
+        }
+        let mut go = None;
+        let mut remove = None;
+        let mut swap = None;
+        let mut arm: Option<Option<u64>> = None;
+        let mut drop_value: Option<(usize, String)> = None;
+        let n = self.comp.cuelist.cues.len();
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            for i in 0..n {
+                let cue = &mut self.comp.cuelist.cues[i];
+                let id = cue.id;
+                let current = self.cue_state.current == Some(id);
+                let armed = self.cue_state.armed == Some(id);
+                ui.push_id(("cue", id), |ui| {
+                    ui.horizontal(|ui| {
+                        let go_b = egui::Button::new(RichText::new("GO").strong()).fill(if current {
+                            pal.accent_dim
+                        } else {
+                            pal.button
+                        });
+                        if ui.add(go_b).on_hover_text("Recall this cue").clicked() {
+                            go = Some(i);
+                        }
+                        let mut on = armed;
+                        if widgets::toggle_box(
+                            ui,
+                            &mut on,
+                            "REC",
+                            "Armed: parameter edits are stored in this cue",
+                            egui::vec2(34.0, 18.0),
+                        )
+                        .clicked()
+                        {
+                            arm = Some(on.then_some(id));
+                        }
+                        ui.add(egui::TextEdit::singleline(&mut cue.name).desired_width(110.0))
+                            .on_hover_text(cue.name.clone());
+                        ui.add(
+                            egui::DragValue::new(&mut cue.fade)
+                                .range(0.0..=showcues::MAX_FADE_SECS)
+                                .speed(0.05)
+                                .max_decimals(2)
+                                .suffix(" s"),
+                        )
+                        .on_hover_text("Fade time (0 = cut)");
+                        egui::ComboBox::from_id_salt("curve")
+                            .width(80.0)
+                            .selected_text(cue.curve.name())
+                            .show_ui(ui, |ui| {
+                                for (c, name) in Curve::ALL {
+                                    ui.selectable_value(&mut cue.curve, c, name);
+                                }
+                            });
+                        let open = self.cue_state.open == Some(id);
+                        let count = format!("{} values", cue.values.len());
+                        if ui
+                            .selectable_label(open, RichText::new(count).small())
+                            .on_hover_text("Show / hide what this cue stores")
+                            .clicked()
+                        {
+                            self.cue_state.open = if open { None } else { Some(id) };
+                        }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let s = egui::vec2(18.0, 18.0);
+                            if widgets::icon_button(ui, Icon::Close, false, s, true)
+                                .on_hover_text("Delete this cue")
+                                .clicked()
+                            {
+                                remove = Some(i);
+                            }
+                            if widgets::icon_button(ui, Icon::Down, false, s, i + 1 < n)
+                                .on_hover_text("Later in the list")
+                                .clicked()
+                            {
+                                swap = Some((i, i + 1));
+                            }
+                            if widgets::icon_button(ui, Icon::Up, false, s, i > 0)
+                                .on_hover_text("Earlier in the list")
+                                .clicked()
+                            {
+                                swap = Some((i - 1, i));
+                            }
+                        });
+                    });
+                    if self.cue_state.open == Some(id) {
+                        if cue.values.is_empty() {
+                            ui.label(
+                                RichText::new("Nothing yet: arm REC and change parameters.")
+                                    .small()
+                                    .weak(),
+                            );
+                        }
+                        for e in &cue.values {
+                            ui.horizontal(|ui| {
+                                ui.add_space(12.0);
+                                if widgets::icon_button(ui, Icon::Close, false, egui::vec2(14.0, 14.0), true)
+                                    .on_hover_text("Leave this out of the cue")
+                                    .clicked()
+                                {
+                                    drop_value = Some((i, e.address.clone()));
+                                }
+                                let v = match &e.value {
+                                    CueValue::Float(f) => format!("{:.0} %", f * 100.0),
+                                    CueValue::Bool(b) => if *b { "on" } else { "off" }.to_owned(),
+                                    CueValue::Int(n) => n.to_string(),
+                                    CueValue::Text(t) => t.clone(),
+                                };
+                                let short = e.address.strip_prefix("/composition/").unwrap_or(&e.address);
+                                let text = format!("{short} = {v}");
+                                ui.add(egui::Label::new(RichText::new(&text).small().monospace()).truncate())
+                                    .on_hover_text(format!("{} = {v}", e.address));
+                            });
+                        }
+                    }
+                });
+            }
+        });
+        if let Some(a) = arm {
+            self.arm_cue(a);
+        }
+        if let Some((i, a)) = drop_value {
+            self.comp.cuelist.cues[i].remove(&a);
+        }
+        if let Some((a, b)) = swap {
+            self.comp.cuelist.cues.swap(a, b);
+        }
+        if let Some(i) = remove {
+            let id = self.comp.cuelist.cues.remove(i).id;
+            if self.cue_state.armed == Some(id) {
+                self.arm_cue(None);
+            }
+        }
+        if let Some(i) = go {
+            self.recall_cue(i);
+        }
+    }
+}
