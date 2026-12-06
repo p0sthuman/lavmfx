@@ -243,6 +243,7 @@ impl Composition {
             layergroups: Vec::new(),
             tempo_controller: TempoController::new(&mut ids),
             chase: Default::default(),
+            cuelist: Default::default(),
             ids,
         };
         c.decks.push(Deck::new(&mut c.ids, "Deck 1"));

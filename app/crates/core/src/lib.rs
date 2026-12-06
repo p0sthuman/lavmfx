@@ -35,6 +35,7 @@ pub mod oscquery;
 pub mod output;
 pub mod param;
 pub mod schedule;
+pub mod showcues;
 pub mod sources;
 pub mod timecode;
 pub mod transport;
