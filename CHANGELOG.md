@@ -33,8 +33,8 @@ Everything the app can do is now listed in [FEATURES.md](docs/FEATURES.md).
   by hand or calibrate it from 6+ points. See
   [object-mapping.md](docs/object-mapping.md).
 - **Lasers**: export a screen's slice outlines as an ILDA `.ild` file, or
-  draw them live on Helios laser DACs over USB (Linux needs
-  `packaging/60-lavmfx-helios.rules`).
+  draw them live on Helios laser DACs over USB (on Linux, install the
+  `60-lavmfx-helios.rules` udev rule that comes in the Linux folders).
 - **Cue points** in clips: named marks to jump between, learnable to MIDI,
   keys, OSC, REST and MCP.
 - **Folder clips** (every file in a folder, watched for new files) and

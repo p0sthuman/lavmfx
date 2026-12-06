@@ -123,7 +123,10 @@ Builds come as portable folders: unpack and run, nothing is installed.
 | Windows 10 / 11 (64-bit) | `lavmfx-<version>-windows-x86_64.zip` (FFmpeg DLLs included) | DirectX 12 or Vulkan GPU |
 
 Start `lavmfx` (or `lavmfx.exe`). In the Linux folders,
-`./install-menu-entry.sh` adds LAVMFX to your application menu.
+`./install-menu-entry.sh` adds LAVMFX to your application menu, and
+`60-lavmfx-helios.rules` lets you use Helios laser DACs without root (the
+file says how to install it; AppImage users find it in the `.tar.gz` or in
+`packaging/` of the source).
 
 Settings live in `~/.config/lavmfx` (Linux) or `%APPDATA%\lavmfx\config` (Windows);
 Help › Show Settings Folder opens it. Compositions are saved as `.lavmfx` files.
