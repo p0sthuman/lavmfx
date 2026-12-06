@@ -43,6 +43,7 @@ mod isf_host;
 mod preview;
 mod record_ui;
 mod render_ui;
+mod show_render;
 mod structure;
 mod text;
 mod theme;
@@ -234,6 +235,8 @@ pub struct LavmfxApp {
     cue_state: cues_ui::CueState,
     /// The playing timeline (transport, what it put on which layer).
     tl_run: timeline_run::TimelineRun,
+    /// Timeline › Render running.
+    show_render: Option<show_render::ShowRender>,
     /// Timeline panel view (zoom, scroll, selection, drags).
     tl_view: timeline_ui::TimelineView,
     /// SMPTE 1 / 2 timecode inputs.
@@ -397,6 +400,7 @@ impl LavmfxApp {
             gamepad: Default::default(),
             cue_state: Default::default(),
             tl_run: Default::default(),
+            show_render: None,
             tl_view: Default::default(),
             smpte: Default::default(),
             learn: None,
@@ -893,7 +897,13 @@ impl LavmfxApp {
             let lane = &mut app.comp.timeline.lanes[l];
             lane.add_key(2.0 + later, CueValue::Float(1.0), Curve::Linear);
             lane.add_key(6.0 + later, CueValue::Float(0.2), Curve::Smooth);
-            app.timeline_play();
+            // `LAVMFX_SCREENSHOT_RENDER_SHOW=1` renders the show instead of playing it.
+            if std::env::var_os("LAVMFX_SCREENSHOT_RENDER_SHOW").is_some() {
+                app.start_show_render();
+                log::info!("{}", app.status);
+            } else {
+                app.timeline_play();
+            }
         }
         // Debug: `LAVMFX_SCREENSHOT_MEDIA=1` opens the Media Manager (embedded).
         if std::env::var_os("LAVMFX_SCREENSHOT").is_some() && std::env::var_os("LAVMFX_SCREENSHOT_MEDIA").is_some() {
@@ -956,6 +966,7 @@ impl LavmfxApp {
                 self.resume.clear();
                 // Cues belong to the composition being replaced.
                 self.cue_state = Default::default();
+                self.finish_show_render(Some("another composition was opened".into()));
                 self.tl_run = Default::default();
                 self.tl_view.selected = None;
                 self.comp = c;
@@ -1945,7 +1956,10 @@ impl LavmfxApp {
     /// Advance every playing clip and upload new frames.
     fn tick_playback(&mut self) {
         let now = Instant::now();
-        let wall = now.duration_since(self.last_tick).as_secs_f64().min(0.25);
+        let wall = match &self.show_render {
+            Some(r) => r.step,
+            None => now.duration_since(self.last_tick).as_secs_f64().min(0.25),
+        };
         self.last_wall_dt = wall;
         let dt = wall * self.comp.speed.value;
         self.last_dt = dt;
@@ -2148,7 +2162,12 @@ impl LavmfxApp {
                 }
             }
         }
-        self.audio.play(&wants, buses, self.last_tick, self.last_wall_dt);
+        if let Some(r) = &mut self.show_render {
+            // A show render mixes the sound offline once the frame is ready.
+            r.sound = Some((wants, buses));
+        } else {
+            self.audio.play(&wants, buses, self.last_tick, self.last_wall_dt);
+        }
         for (s, path) in found {
             if self.audio.has_audio(&path) == Some(true) {
                 let ids = &mut self.comp.ids;
@@ -4929,7 +4948,10 @@ impl eframe::App for LavmfxApp {
         self.tick_gamepad();
         self.tick_dmx_in();
         prof::mark("midi");
-        self.tick_link();
+        // A show render runs the tempo clock on its own (virtual) time.
+        if !self.show_rendering() {
+            self.tick_link();
+        }
         prof::mark("link");
         self.tick_smpte();
         prof::mark("midi/link/smpte");
@@ -5067,6 +5089,7 @@ impl eframe::App for LavmfxApp {
         self.layout_dialog(&ctx);
         self.rename_dialog(&ctx);
         self.import_report_dialog(&ctx);
+        self.show_render_window(&ctx);
         self.autosave_layout();
 
         self.drop_hint(&ctx);
@@ -5081,6 +5104,7 @@ impl eframe::App for LavmfxApp {
             self.comp.resolution(),
         );
         self.tick_recording();
+        self.tick_show_render(&ctx);
         self.tick_render();
         self.tick_dmx();
         prof::mark("recording/render/dmx");

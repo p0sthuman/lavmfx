@@ -147,7 +147,9 @@ Status words used below:
   keyframes along curves. Time comes from the timeline's own clock, SMPTE
   timecode or the tempo clock (Ableton Link), with a loop region. Play,
   stop, restart and loop over OSC / REST; REST and MCP can also build
-  and edit the whole show (tracks, clips, marks, lanes). *new*
+  and edit the whole show (tracks, clips, marks, lanes). Render… writes the
+  show (or its loop region) to a movie file frame by frame, with its sound,
+  never dropping a frame however heavy the show is. *new*
 
 ## Interop
 

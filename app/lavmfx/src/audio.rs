@@ -59,6 +59,8 @@ pub struct Audio {
     decoded: HashMap<PathBuf, Decoded>,
     /// Last position and rate per voice key.
     prev: HashMap<u64, (f64, f64)>,
+    /// Offline rendering: the mix goes here instead of the speakers.
+    offline: Option<lavmfx_audio::mixer::Offline>,
 }
 
 impl Audio {
@@ -210,6 +212,52 @@ impl Audio {
     /// Send this frame's playing clips to the mixer. `stamp` = when their
     /// positions were taken, `wall_dt` = wall time the playheads advanced by.
     pub fn play(&mut self, wants: &[Want], buses: Vec<lavmfx_audio::mixer::Bus>, stamp: Instant, wall_dt: f64) {
+        let voices = self.voices(wants, stamp, wall_dt);
+        if let Some(o) = &mut self.out {
+            o.set_mix(voices, buses);
+        }
+        // Forget audio nobody played for a while.
+        self.decoded
+            .retain(|_, d| !matches!(d, Decoded::Ready(_, used) if used.elapsed() > KEEP));
+    }
+
+    /// Offline rendering from now on, at `rate` Hz: the speakers go quiet,
+    /// and [`Self::render_offline`] mixes each frame's sound.
+    pub fn start_offline(&mut self, rate: u32) {
+        if let Some(o) = &mut self.out {
+            o.set_mix(Vec::new(), Vec::new());
+        }
+        self.prev.clear();
+        self.offline = Some(lavmfx_audio::mixer::Offline::new(rate));
+    }
+
+    pub fn end_offline(&mut self) {
+        self.offline = None;
+        self.prev.clear();
+    }
+
+    /// The audio of every want is decoded (or known to be missing), so an
+    /// offline frame won't miss sound that is still loading.
+    pub fn offline_ready(&mut self, wants: &[Want]) -> bool {
+        wants.iter().filter(|w| !w.random).all(|w| self.pcm(&w.path).is_some())
+    }
+
+    /// Mix `frames` stereo frames of these wants offline (the playheads moved
+    /// `dt` seconds since the last call). Empty when not rendering offline.
+    pub fn render_offline(
+        &mut self,
+        wants: &[Want],
+        buses: Vec<lavmfx_audio::mixer::Bus>,
+        dt: f64,
+        frames: usize,
+    ) -> Vec<f32> {
+        let voices = self.voices(wants, Instant::now(), dt);
+        self.offline
+            .as_mut()
+            .map_or_else(Vec::new, |m| m.render(voices, buses, frames))
+    }
+
+    fn voices(&mut self, wants: &[Want], stamp: Instant, wall_dt: f64) -> Vec<Voice> {
         let mut voices = Vec::with_capacity(wants.len());
         let mut prev = HashMap::with_capacity(wants.len());
         for w in wants {
@@ -248,23 +296,24 @@ impl Audio {
             });
         }
         self.prev = prev;
-        if let Some(o) = &mut self.out {
-            o.set_mix(voices, buses);
-        }
-        // Forget audio nobody played for a while.
-        self.decoded
-            .retain(|_, d| !matches!(d, Decoded::Ready(_, used) if used.elapsed() > KEEP));
+        voices
     }
 
     /// Composition audio spectrum.
     pub fn composition(&self) -> Spectrum {
+        if let Some(m) = &self.offline {
+            return m.composition();
+        }
         self.out.as_ref().map_or(fft::SILENT, |o| o.composition.load())
     }
 
     /// Audio spectrum per layer.
     pub fn layers(&self, n: usize) -> Vec<Spectrum> {
         (0..n)
-            .map(|i| self.out.as_ref().map_or(fft::SILENT, |o| o.layer_spectrum(i)))
+            .map(|i| match &self.offline {
+                Some(m) => m.layer_spectrum(i),
+                None => self.out.as_ref().map_or(fft::SILENT, |o| o.layer_spectrum(i)),
+            })
             .collect()
     }
 

@@ -15,6 +15,9 @@ pub struct Clock {
     paused: bool,
     /// Temporary tempo change while a nudge button is held (−0.5…0.5).
     nudge: f64,
+    /// Virtual time (offline rendering): the clock reads this instead of
+    /// the wall clock, so beats advance by rendered frames.
+    held: Option<Duration>,
 }
 
 impl Default for Clock {
@@ -33,17 +36,44 @@ impl Clock {
             taps: Vec::new(),
             paused: false,
             nudge: 0.0,
+            held: None,
         }
+    }
+
+    fn now(&self) -> Duration {
+        self.held.unwrap_or_else(|| self.start.elapsed())
+    }
+
+    /// Run on virtual time from now on (offline rendering); [`Self::advance`]
+    /// moves it.
+    pub fn hold(&mut self) {
+        if self.held.is_none() {
+            self.held = Some(self.start.elapsed());
+        }
+    }
+
+    /// Move virtual time on by `secs` (only while held).
+    pub fn advance(&mut self, secs: f64) {
+        if let Some(h) = &mut self.held {
+            *h += Duration::from_secs_f64(secs.max(0.0));
+        }
+    }
+
+    /// Back to the wall clock, carrying on from the beat reached.
+    pub fn release(&mut self) {
+        let Some(h) = self.held.take() else { return };
+        self.beat_offset = self.beats_at(h);
+        self.beat_anchor = self.start.elapsed();
     }
 
     /// Seconds since the clock started.
     pub fn seconds(&self) -> f64 {
-        self.start.elapsed().as_secs_f64()
+        self.now().as_secs_f64()
     }
 
     /// Continuous beat position.
     pub fn beats(&self) -> f64 {
-        self.beats_at(self.start.elapsed())
+        self.beats_at(self.now())
     }
 
     fn beats_at(&self, t: Duration) -> f64 {
@@ -61,7 +91,7 @@ impl Clock {
 
     /// Re-anchor, then change how the beat runs (no jump in position).
     fn rebase(&mut self, f: impl FnOnce(&mut Self)) {
-        let now = self.start.elapsed();
+        let now = self.now();
         self.beat_offset = self.beats_at(now);
         self.beat_anchor = now;
         f(self);
@@ -85,7 +115,7 @@ impl Clock {
 
     /// Change tempo without jumping the beat position.
     pub fn set_bpm(&mut self, bpm: f64) {
-        self.set_bpm_at(bpm, self.start.elapsed());
+        self.set_bpm_at(bpm, self.now());
     }
 
     fn set_bpm_at(&mut self, bpm: f64, now: Duration) {
@@ -98,7 +128,7 @@ impl Clock {
     /// more than 2 s starts over; the last 8 intervals are averaged. Each tap
     /// also puts the beat on the nearest whole beat.
     pub fn tap(&mut self) -> Option<f64> {
-        self.tap_at(self.start.elapsed())
+        self.tap_at(self.now())
     }
 
     fn tap_at(&mut self, now: Duration) -> Option<f64> {
@@ -133,7 +163,7 @@ impl Clock {
     pub fn follow(&mut self, bpm: f64, beats: f64) {
         self.bpm = bpm.clamp(20.0, 500.0);
         self.beat_offset = beats;
-        self.beat_anchor = self.start.elapsed();
+        self.beat_anchor = self.now();
     }
 
     pub fn bar_beat(&self) -> (i64, i64) {
@@ -143,7 +173,7 @@ impl Clock {
 
     /// Snap the beat position to bar 1 ("resync").
     pub fn resync(&mut self) {
-        self.beat_anchor = self.start.elapsed();
+        self.beat_anchor = self.now();
         self.beat_offset = 0.0;
     }
 }
@@ -151,6 +181,19 @@ impl Clock {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn held_clock_runs_on_virtual_time() {
+        let mut c = Clock::new(120.0);
+        c.hold();
+        let b = c.beats();
+        std::thread::sleep(Duration::from_millis(20));
+        assert_eq!(c.beats(), b, "wall time doesn't move it");
+        c.advance(1.0);
+        assert!((c.beats() - b - 2.0).abs() < 1e-9, "1 s at 120 BPM = 2 beats");
+        c.release();
+        assert!((c.beats() - b - 2.0).abs() < 0.01, "no jump on release");
+    }
 
     #[test]
     fn pause_and_nudge_keep_the_position() {

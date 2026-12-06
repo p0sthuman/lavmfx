@@ -480,12 +480,15 @@ fn tools() -> Vec<Tool> {
         Tool {
             name: "timeline_transport",
             title: "Play or stop the show",
-            description: "Play, stop or seek the show timeline (time = show seconds). Playing the show takes over \
-                the layers its tracks play on, in front of the audience: only do it when the user asked.",
+            description: "Play, stop or seek the show timeline (time = show seconds), or render it to a movie file \
+                (action 'render': frame by frame, with the format, frame rate and sound of Preferences › \
+                Recording; get_timeline shows its progress as 'rendering' 0..1). Playing or rendering the show \
+                takes over the layers its tracks play on, in front of the audience: only do it when the user \
+                asked.",
             read_only: false,
             schema: || {
                 json!({ "type": "object", "required": ["action"], "properties": {
-                    "action": { "type": "string", "enum": ["play", "stop", "seek"] },
+                    "action": { "type": "string", "enum": ["play", "stop", "seek", "render"] },
                     "time": { "type": "number", "minimum": 0 }
                 }})
             },
@@ -753,6 +756,7 @@ fn run(api: &dyn Api, name: &str, args: &J) -> Result<String, String> {
         }
         "timeline_transport" => match str_arg(args, "action")? {
             a @ ("play" | "stop") => lav("POST", &format!("timeline/{a}"), None).map(|_| "ok".into()),
+            "render" => lav("POST", "timeline/render", None),
             "seek" => {
                 let t = args
                     .get("time")
@@ -761,7 +765,7 @@ fn run(api: &dyn Api, name: &str, args: &J) -> Result<String, String> {
                     .ok_or("'time' (show seconds, 0 or more) is required")?;
                 lav("POST", "timeline/seek", Some(&json!({ "time": t }))).map(|_| "ok".into())
             }
-            a => Err(format!("unknown action '{a}' (play, stop, seek)")),
+            a => Err(format!("unknown action '{a}' (play, stop, seek, render)")),
         },
         "list_effects" => {
             let all: J = serde_json::from_str(&lav("GET", "effects", None)?).map_err(|e| e.to_string())?;

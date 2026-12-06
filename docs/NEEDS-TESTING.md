@@ -93,6 +93,9 @@ When a check needs sound, start at a low volume.
   - Try SMPTE timecode and Ableton Link as the time source.
   - Animation lanes on different kinds of parameters: opacity, effect
     values, switches and choices.
+  - Render… a show of a few minutes with heavy files (4K, long-GOP H.264)
+    and several layers: no frame jumps, and the sound stays in sync to the
+    end. Try it with the loop region on.
   - Ask an AI assistant (MCP) to build a short show on the timeline and
     play it; the panel shows its edits, and Ctrl+Z undoes them.
 - **Parameter cues:**

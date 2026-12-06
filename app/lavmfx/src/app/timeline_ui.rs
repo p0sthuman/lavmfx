@@ -388,6 +388,16 @@ impl LavmfxApp {
                 self.tl_view.scroll = 0.0;
             }
             if ui
+                .button("Render…")
+                .on_hover_text(
+                    "Render the show to a movie file, frame by frame (the loop region while looping). \
+                     Format, frame rate and sound: Preferences › Recording.",
+                )
+                .clicked()
+            {
+                self.start_show_render();
+            }
+            if ui
                 .button("+ Lane")
                 .on_hover_text("A parameter animation lane: keyframes for one parameter")
                 .clicked()

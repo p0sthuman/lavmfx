@@ -460,6 +460,22 @@ impl Transport {
         self.jumped = true;
     }
 
+    /// Put the playhead at `t` regardless of the time source and loop
+    /// (offline rendering steps the show this way). `None` when not playing.
+    pub fn step_to(&mut self, t: f64) -> Option<Step> {
+        if !self.playing {
+            return None;
+        }
+        let from = self.time;
+        self.time = t.max(0.0);
+        let jumped = std::mem::take(&mut self.jumped) || self.time < from;
+        Some(Step {
+            from,
+            to: self.time,
+            jumped,
+        })
+    }
+
     /// Advance by `dt` show seconds (Internal source) or follow `external`
     /// (SMPTE / beat seconds; `None` = no timecode: hold). Wraps into the
     /// loop region. `None` when not playing.
@@ -841,6 +857,20 @@ impl Timeline {
     /// End of the last clip on any track (the show's length).
     pub fn end(&self) -> f64 {
         self.tracks.iter().map(Track::end).fold(0.0, f64::max)
+    }
+
+    /// What a render of the show covers (show seconds): the loop region
+    /// while looping, else from 0 to the last clip end, mark or key.
+    pub fn render_range(&self) -> (f64, f64) {
+        if let Some(r) = self.region
+            && self.looping
+            && r.length() >= MIN_CLIP_SECS
+        {
+            return (r.start, r.end);
+        }
+        let marks = self.marks.iter().map(|m| m.time);
+        let keys = self.lanes.iter().flat_map(|l| l.keys.iter().map(|k| k.time));
+        (0.0, marks.chain(keys).fold(self.end(), f64::max))
     }
 
     /// Show time for an external time (SMPTE seconds or beat seconds).
@@ -1292,6 +1322,39 @@ mod tests {
         assert!(s.jumped);
         tr.stop();
         assert!(tr.tick(&tl, 1.0, None).is_none());
+    }
+
+    #[test]
+    fn render_range_and_step_to() {
+        let mut tl = Timeline::default();
+        let t = tl.add_track(None);
+        tl.add_clip(
+            t,
+            TlClip {
+                start: 1.0,
+                length: 4.0,
+                ..TlClip::default()
+            },
+        );
+        assert_eq!(tl.render_range(), (0.0, 5.0));
+        tl.add_mark(7.0, 1);
+        assert_eq!(tl.render_range(), (0.0, 7.0), "a mark past the clips counts");
+        tl.region = Some(Region { start: 2.0, end: 4.0 });
+        assert_eq!(tl.render_range(), (0.0, 7.0), "region only while looping");
+        tl.looping = true;
+        assert_eq!(tl.render_range(), (2.0, 4.0));
+
+        let mut tr = Transport::default();
+        assert_eq!(tr.step_to(1.0), None, "not playing");
+        tr.play();
+        let s = tr.step_to(2.0).unwrap();
+        assert!(s.jumped, "the first step after play applies the mark in force");
+        let s = tr.step_to(2.5).unwrap();
+        assert_eq!((s.from, s.to, s.jumped), (2.0, 2.5, false));
+        assert!(
+            tr.step_to(9.0).is_some_and(|s| !s.jumped),
+            "no wrap: looping is ignored"
+        );
     }
 
     #[test]

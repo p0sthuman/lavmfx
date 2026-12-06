@@ -85,7 +85,7 @@ says so.
 | `open_composition`, `save_composition`, `new_composition` | Files; opening or starting a new one is refused while there are unsaved changes, unless `discard_unsaved` |
 | `get_outputs`, `set_outputs` | Output mode, test card, screens and slices on / off (not undoable) |
 | `snapshot` | A PNG of the composition as rendered now (512 px wide by default) |
-| `get_timeline`, `edit_timeline`, `timeline_transport` | The show timeline: read it; add / change / remove tracks, clips, cue marks, animation lanes and keys; play, stop, seek |
+| `get_timeline`, `edit_timeline`, `timeline_transport` | The show timeline: read it; add / change / remove tracks, clips, cue marks, animation lanes and keys; play, stop, seek, render to a file |
 | `undo`, `redo` | As Ctrl+Z / Ctrl+Shift+Z |
 
 Addresses are the same as for OSC and MIDI, e.g.
@@ -124,6 +124,7 @@ webserver listens on the network: from elsewhere they answer 403.
 | GET | `timeline` | → tracks, clips, marks, lanes, `end`, `playing`, `time` |
 | POST | `timeline/play`, `timeline/stop` | |
 | POST | `timeline/seek` | `{"time": 12.5}` |
+| POST | `timeline/render` | (render the show to a file; progress in `GET timeline` › `rendering`) |
 | POST | `timeline/tracks/add`, `…/set`, `…/remove` | `{"layer": 1, "name": "Main"}`, `{"track": 1, "layer": null, "mute": true}`, `{"track": 1}` |
 | POST | `timeline/clips/add` | `{"track": 1, "file": "/abs/a.mov"}` or `"source": "Gradient"` or `"grid": {"layer": 1, "column": 2}`, plus `start`, `length`, `in_point`, `speed`, `fade_in`, `fade_out`, `name` → `{"id"}` |
 | POST | `timeline/clips/set`, `…/remove`, `…/split` | `{"id": 7, "start": 4, "track": 2}`, `{"id": 7}`, `{"id": 7, "time": 6}` |
