@@ -7,6 +7,7 @@
 
 use crate::defaults::{PLAY_DIRECTIONS, PLAY_MODES};
 use crate::model::Transport;
+use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PlayMode {
@@ -76,6 +77,34 @@ impl Direction {
     }
 }
 
+/// A clip's in / out points, seconds within the file.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Trim {
+    #[serde(rename = "in")]
+    pub start: f64,
+    #[serde(rename = "out")]
+    pub end: f64,
+}
+
+/// Shortest part of a file a trim keeps, seconds.
+pub const MIN_TRIM: f64 = 0.05;
+
+impl Trim {
+    /// The played part of a file `dur` seconds long: (start, length), kept
+    /// inside the file and at least [`MIN_TRIM`] long (the whole file if
+    /// it's shorter). None when that is the whole file.
+    pub fn span(&self, dur: f64) -> Option<(f64, f64)> {
+        if dur.is_nan() || dur <= 0.0 || !self.start.is_finite() || !self.end.is_finite() {
+            return None;
+        }
+        let min = MIN_TRIM.min(dur);
+        let start = self.start.clamp(0.0, dur - min);
+        let end = self.end.clamp(start + min, dur);
+        let whole = start <= 1e-6 && end >= dur - 1e-6;
+        (!whole).then_some((start, end - start))
+    }
+}
+
 /// Transport settings of one clip, read from its params.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TransportSettings {
@@ -89,6 +118,8 @@ pub struct TransportSettings {
     pub smpte: Option<SmpteFollow>,
     /// Overlap of [`PlayMode::LoopCrossfade`], seconds of file time.
     pub crossfade: f64,
+    /// In / out points ([`Trim`]); None = the whole file.
+    pub trim: Option<Trim>,
 }
 
 /// A clip following an SMPTE input: clip time = timecode − offset.
@@ -109,6 +140,7 @@ impl Default for TransportSettings {
             continue_away: true,
             smpte: None,
             crossfade: DEFAULT_CROSSFADE,
+            trim: None,
         }
     }
 }
@@ -153,6 +185,7 @@ impl TransportSettings {
                 Transport::BpmSync(_) => None,
             },
             crossfade: xf.as_ref().map_or(DEFAULT_CROSSFADE, |x| x.value),
+            trim: None,
         }
     }
 }
@@ -171,8 +204,12 @@ impl TransportSettings {
             }),
             _ => None,
         };
+        s.trim = clip.trim;
+        // BPM Sync fits the trimmed part, not the whole file, into its beats.
+        let file_s = clip.file_seconds();
+        let played_s = clip.trim.and_then(|t| t.span(file_s)).map_or(file_s, |(_, len)| len);
         match &clip.transport {
-            Some(Transport::BpmSync(t)) => s.speed *= bpm_rate(&t.controls, clip.file_seconds(), bpm),
+            Some(Transport::BpmSync(t)) => s.speed *= bpm_rate(&t.controls, played_s, bpm),
             Some(Transport::Timeline(t)) => s.speed *= timeline_rate(&t.controls, clip.file_seconds()),
             None => {}
         }
@@ -489,6 +526,21 @@ impl Playhead {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn trim_span_stays_in_the_file() {
+        let t = |start, end| Trim { start, end };
+        assert_eq!(t(2.0, 4.0).span(10.0), Some((2.0, 2.0)));
+        assert_eq!(t(0.0, 10.0).span(10.0), None);
+        assert_eq!(t(-1.0, 20.0).span(10.0), None);
+        let near = |a: Option<(f64, f64)>, b: (f64, f64)| {
+            a.is_some_and(|a| (a.0 - b.0).abs() < 1e-9 && (a.1 - b.1).abs() < 1e-9)
+        };
+        assert!(near(t(4.0, 4.0).span(10.0), (4.0, MIN_TRIM)));
+        assert!(near(t(10.0, 12.0).span(10.0), (10.0 - MIN_TRIM, MIN_TRIM)));
+        assert_eq!(t(2.0, 4.0).span(0.0), None);
+        assert_eq!(t(f64::NAN, 4.0).span(10.0), None);
+    }
+
     use super::*;
 
     const F: f64 = 0.1; // 10 fps
@@ -903,6 +955,7 @@ mod tests {
                 continue_away: false,
                 smpte: None,
                 crossfade: DEFAULT_CROSSFADE,
+                trim: None,
             }
         );
     }

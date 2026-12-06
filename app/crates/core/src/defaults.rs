@@ -417,6 +417,7 @@ impl Clip {
             thumbnail: None,
             autopilot: None,
             cues: Vec::new(),
+            trim: None,
         }
     }
 }

@@ -243,6 +243,10 @@ pub struct Clip {
     /// Cue points (seconds within the file), sorted.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub cues: Vec<crate::cues::Cue>,
+    /// In / out points: the part of the file that plays (not in the REST
+    /// schema). None = the whole file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trim: Option<crate::transport::Trim>,
 }
 
 impl Clip {

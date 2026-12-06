@@ -830,6 +830,15 @@ impl LavmfxApp {
             }
             app.select_only((0, 0));
         }
+        // Debug: `LAVMFX_SCREENSHOT_TRIM=1` sets in / out points on clip 1
+        // (1 s to 4 s) and selects it.
+        if std::env::var_os("LAVMFX_SCREENSHOT").is_some()
+            && std::env::var_os("LAVMFX_SCREENSHOT_TRIM").is_some()
+            && let Some(c) = app.comp.layers.first_mut().and_then(|l| l.clips.first_mut())
+        {
+            c.trim = Some(lavmfx_core::transport::Trim { start: 1.0, end: 4.0 });
+            app.select_only((0, 0));
+        }
         // Debug: `LAVMFX_SCREENSHOT_STACK=1` stacks the files loaded on the
         // command line (one per layer) into layer 1's clip 1, selects and
         // plays it, zoomed out so the Clip panel's Stack section shows.
@@ -2993,7 +3002,8 @@ impl LavmfxApp {
                         }
                     });
                 });
-                if let Some(p) = timeline_bar(ui, pos, dur, pb.is_some(), &clip.cues) {
+                let trim_dur = if dur > 0.0 { dur } else { file_dur };
+                if let Some(p) = timeline_bar(ui, pos, trim_dur, pb.is_some(), &clip.cues, &mut clip.trim) {
                     action = Some(ClipAction::Scrub(p.0, p.1));
                 }
                 let cue_addr = format!("/composition/layers/{}/clips/{}", li + 1, ci + 1);
@@ -5844,7 +5854,9 @@ fn timeline_bar(
     dur: f64,
     enabled: bool,
     cues: &[lavmfx_core::cues::Cue],
+    trim: &mut Option<lavmfx_core::transport::Trim>,
 ) -> Option<(f64, bool)> {
+    use lavmfx_core::transport::{MIN_TRIM, Trim};
     let w = ui.available_width();
     let sense = if enabled {
         egui::Sense::click_and_drag()
@@ -5859,14 +5871,77 @@ fn timeline_bar(
         pos2(rect.right() - 6.0, rect.bottom() - 5.0),
     );
     p.rect_filled(track, 2.0, theme::cur().button);
-    // In / out ends.
-    for (x, dir) in [(track.left(), 1.0f32), (track.right(), -1.0)] {
+    // In / out points: handles at the ends of the part that plays; drag
+    // to trim, double-click to reset. The part outside is left dim.
+    let span = trim.and_then(|t| t.span(dur)).unwrap_or((0.0, dur.max(0.0)));
+    let x_of = |t: f64| {
+        if dur > 0.0 {
+            track.left() + (t / dur).clamp(0.0, 1.0) as f32 * track.width()
+        } else {
+            track.left()
+        }
+    };
+    let (in_x, out_x) = (x_of(span.0), x_of(span.0 + span.1));
+    if span.1 < dur {
+        p.rect_filled(
+            egui::Rect::from_x_y_ranges(in_x..=out_x, track.y_range()),
+            2.0,
+            accent.gamma_multiply(0.45),
+        );
+    }
+    let mut handles = [(in_x, 1.0f32, "in"), (out_x, -1.0, "out")].map(|(x, dir, which)| {
+        let hit = egui::Rect::from_center_size(pos2(x + 3.0 * dir, track.center().y), vec2(14.0, 20.0));
+        let id = ui.make_persistent_id(("trim-handle", which));
+        let r = if dur > 0.0 {
+            ui.interact(hit, id, egui::Sense::click_and_drag())
+                .on_hover_cursor(egui::CursorIcon::ResizeHorizontal)
+                .on_hover_text(if dir > 0.0 {
+                    "In point: drag to trim the start (double-click: the file's start)"
+                } else {
+                    "Out point: drag to trim the end (double-click: the file's end)"
+                })
+        } else {
+            ui.interact(hit, id, egui::Sense::hover())
+        };
+        (x, dir, r)
+    });
+    for (x, dir, r) in &handles {
         let y = track.center().y;
+        let s = if r.hovered() || r.dragged() { 1.35 } else { 1.0 };
         p.add(egui::Shape::convex_polygon(
-            vec![pos2(x, y - 6.0), pos2(x + 6.0 * dir, y + 4.0), pos2(x, y + 4.0)],
+            vec![
+                pos2(*x, y - 6.0 * s),
+                pos2(*x + 6.0 * s * dir, y + 4.0 * s),
+                pos2(*x, y + 4.0 * s),
+            ],
             accent,
             egui::Stroke::NONE,
         ));
+    }
+    if dur > 0.0 {
+        let (mut start, mut end) = (span.0, span.0 + span.1);
+        let t_at = |px: f32| ((px - track.left()) / track.width()).clamp(0.0, 1.0) as f64 * dur;
+        let min = MIN_TRIM.min(dur);
+        let mut changed = false;
+        let [(_, _, rin), (_, _, rout)] = &mut handles;
+        if rin.double_clicked() {
+            (start, changed) = (0.0, true);
+        } else if rin.dragged()
+            && let Some(pp) = rin.interact_pointer_pos()
+        {
+            (start, changed) = (t_at(pp.x).min(end - min).max(0.0), true);
+        }
+        if rout.double_clicked() {
+            (end, changed) = (dur, true);
+        } else if rout.dragged()
+            && let Some(pp) = rout.interact_pointer_pos()
+        {
+            (end, changed) = (t_at(pp.x).max(start + min).min(dur), true);
+        }
+        if changed {
+            let t = Trim { start, end };
+            *trim = t.span(dur).map(|_| t);
+        }
     }
     let frac = if dur > 0.0 {
         (pos / dur).clamp(0.0, 1.0) as f32

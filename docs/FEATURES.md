@@ -34,6 +34,10 @@ Status words used below:
 - **Cue points** in a clip: named marks on the timeline. You can jump to the
   previous or next mark, set a mark at the playhead, and learn marks to MIDI,
   keys, OSC, REST and MCP. *new*
+- **In / out points** in a clip: drag the handles at the ends of the Transport
+  bar to play only part of the file; every play mode stays inside them, and
+  BPM Sync fits that part into its beats. Double-click a handle to reset it.
+  *new*
 - **Folder clip**: plays every file in a folder, ordered by name (natural
   order), date or random. It watches the folder, so new files join while it
   plays. Prev / Next buttons skip files. *new*

@@ -89,6 +89,12 @@ When a check needs sound, start at a low volume.
   - Add, jump to, rename and move cue points.
   - Jump while the clip plays backward or is paused.
   - On a clip that isn't playing, a jump starts it at that cue.
+- **In / out points** (Clip › Transport, the handles at the bar's ends):
+  - Drag both in while the clip plays: Loop, Bounce, Play Once, Random and
+    backward play stay between them; the sound follows.
+  - BPM Sync: the trimmed part fills the beats.
+  - Save, reopen, undo; double-click a handle to reset it.
+  - Loop Crossfade on a trimmed clip loops without the crossfade.
 - **Live fixture channels** (Advanced Output › DMX fixture › Live Channels):
   with a real fixture that has plain channels (dimmer, strobe, pan / tilt),
   move them from the sliders, a timeline lane and a parameter cue, and check
