@@ -114,6 +114,9 @@ Status words used below:
   are made by hand on a map. They step on the beat, by time, on FFT hits or
   by button. Six effects play them: Sequencer, Wipe, Runner, Tiles, Sample and
   Delay. *built; being tuned*
+  - **Cycle**: an effect can step through the saved sequences; its
+    Cycle Pos picks one, and can be driven like any parameter
+    (timeline, BPM, beat, FFT), put on a timeline lane or in a cue. *new*
 
 ## DMX and pixel mapping
 

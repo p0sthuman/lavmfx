@@ -121,7 +121,7 @@ impl LavmfxApp {
                 let steps = chase::effect_steps(&self.comp.chase, e, &infos);
                 let runner = self.chase.runners.entry(e.id).or_default();
                 let mut v = runner.frame(&p, &steps, n, &tick, Presses::of(e, &fired));
-                live.entry(chase::effect_sequence(e).to_owned())
+                live.entry(chase::effect_sequence(&self.comp.chase, e).to_owned())
                     .or_insert_with(|| v.iter().map(|x| x[0]).collect());
                 if log::log_enabled!(log::Level::Debug) {
                     // `RUST_LOG=lavmfx::app::chase_ui=debug`: what each chase lights, when it changes.
@@ -131,7 +131,7 @@ impl LavmfxApp {
                         log::debug!(
                             "chase {} ({}, {}): beat {:.2} · {:.2} s · lit {:?}",
                             e.id,
-                            chase::effect_sequence(e),
+                            chase::effect_sequence(&self.comp.chase, e),
                             if p.on_outputs(&infos) { "output" } else { "input" },
                             tick.beats,
                             tick.seconds,

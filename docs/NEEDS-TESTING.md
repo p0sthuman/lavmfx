@@ -108,6 +108,10 @@ When a check needs sound, start at a low volume.
 - **Wheel on horizontal scroll bars:** with the pointer on the bottom scroll
   bar of the clip grid or a panel, the wheel scrolls sideways. Also with a
   touchpad.
+- **Slice Chase › Cycle:** save three or more sequences, turn Cycle on
+  in a chase effect and drive Cycle Pos (P menu ›
+  Timeline over 16 beats, or BPM / Beat / FFT): the effect steps through
+  the sequences. Older compositions open with the two new parameters off.
 - **Show timeline** (View › Panels › Timeline):
   - Build a show of a few minutes from files, grid clips and generators on
     two or three tracks, with fades and overlaps; save, reopen and play it.
