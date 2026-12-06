@@ -464,7 +464,7 @@ impl LavmfxApp {
                             app.comp.add_effect(FxTarget::Composition, name.trim(), None);
                         }
                     }
-                    // Debug: `LAVMFX_SCREENSHOT_AO=input|output|points|masks|inmask|bezier|shapes|shapes-input` opens the
+                    // Debug: `LAVMFX_SCREENSHOT_AO=input|output|points|handles|masks|inmask|bezier|shapes|shapes-input` opens the
                     // Advanced Output editor embedded in the main window, with a
                     // corner-pinned + warped second slice. Use a scratch
                     // XDG_CONFIG_HOME: the setup is saved.

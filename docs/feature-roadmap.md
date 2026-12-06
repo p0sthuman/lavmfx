@@ -72,7 +72,7 @@ hardware). Ask, record the answer under the step, then go.
 
 ### 11. Bezier masks and mesh warp
 - [x] (2026-12-06, `feat/11a-bezier-masks`; `core::bezier_mask` (`BezierMask` anchors + handles, Add / Subtract, feather; `feather_mesh` = triangulated shape at coverage 1 + outward ring to 0), `Slice::bezier_masks`; render `ScreenOp::MaskKey` draws coverage into the key texture (max / min blending), the slice reads it as alpha; Input tab › Bezier Masks rows + canvas editing of anchors / handles) 11a Bezier masks per slice (several, feather) (`crates/render/src/slices.rs`, `screens_ui`). Render test via `test_gpu::gpu()`.
-- [ ] 11b Bezier mesh warp (any grid size, curved handles) on output slices.
+- [x] (2026-12-06, `feat/11b-bezier-warp`; `PointMode::Handles` + `Warp::handles` (per point a row / column handle, mirrored; bicubic Bezier patch per cell, zero twist), started from the Catmull-Rom tangents so the shape doesn't jump; `Warp::reset`; Edit Points shows and drags the picked points' handles (`Grab::WarpHandle`); grid sizes up to 32 × 32 as before) 11b Bezier mesh warp (any grid size, curved handles) on output slices.
 
 ### 12. Stackable clips
 - [ ] Several media in one slot played in turn (a playlist clip; can share 6's playback code). Model + autopilot pass rules + UI.

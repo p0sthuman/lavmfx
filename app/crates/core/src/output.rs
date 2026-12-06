@@ -134,6 +134,9 @@ pub enum PointMode {
     Linear,
     /// Smooth curves through the grid points.
     Bezier,
+    /// Curves shaped by a pair of handles at every grid point (along the
+    /// rows and along the columns; each mirrored to the other side).
+    Handles,
 }
 
 /// Warp grid in slice space: `cols × rows` points, row-major, top row first.
@@ -145,6 +148,11 @@ pub struct Warp {
     pub cols: usize,
     pub rows: usize,
     pub points: Vec<Pt>,
+    /// Handles mode: per point, the handle along the row (towards the next
+    /// column) and along the column (towards the next row), as offsets in
+    /// slice space; the opposite handles mirror them.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub handles: Vec<[Pt; 2]>,
 }
 
 impl Default for Warp {
@@ -167,7 +175,43 @@ impl Warp {
             cols,
             rows,
             points,
+            handles: Vec::new(),
         }
+    }
+
+    /// Back to the even grid, same size and mode.
+    pub fn reset(&mut self) {
+        let mode = self.mode;
+        *self = Self::identity(self.cols, self.rows);
+        self.mode = mode;
+        if mode == PointMode::Handles {
+            self.ensure_handles();
+        }
+    }
+
+    /// Handles matching the smooth (Bezier) curves of the current points,
+    /// when there are none for this grid yet.
+    pub fn ensure_handles(&mut self) {
+        if self.handles.len() != self.points.len() {
+            self.handles = (0..self.points.len()).map(|i| self.smooth_handles(i)).collect();
+        }
+    }
+
+    /// Handles that give the Catmull-Rom curve through point `i`'s neighbours.
+    fn smooth_handles(&self, i: usize) -> [Pt; 2] {
+        let (c, r) = ((i % self.cols) as isize, (i / self.cols) as isize);
+        let t = |a: Pt, b: Pt| [(b[0] - a[0]) / 6.0, (b[1] - a[1]) / 6.0];
+        [
+            t(self.extrap(c - 1, r), self.extrap(c + 1, r)),
+            t(self.extrap(c, r - 1), self.extrap(c, r + 1)),
+        ]
+    }
+
+    fn handles_at(&self, c: isize, r: isize) -> [Pt; 2] {
+        let c = c.clamp(0, self.cols as isize - 1) as usize;
+        let r = r.clamp(0, self.rows as isize - 1) as usize;
+        let i = r * self.cols + c;
+        self.handles.get(i).copied().unwrap_or_else(|| self.smooth_handles(i))
     }
 
     /// "Subdivisions X / Y": extra points between the corners.
@@ -190,6 +234,10 @@ impl Warp {
         self.cols = cols;
         self.rows = rows;
         self.points = points;
+        self.handles.clear();
+        if self.mode == PointMode::Handles {
+            self.ensure_handles();
+        }
     }
 
     pub fn is_identity(&self) -> bool {
@@ -235,6 +283,41 @@ impl Warp {
                     catmull(p(cx - 1), p(cx), p(cx + 1), p(cx + 2), tx)
                 };
                 catmull(row(cy - 1), row(cy), row(cy + 1), row(cy + 2), ty)
+            }
+            PointMode::Handles => {
+                // Bicubic Bezier patch: the cell's corners, their handles
+                // pointing into the cell, and inner points = corner + both
+                // handles (no twist).
+                let add = |a: Pt, b: Pt, k: f32| [a[0] + b[0] * k, a[1] + b[1] * k];
+                let corner = |c: isize, r: isize, su: f32, sv: f32| {
+                    let p = self.at(c, r);
+                    let [hu, hv] = self.handles_at(c, r);
+                    [p, add(p, hu, su), add(p, hv, sv), add(add(p, hu, su), hv, sv)]
+                };
+                let [p00, u00, v00, w00] = corner(cx, cy, 1.0, 1.0);
+                let [p10, u10, v10, w10] = corner(cx + 1, cy, -1.0, 1.0);
+                let [p01, u01, v01, w01] = corner(cx, cy + 1, 1.0, -1.0);
+                let [p11, u11, v11, w11] = corner(cx + 1, cy + 1, -1.0, -1.0);
+                let net = [
+                    [p00, u00, u10, p10],
+                    [v00, w00, w10, v10],
+                    [v01, w01, w11, v11],
+                    [p01, u01, u11, p11],
+                ];
+                let b = |t: f32| {
+                    let u = 1.0 - t;
+                    [u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t]
+                };
+                let (bu, bv) = (b(tx), b(ty));
+                let mut out = [0.0f32; 2];
+                for (j, row) in net.iter().enumerate() {
+                    for (k, q) in row.iter().enumerate() {
+                        let w = bv[j] * bu[k];
+                        out[0] += q[0] * w;
+                        out[1] += q[1] * w;
+                    }
+                }
+                out
             }
         }
     }
@@ -1243,9 +1326,13 @@ mod tests {
 
     #[test]
     fn warp_identity_and_resample() {
-        for mode in [PointMode::Linear, PointMode::Bezier] {
+        for mode in [PointMode::Linear, PointMode::Bezier, PointMode::Handles] {
             let mut w = Warp::identity(4, 3);
             w.mode = mode;
+            if mode == PointMode::Handles {
+                w.ensure_handles();
+                assert_eq!(w.handles.len(), 12);
+            }
             for (u, v) in [(0.0, 0.0), (0.37, 0.81), (1.0, 1.0), (0.5, 0.5)] {
                 assert!(close(w.eval(u, v), [u, v]), "{mode:?} {u},{v}");
             }
@@ -1270,6 +1357,37 @@ mod tests {
         w.mode = PointMode::Bezier;
         let bez = w.eval(0.25, 0.5);
         assert!(!close(lin, bez));
+    }
+
+    #[test]
+    fn warp_handles_follow_the_smooth_curve_and_bend_it() {
+        let mut w = Warp::identity(3, 3);
+        w.points[4] = [0.6, 0.4];
+        w.points[1] = [0.5, 0.1];
+        w.mode = PointMode::Bezier;
+        let smooth: Vec<Pt> = (0..=8).map(|k| w.eval(k as f32 / 8.0, 0.0)).collect();
+        w.mode = PointMode::Handles;
+        w.ensure_handles();
+        // Along the grid lines the handles start as the smooth curve.
+        for (k, p) in smooth.iter().enumerate() {
+            assert!(close(w.eval(k as f32 / 8.0, 0.0), *p), "{k}");
+        }
+        assert!(close(w.eval(0.5, 0.5), [0.6, 0.4]), "still through the points");
+        // Pulling the top middle point's row handle up bends the top edge.
+        let before = w.eval(0.25, 0.0);
+        w.handles[1][0] = [0.3, 0.0];
+        let after = w.eval(0.25, 0.0);
+        assert!(!close(before, after));
+        assert!(close(w.eval(0.5, 0.0), [0.5, 0.1]), "the point itself stays");
+        // Saved and loaded with the handles; older files have none.
+        let back: Warp = serde_json::from_str(&serde_json::to_string(&w).unwrap()).unwrap();
+        assert_eq!(back, w);
+        let old: Warp =
+            serde_json::from_str(r#"{"mode":"Bezier","cols":2,"rows":2,"points":[[0,0],[1,0],[0,1],[1,1]]}"#).unwrap();
+        assert!(old.handles.is_empty());
+        // Resampling recomputes them.
+        w.set_subdivisions(2, 2);
+        assert_eq!(w.handles.len(), 16);
     }
 
     #[test]

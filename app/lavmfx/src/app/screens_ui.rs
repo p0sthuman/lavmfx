@@ -50,6 +50,9 @@ enum Grab {
     Poly(usize),
     /// Move the whole mask / polygon.
     PolyMove,
+    /// Warp handle of grid point `.0` (Handles mode): 0 / 1 along the row
+    /// (+ / −), 2 / 3 along the column (+ / −).
+    WarpHandle(usize, usize),
 }
 
 /// What the point handles edit besides the slice quad.
@@ -1387,10 +1390,7 @@ impl LavmfxApp {
             }
             (Some(li), "dup") => ed.slice = Some(setup.duplicate_slice(si, li)),
             (Some(li), "reset") => {
-                let w = &mut setup.screens[si].slices[li].warp;
-                let mode = w.mode;
-                *w = Warp::identity(w.cols, w.rows);
-                w.mode = mode;
+                setup.screens[si].slices[li].warp.reset();
             }
             (Some(li), "delete") => {
                 setup.screens[si].slices.remove(li);
@@ -1693,6 +1693,27 @@ impl LavmfxApp {
                         handles.push((Grab::Point(i), to(h.apply(pt))));
                     }
                 }
+                // Handles mode: the picked points' handles (the ones into the grid).
+                if w.mode == PointMode::Handles && w.handles.len() == w.points.len() {
+                    for g in &ed.points {
+                        let Some(i) = grid_index(w, *g) else { continue };
+                        let (c, r) = (i % w.cols, i / w.cols);
+                        for k in 0..4 {
+                            let inside = match k {
+                                0 => c + 1 < w.cols,
+                                1 => c > 0,
+                                2 => r + 1 < w.rows,
+                                _ => r > 0,
+                            };
+                            if !inside {
+                                continue;
+                            }
+                            let tip = to(h.apply(handle_tip(w, i, k)));
+                            p.line_segment([to(h.apply(w.points[i])), tip], Stroke::new(1.0, pal.accent));
+                            handles.push((Grab::WarpHandle(i, k), tip));
+                        }
+                    }
+                }
             } else {
                 for i in 0..4 {
                     let (a, b) = (q[i], q[(i + 1) % 4]);
@@ -1896,7 +1917,10 @@ impl LavmfxApp {
             && !ed.pan_tool
             && let Some(m) = press_at.filter(|m| area.contains(*m))
         {
-            match nearest_handle(m).filter(|g| pickable(g)) {
+            let near = nearest_handle(m);
+            match near.filter(|g| pickable(g)) {
+                // A warp handle is dragged, not picked: the selection stays.
+                _ if matches!(near, Some(Grab::WarpHandle(..))) => {}
                 Some(h) if add => {
                     if let Some(i) = ed.points.iter().position(|g| *g == h) {
                         ed.points.remove(i);
@@ -2149,6 +2173,20 @@ impl LavmfxApp {
                                 mark = mk;
                                 move_points(sl, &start_sl, &ed.points, [c[0] - a0[0], c[1] - a0[1]]);
                                 q = sl.output;
+                            }
+                            Grab::WarpHandle(i, k) => {
+                                let start_sl = ed.grab_slice.clone().unwrap_or_else(|| sl.clone());
+                                let mut w0 = start_sl.warp.clone();
+                                w0.ensure_handles();
+                                let h0 = Homography::square_to_quad(&start_sl.output);
+                                if let (Some(inv), true) = (h0.inverse(), i < w0.points.len()) {
+                                    let tip0 = h0.apply(handle_tip(&w0, i, k));
+                                    let tip = inv.apply([tip0[0] + d[0], tip0[1] + d[1]]);
+                                    let at = w0.points[i];
+                                    let sign = if k.is_multiple_of(2) { 1.0 } else { -1.0 };
+                                    sl.warp.ensure_handles();
+                                    sl.warp.handles[i][k / 2] = [(tip[0] - at[0]) * sign, (tip[1] - at[1]) * sign];
+                                }
                             }
                             Grab::Move => {
                                 let (d, mk) = match &snap {
@@ -2690,6 +2728,25 @@ fn box_map(from: &[Pt; 4], to: &[Pt; 4], p: Pt) -> Pt {
         [to[3][0] - to[0][0], to[3][1] - to[0][1]],
     );
     [o2[0] + a * u2[0] + b * v2[0], o2[1] + a * u2[1] + b * v2[1]]
+}
+
+/// Warp grid index of a picked `Corner` / `Point`.
+fn grid_index(w: &Warp, g: Grab) -> Option<usize> {
+    let (c, r) = (w.cols, w.rows);
+    match g {
+        Grab::Point(i) => Some(i),
+        Grab::Corner(k) => [0, c - 1, c * r - 1, (r - 1) * c].get(k).copied(),
+        _ => None,
+    }
+    .filter(|&i| i < w.points.len())
+}
+
+/// Slice-space tip of warp handle `k` of point `i` (see `Grab::WarpHandle`).
+fn handle_tip(w: &Warp, i: usize, k: usize) -> Pt {
+    let at = w.points[i];
+    let h = w.handles.get(i).map_or([0.0, 0.0], |h| h[k / 2]);
+    let s = if k.is_multiple_of(2) { 1.0 } else { -1.0 };
+    [at[0] + h[0] * s, at[1] + h[1] * s]
 }
 
 /// Screen position of a control point (`Corner` / `Point`).
@@ -3268,6 +3325,16 @@ fn slice_props(
                 ui.label("Point Mode");
                 ch |= ui.selectable_value(&mut w.mode, PointMode::Linear, "Linear").changed();
                 ch |= ui.selectable_value(&mut w.mode, PointMode::Bezier, "Bezier").changed();
+                if ui
+                    .selectable_value(&mut w.mode, PointMode::Handles, "Handles")
+                    .on_hover_text(
+                        "Curves with a handle pair at every point: pick points to show and drag their handles",
+                    )
+                    .changed()
+                {
+                    w.ensure_handles();
+                    ch = true;
+                }
             });
             let (sx, sy) = w.subdivisions();
             let (mut fx, mut fy) = (sx as f32, sy as f32);
@@ -3278,9 +3345,7 @@ fn slice_props(
                 ch = true;
             }
             if ui.button("Reset Warp").clicked() {
-                let mode = w.mode;
-                *w = Warp::identity(w.cols, w.rows);
-                w.mode = mode;
+                w.reset();
                 ch = true;
             }
         });
@@ -3445,6 +3510,15 @@ impl LavmfxApp {
             }
             return;
         }
+        if tab == "handles" {
+            // Slice 2: a 3 × 3 warp in Handles mode, one point moved, one handle pulled.
+            let w = &mut setup.screens[0].slices[1].warp;
+            w.set_subdivisions(1, 1);
+            w.mode = PointMode::Handles;
+            w.points[4] = [0.6, 0.45];
+            w.ensure_handles();
+            w.handles[4][0] = [0.35, -0.1];
+        }
         if tab == "bezier" {
             // Slice 2: an ellipse mask and a feathered Cut rectangle, the ellipse being edited.
             use lavmfx_core::bezier_mask::{BezierMask, MaskMode};
@@ -3477,7 +3551,7 @@ impl LavmfxApp {
             } else {
                 Tab::Output
             };
-            ed.mode = if tab == "points" {
+            ed.mode = if tab == "points" || tab == "handles" {
                 OutMode::Points
             } else {
                 OutMode::Transform
@@ -3485,6 +3559,10 @@ impl LavmfxApp {
             ed.grid = if tab == "output" { 8 } else { 0 };
             if tab == "points" {
                 ed.points = vec![Grab::Corner(1), Grab::Point(4)];
+                ed.points_of = Some((0, 1, false));
+            }
+            if tab == "handles" {
+                ed.points = vec![Grab::Point(4)];
                 ed.points_of = Some((0, 1, false));
             }
         }

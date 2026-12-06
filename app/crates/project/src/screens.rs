@@ -141,6 +141,7 @@ fn slice(n: Node, id: u64) -> Slice {
                 cols,
                 rows,
                 points: pts.iter().map(|p| [(p[0] - lo[0]) / w, (p[1] - lo[1]) / h]).collect(),
+                handles: Vec::new(),
             };
             if !warp.is_identity() {
                 s.warp = warp;
