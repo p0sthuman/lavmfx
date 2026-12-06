@@ -412,6 +412,7 @@ impl LavmfxApp {
                 }
             }
             Action::Resync => self.resync(),
+            Action::RecallCue(t) => self.step_cue(t),
             Action::JumpCue { layer, column, cue } => self.jump_cue(layer, column, cue),
             Action::SetCue { layer, column, cue } => self.set_cue_here(layer, column, cue),
         }

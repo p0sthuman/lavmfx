@@ -95,6 +95,9 @@ pub enum Action {
         column: Option<usize>,
         cue: CueTarget,
     },
+    /// Recall a show cue (`/composition/cuelist/…`): cue n, or GO / back
+    /// through the list.
+    RecallCue(CueTarget),
     /// Set cue `cue` at the playhead (None, or past the last: a new one).
     SetCue {
         layer: usize,
@@ -207,6 +210,9 @@ fn action(segs: &[&str]) -> Option<Action> {
         ["selectnextdeck"] => SelectNextDeck,
         ["tempocontroller", "tempotap"] => TempoTap,
         ["tempocontroller", "resync"] => Resync,
+        ["cuelist", "go"] => RecallCue(CueTarget::Next),
+        ["cuelist", "back"] => RecallCue(CueTarget::Prev),
+        ["cuelist", n, "go"] => RecallCue(CueTarget::Index(index(n)?)),
         ["columns", n, "connect"] => ConnectColumn(index(n)?),
         ["decks", n, "select"] => SelectDeck(index(n)?),
         ["layers", n, "select"] => SelectLayer(index(n)?),
@@ -460,6 +466,7 @@ pub fn owner_json(comp: &Composition, sel: &Selection, address: &str) -> Option<
         ["columns", c] => serde_json::to_value(comp.columns.get(index(c)?)?).ok()?,
         ["decks", d] => serde_json::to_value(comp.decks.get(index(d)?)?).ok()?,
         ["layergroups" | "groups", g] => serde_json::to_value(comp.layergroups.get(index(g)?)?).ok()?,
+        ["cuelist"] => serde_json::to_value(&comp.cuelist).ok()?,
         _ => return None,
     };
     if let Some(m) = v.as_object_mut() {
@@ -1114,6 +1121,35 @@ mod tests {
         );
         assert_eq!(a(&mut c, "/composition/nonsense", Value::Trigger), Outcome::Unknown);
         assert_eq!(a(&mut c, "/other/thing", Value::Trigger), Outcome::Unknown);
+    }
+
+    #[test]
+    fn show_cue_commands() {
+        let mut c = Composition::new("T", 1, 1);
+        let s = sel();
+        let mut a = |p: &str, v: Value| apply(&mut c, &s, p, &v);
+        assert_eq!(
+            a("/composition/cuelist/go", Value::Trigger),
+            Outcome::Action(Action::RecallCue(CueTarget::Next))
+        );
+        assert_eq!(
+            a("/composition/cuelist/back", Value::Int(1)),
+            Outcome::Action(Action::RecallCue(CueTarget::Prev))
+        );
+        assert_eq!(
+            a("/composition/cuelist/3/go", Value::Float(1.0)),
+            Outcome::Action(Action::RecallCue(CueTarget::Index(2)))
+        );
+        assert_eq!(
+            a("/composition/cuelist/go", Value::Bool(false)),
+            Outcome::Ignored,
+            "a release"
+        );
+        assert_eq!(a("/composition/cuelist/0/go", Value::Trigger), Outcome::Unknown);
+        let mut c = Composition::new("T", 1, 1);
+        c.cuelist.add(Vec::new());
+        let j = owner_json(&c, &s, "/composition/cuelist").unwrap();
+        assert_eq!(j["cues"][0]["name"], "Cue 1");
     }
 
     #[test]

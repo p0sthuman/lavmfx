@@ -89,6 +89,26 @@ impl LavmfxApp {
         self.status = format!("Cue: {}", cue.name);
     }
 
+    /// Recall cue n, or the next / previous after the last one recalled
+    /// (GO with none recalled yet: the first).
+    pub(super) fn step_cue(&mut self, t: lavmfx_core::control::CueTarget) {
+        use lavmfx_core::control::CueTarget;
+        let n = self.comp.cuelist.cues.len();
+        let cur = self.cue_state.current.and_then(|id| self.comp.cuelist.index_of(id));
+        let i = match (t, cur) {
+            (CueTarget::Index(i), _) => Some(i),
+            (CueTarget::Next, None) => Some(0),
+            (CueTarget::Next, Some(c)) => Some(c + 1),
+            (CueTarget::Prev, Some(c)) => c.checked_sub(1),
+            (CueTarget::Prev, None) => None,
+        };
+        match i.filter(|&i| i < n) {
+            Some(i) => self.recall_cue(i),
+            None if n == 0 => self.status = "The cue list is empty".into(),
+            None => self.status = "No cue there (end of the cue list)".into(),
+        }
+    }
+
     fn arm_cue(&mut self, id: Option<u64>) {
         self.cue_state.armed = id;
         self.cue_state.rec_base = None;
@@ -98,6 +118,22 @@ impl LavmfxApp {
     pub(super) fn cues_panel(&mut self, ui: &mut egui::Ui) {
         let pal = super::theme::pal(ui);
         ui.horizontal(|ui| {
+            use super::shortcuts::{LearnTarget, learn_target};
+            let back = ui
+                .button("Back")
+                .on_hover_text("Recall the cue before the last one recalled");
+            learn_target(ui, back.rect, LearnTarget::Address("/composition/cuelist/back".into()));
+            if back.clicked() {
+                self.step_cue(lavmfx_core::control::CueTarget::Prev);
+            }
+            let go = ui
+                .button(RichText::new("GO ▶").strong())
+                .on_hover_text("Recall the next cue (the first when none was recalled yet)");
+            learn_target(ui, go.rect, LearnTarget::Address("/composition/cuelist/go".into()));
+            if go.clicked() {
+                self.step_cue(lavmfx_core::control::CueTarget::Next);
+            }
+            ui.separator();
             if ui
                 .button("+ Cue")
                 .on_hover_text("A new empty cue, armed: the edits you make now go into it")
@@ -166,7 +202,13 @@ impl LavmfxApp {
                         } else {
                             pal.button
                         });
-                        if ui.add(go_b).on_hover_text("Recall this cue").clicked() {
+                        let r = ui.add(go_b).on_hover_text("Recall this cue");
+                        super::shortcuts::learn_target(
+                            ui,
+                            r.rect,
+                            super::shortcuts::LearnTarget::Address(format!("/composition/cuelist/{}/go", i + 1)),
+                        );
+                        if r.clicked() {
                             go = Some(i);
                         }
                         let mut on = armed;
