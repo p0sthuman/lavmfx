@@ -127,6 +127,10 @@ When a check needs sound, start at a low volume.
   image viewer. Also try TGA, PSD, DDS and QOI files from different tools.
 - **Audio effects:** each of the six, on clip, layer, group and composition
   audio. Listen for clicks while you change values.
+- **Layer transitions into generators and effect clips:** with a
+  transition duration set, switching from a video to a generator (or an
+  effect clip) now fades the video out under it instead of cutting. Try
+  the different transition blend modes.
 - **Slice Chase:**
   - Every rule, the hand-made sequences and all six effects on a real slice
     wall.

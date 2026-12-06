@@ -850,9 +850,9 @@ impl Compositor {
                 open = Some((gi, 0, 0));
             }
             let Some(slot) = self.layers.get(i) else { continue };
-            let transition = d
-                .transition
-                .filter(|_| d.input == LayerInput::Frame && slot.prev.has_frame());
+            // Any input mixes from the outgoing clip's frame: a video can
+            // give way to a generator (Clear) or an effect clip (Below) too.
+            let transition = d.transition.filter(|_| slot.prev.has_frame());
             let has_input = d.input != LayerInput::Frame || slot.cur.has_frame();
             // A hidden layer (opacity 0, bypassed) is still rendered when a router or a
             // slice reads it; it just isn't mixed in.
@@ -1530,6 +1530,26 @@ mod tests {
             centre(&device, &queue, &comp, &[LayerDraw::default()]),
             [0, 0, 200]
         ));
+    }
+
+    #[test]
+    fn transition_into_a_generator_layer() {
+        // A generator draws on a cleared layer (no frame): the outgoing
+        // video still fades out under it.
+        let Some((device, queue)) = gpu() else { return };
+        let mut comp = Compositor::new(&device, 256, 128);
+        comp.set_layer_frame(&device, &queue, 0, &rgba(32, 16, [200, 0, 0, 255]));
+        comp.begin_transition(&device, 0);
+        let at = |progress| {
+            [LayerDraw {
+                input: LayerInput::Clear,
+                transition: Some(Transition { progress, blend: 0 }),
+                ..Default::default()
+            }]
+        };
+        assert!(close(centre(&device, &queue, &comp, &at(0.0)), [200, 0, 0]));
+        assert!(close(centre(&device, &queue, &comp, &at(0.5)), [100, 0, 0]));
+        assert!(close(centre(&device, &queue, &comp, &at(1.0)), [0, 0, 0]));
     }
 
     fn fx(kind: u32, params: &[f32]) -> EffectDraw {

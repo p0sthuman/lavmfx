@@ -828,8 +828,8 @@ impl LavmfxApp {
             app.prefs.appearance.scale = 0.62;
         }
         // Debug: `LAVMFX_SCREENSHOT_TIMELINE=1` builds a show from layer 1's
-        // first file (fading in over 0–2 s, to 4 s) followed by a Gradient
-        // (4–10 s) on a track for layer 1, a parameter-cue mark at 3 s that
+        // first file (fading in over 0–2 s, to 4 s) and a Gradient dissolving
+        // in over it (3–10 s, 1 s fade-in) on a track for layer 1, a parameter-cue mark at 3 s that
         // dims layer 1, and plays it. Layer 2 (no track) keeps its grid clip.
         // A number as the value starts everything that many seconds later.
         if std::env::var_os("LAVMFX_SCREENSHOT").is_some()
@@ -859,8 +859,9 @@ impl LavmfxApp {
                 t,
                 TlClip {
                     source: TlSource::Generator("Gradient".into()),
-                    start: 4.0 + later,
-                    length: 6.0,
+                    start: 3.0 + later,
+                    length: 7.0,
+                    fade_in: 1.0,
                     ..TlClip::default()
                 },
             );
@@ -1369,7 +1370,11 @@ impl LavmfxApp {
     /// `old` (the clip leaving layer `li`, or none) fades out over the
     /// layer's transition duration. Returns false when the layer has no
     /// transition (then `old` is just remembered for "Continue").
-    fn transition_out(&mut self, li: usize, old: Option<Playback>) -> bool {
+    fn transition_out(&mut self, li: usize, mut old: Option<Playback>) -> bool {
+        // Timeline clips: kept under the next one while they overlap, else cut.
+        if let Some(kept) = self.timeline_out(li, &mut old) {
+            return kept;
+        }
         let duration = self.comp.layers.get(li).map_or(0.0, |l| l.transition.duration.value);
         if duration <= 0.0 {
             if let Some(o) = &old {
@@ -2045,9 +2050,21 @@ impl LavmfxApp {
         let mut wants: Vec<crate::audio::Want> = Vec::new();
         for li in 0..self.playing.len() {
             let Some(m) = mix.get(li).copied() else { continue };
-            let progress = self.outgoing.get(li).and_then(Option::as_ref).map(|o| o.progress());
+            // Two overlapping timeline clips sound at their own gains (the
+            // earlier one under the later: what the later one leaves of it).
+            let tl_pair = self.tl_overlap(li).is_some();
+            let top_gain = self.playing[li].as_ref().map_or(1.0, |p| self.tl_run.gain(p.slot));
+            let progress = self
+                .outgoing
+                .get(li)
+                .and_then(Option::as_ref)
+                .map(|o| if tl_pair { top_gain } else { o.progress() });
             let parts = [
-                (self.playing[li].as_ref(), progress.unwrap_or(1.0), 0u64),
+                (
+                    self.playing[li].as_ref(),
+                    if tl_pair { 1.0 } else { progress.unwrap_or(1.0) },
+                    0u64,
+                ),
                 (
                     self.outgoing
                         .get(li)
@@ -2142,6 +2159,11 @@ impl LavmfxApp {
                 continue;
             }
             if let Some(pb) = &mut o.pb {
+                // A timeline clip under the next one: its position comes from the show time.
+                if let Some(t) = self.tl_run.source_time(pb.slot) {
+                    pb.settings.smpte = Some(lavmfx_core::transport::SmpteFollow { input: 0, offset: 0.0 });
+                    pb.smpte_time = Some(t);
+                }
                 match pb.tick(dt) {
                     Tick::Frame(f) => self
                         .compositor
@@ -2163,7 +2185,10 @@ impl LavmfxApp {
             .clip(s.deck, s.layer, s.col)
             .and_then(|c| c.video.as_ref())
             .map_or(1.0, |v| v.track.opacity.value as f32);
-        own * self.tl_run.gain(s)
+        match self.tl_overlap(li) {
+            Some((_, mix_opacity)) => own * mix_opacity,
+            None => own * self.tl_run.gain(s),
+        }
     }
 
     /// Bypassed layers (also via their group) and groups: slices with them as
@@ -2696,12 +2721,16 @@ impl LavmfxApp {
                     .and_then(lavmfx_core::Clip::blend_override)
                     .unwrap_or(m.blend),
                 transition: self
-                    .outgoing
-                    .get(li)
-                    .and_then(Option::as_ref)
-                    .map(|o| Transition {
-                        progress: o.progress(),
-                        blend: self.comp.layers[li].transition_mode(),
+                    .tl_overlap(li)
+                    .map(|(top, _)| Transition {
+                        progress: top,
+                        blend: 0, // Alpha
+                    })
+                    .or_else(|| {
+                        self.outgoing.get(li).and_then(Option::as_ref).map(|o| Transition {
+                            progress: o.progress(),
+                            blend: self.comp.layers[li].transition_mode(),
+                        })
                     })
                     .or_else(|| {
                         // Loop Crossfade: the clip's other end fades in over the overlap.
