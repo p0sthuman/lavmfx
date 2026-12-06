@@ -3,6 +3,80 @@
 What changed in each LAVMFX release. Downloads are on the
 [Releases](https://github.com/p0sthuman/lavmfx/releases) page.
 
+## 0.3.0 (pre-release)
+
+The biggest release so far: a show timeline, parameter cues, 3D object
+mapping, lasers and much more. Most of it is new, so please report what
+doesn't work ([NEEDS-TESTING.md](docs/NEEDS-TESTING.md) lists what to try).
+Everything the app can do is now listed in [FEATURES.md](docs/FEATURES.md).
+
+### Added
+
+- **Show timeline** (View › Panels › Timeline): files, grid clips and
+  generators on tracks against show time, each track playing on a layer.
+  Fades, dissolving overlaps, speed and in points per clip; move, trim and
+  split with snapping to beats, clip edges and cue points. Drag clips from
+  the grid or files from the file manager onto it. Cue marks recall
+  parameter cues; animation lanes move any parameter between keyframes
+  along curves. Time from its own clock, SMPTE timecode or the tempo clock
+  (Ableton Link), with a loop region. **Render…** writes the show to a movie
+  file frame by frame, with sound, never dropping a frame; **proxies** make
+  heavy shows smooth to edit. REST and MCP can build and play shows. See
+  [timeline.md](docs/timeline.md).
+- **Parameter cues**: a cue stores a look (any parameters) and recalls it
+  with a fade and a curve. REC records your edits into a cue, Base look
+  captures everything; Next / Back step through the list from the panel,
+  MIDI, keys, gamepad, OSC, REST or MCP; AUTO recalls cues every few bars
+  in order, reverse or at random.
+- **3D object mapping**: a slice shows an OBJ mesh textured with its input,
+  as the projector sees it, with hidden parts removed. Place the projector
+  by hand or calibrate it from 6+ points. See
+  [object-mapping.md](docs/object-mapping.md).
+- **Lasers**: export a screen's slice outlines as an ILDA `.ild` file, or
+  draw them live on Helios laser DACs over USB (Linux needs
+  `packaging/60-lavmfx-helios.rules`).
+- **Cue points** in clips: named marks to jump between, learnable to MIDI,
+  keys, OSC, REST and MCP.
+- **Folder clips** (every file in a folder, watched for new files) and
+  **stack clips** (a playlist in one slot), with Prev / Next.
+- **Loop Crossfade** play mode: the clip's end fades into its start, picture
+  and sound.
+- **Beat detection** on the audio input: a Beat drive, an estimated tempo,
+  and an option for the BPM to follow it. It locks onto music heard through
+  a laptop microphone. Autopilot can wait for a detected beat.
+- **Per-channel FFT**, and a **BPM Rate** drive (value follows the tempo).
+- **Scheduled playback**: open a composition, launch a column or stop at set
+  times and weekdays; import entries from an `.ics` calendar.
+- **OSC 1.0 address wildcards** (`*`, `?`, `[a-z]`, `{a,b}`), one undo step
+  per message, and **OSC Query** on the webserver port (mDNS announcement
+  optional, off by default).
+- **Game controller** learn: buttons, triggers as faders, sticks that nudge.
+- **Live fixture channels**: a fixture's plain DMX channels (dimmer, strobe,
+  pan / tilt…) are parameters you can move from OSC / MIDI / REST, cues and
+  timeline lanes.
+- **Art-Net timecode** as an SMPTE input.
+- **NDI HX** sources (H.264 / HEVC) as input.
+- **Bezier masks** on slices (add or cut, with feather), **Bezier warp**
+  handles, and **SVG import** of shapes as slices or masks.
+- More still formats: TGA, EXR, HDR, PSD, SGI, DDS, QOI and
+  PPM / PGM / PBM / PAM / PFM; a still lasts a set number of beats.
+- Status bar: CPU, GPU and RAM meters, and a warning when the app renders on
+  the integrated GPU while a faster one exists.
+
+### Changed
+
+- With the pointer on a horizontal scroll bar (clip grid, panels) the
+  mouse wheel scrolls sideways.
+- Autopilot counts loops × clip length and changes on the next bar; it
+  counts SMPTE-driven time too.
+- Dot Screen's Scale goes up to 2.
+- The external FFT panel fits a tall, narrow dock.
+
+### Fixed
+
+- Files dropped from the file manager land on the slot under the pointer
+  (on X11 they went to layer 1, over the clip there).
+
 ## 0.2.8 (pre-release)
 
 ### Changed
