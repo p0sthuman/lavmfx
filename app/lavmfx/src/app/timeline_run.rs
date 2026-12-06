@@ -385,6 +385,7 @@ impl LavmfxApp {
             self.playing[li] = Some(pb);
             return;
         }
+        let path = self.timeline_open_path(path);
         self.opening[li] = Some(Opening::spawn(path, slot, at.max(0.0), self.native_bc));
     }
 
@@ -412,6 +413,7 @@ impl LavmfxApp {
             return;
         }
         if let Ok((slot, path)) = self.timeline_file(li, n.clip) {
+            let path = self.timeline_open_path(path);
             let o = Opening::spawn(path, slot, n.source_time.max(0.0), self.native_bc);
             self.tl_run.ahead.insert(li, (slot.clip, o));
         }
@@ -449,9 +451,10 @@ impl LavmfxApp {
         if c.video.is_some() || c.audio.is_some() {
             return;
         }
+        // A proxy is named after its original.
+        let file = self.proxies.original(&info.path).unwrap_or(&info.path);
         let name = if c.name.value.is_empty() {
-            info.path
-                .file_stem()
+            file.file_stem()
                 .map(|s| s.to_string_lossy().into_owned())
                 .unwrap_or_default()
         } else {

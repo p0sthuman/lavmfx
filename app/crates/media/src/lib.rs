@@ -15,6 +15,7 @@ pub mod hap;
 pub mod live;
 pub mod ndi;
 mod player;
+pub mod proxy;
 pub mod record;
 pub mod share;
 

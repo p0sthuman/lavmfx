@@ -41,6 +41,7 @@ mod gpu_check;
 mod help;
 mod isf_host;
 mod preview;
+mod proxies;
 mod record_ui;
 mod render_ui;
 mod show_render;
@@ -237,6 +238,8 @@ pub struct LavmfxApp {
     tl_run: timeline_run::TimelineRun,
     /// Timeline › Render running.
     show_render: Option<show_render::ShowRender>,
+    /// Timeline proxies (PROXY, Make proxies).
+    proxies: proxies::Proxies,
     /// Timeline panel view (zoom, scroll, selection, drags).
     tl_view: timeline_ui::TimelineView,
     /// SMPTE 1 / 2 timecode inputs.
@@ -401,6 +404,7 @@ impl LavmfxApp {
             cue_state: Default::default(),
             tl_run: Default::default(),
             show_render: None,
+            proxies: Default::default(),
             tl_view: Default::default(),
             smpte: Default::default(),
             learn: None,
@@ -897,6 +901,12 @@ impl LavmfxApp {
             let lane = &mut app.comp.timeline.lanes[l];
             lane.add_key(2.0 + later, CueValue::Float(1.0), Curve::Linear);
             lane.add_key(6.0 + later, CueValue::Float(0.2), Curve::Smooth);
+            // `LAVMFX_SCREENSHOT_PROXY=1` makes the show's proxies and turns PROXY on.
+            if std::env::var_os("LAVMFX_SCREENSHOT_PROXY").is_some() {
+                app.make_timeline_proxies();
+                app.proxies.on = true;
+                log::info!("{}", app.status);
+            }
             // `LAVMFX_SCREENSHOT_RENDER_SHOW=1` renders the show instead of playing it.
             if std::env::var_os("LAVMFX_SCREENSHOT_RENDER_SHOW").is_some() {
                 app.start_show_render();
@@ -5105,6 +5115,7 @@ impl eframe::App for LavmfxApp {
         );
         self.tick_recording();
         self.tick_show_render(&ctx);
+        self.tick_proxies();
         self.tick_render();
         self.tick_dmx();
         prof::mark("recording/render/dmx");
