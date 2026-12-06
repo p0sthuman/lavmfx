@@ -573,7 +573,12 @@ impl LavmfxApp {
                 continue;
             };
             let due = due_with_overlap(due, loops, pb.overlap_secs());
-            if pb.played < due {
+            // A folder clip: Loops counts passes through the folder.
+            let done = match pb.folder_passes() {
+                Some(passes) => passes >= loops,
+                None => pb.played >= due,
+            };
+            if !done {
                 continue;
             }
             let filled: Vec<usize> = layer

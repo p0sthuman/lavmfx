@@ -169,7 +169,7 @@ fn main() -> eframe::Result {
 
     prefer_x11_for_drag_and_drop();
 
-    // Usage: lavmfx [--output] [composition.lavmfx | video files…]
+    // Usage: lavmfx [--output] [composition.lavmfx | video files / folders…]
     // Several videos go one per layer into column 1, which is launched.
     let mut open_paths = Vec::new();
     let mut show_output = false;

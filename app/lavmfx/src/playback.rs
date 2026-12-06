@@ -51,6 +51,46 @@ pub struct Playback {
     /// Open options of that second decoder.
     pub native_bc: bool,
     overlap: Overlap,
+    /// Folder clip: its playlist and the decoders of its items.
+    pub folder: Option<FolderPlay>,
+}
+
+/// Folder clip playback: the playing item is this `Playback`'s player; the
+/// next one opens in the background near the item's end and takes over at
+/// it. The folder is scanned again every [`RESCAN`] (watch folder).
+pub struct FolderPlay {
+    dir: PathBuf,
+    pub playlist: lavmfx_core::folder::Playlist,
+    /// From the clip each tick ([`Playback::folder_settings`]).
+    order: lavmfx_core::folder::Order,
+    beats: f64,
+    bpm: f64,
+    /// Order the playlist is sorted in (re-sorted when the param changes).
+    sorted: lavmfx_core::folder::Order,
+    scan: Option<mpsc::Receiver<std::io::Result<Vec<lavmfx_core::folder::Item>>>>,
+    last_scan: Option<Instant>,
+    scanned: bool,
+    /// The next item opening, or open and waiting for the current one to end.
+    next: Option<Opening>,
+    ready: Option<Player>,
+    /// Items that failed to open in a row (stops a folder of broken files spinning).
+    failures: usize,
+    /// Time the current item has played: clip time (videos), composition time (images).
+    clip_secs: f64,
+    comp_secs: f64,
+    /// Counts item changes (audio voices key on it).
+    pub serial: u64,
+    pub error: Option<String>,
+}
+
+/// Watch folder: how often the folder is scanned again.
+const RESCAN: std::time::Duration = std::time::Duration::from_secs(2);
+/// Open the next item this long before the current one ends.
+const PREOPEN: f64 = 0.75;
+
+/// The files a folder clip plays: videos and images.
+fn folder_media(p: &std::path::Path) -> bool {
+    lavmfx_media::is_video_file(p) || lavmfx_media::is_image_file(p)
 }
 
 /// Loop Crossfade: a second decoder on the same file plays the clip's start
@@ -110,6 +150,7 @@ impl Playback {
             crossfade_on: false,
             native_bc: false,
             overlap: Overlap::default(),
+            folder: None,
         };
         let u = pb.head.unwrapped(pb.duration());
         if u > 0.0
@@ -142,6 +183,7 @@ impl Playback {
             crossfade_on: false,
             native_bc: false,
             overlap: Overlap::default(),
+            folder: None,
         }
     }
 
@@ -164,8 +206,154 @@ impl Playback {
         self.head.pos
     }
 
+    /// Make this a folder clip's playback: scans `dir` and plays its files.
+    pub fn start_folder(&mut self, dir: PathBuf) {
+        use lavmfx_core::folder::Order;
+        self.folder = Some(FolderPlay {
+            dir,
+            playlist: Default::default(),
+            order: Order::Name,
+            beats: lavmfx_core::folder::DEFAULT_IMAGE_BEATS,
+            bpm: 120.0,
+            sorted: Order::Name,
+            scan: None,
+            last_scan: None,
+            scanned: false,
+            next: None,
+            ready: None,
+            failures: 0,
+            clip_secs: 0.0,
+            comp_secs: 0.0,
+            serial: 0,
+            error: None,
+        });
+    }
+
+    /// Folder clip settings, from its params and the tempo.
+    pub fn folder_settings(&mut self, order: lavmfx_core::folder::Order, beats: f64, bpm: f64) {
+        if let Some(f) = &mut self.folder {
+            (f.order, f.beats, f.bpm) = (order, beats, bpm);
+        }
+    }
+
+    /// The file a folder clip is showing.
+    pub fn folder_file(&self) -> Option<PathBuf> {
+        self.folder.as_ref()?;
+        self.info().map(|i| i.path.clone())
+    }
+
+    /// Passes through the folder so far, with the current one's share
+    /// (autopilot: Loops counts passes for a folder clip).
+    pub fn folder_passes(&self) -> Option<f64> {
+        let f = self.folder.as_ref()?;
+        let n = f.playlist.items.len().max(1) as f64;
+        Some(f.playlist.pass as f64 + f.playlist.index as f64 / n)
+    }
+
+    /// Folder clip: scan, open the next item in time, swap at the item's end.
+    fn tick_folder(&mut self, dt: f64) {
+        use lavmfx_core::folder::{Playlist, item_secs, scan};
+        let paused = self.scrubbing || self.settings.direction == Direction::Pause;
+        let speed = self.settings.speed.max(0.0);
+        let native_bc = self.native_bc;
+        let slot = self.slot;
+        let Some(f) = &mut self.folder else { return };
+        // Scan in the background (a network folder can be slow).
+        if let Some(rx) = &f.scan {
+            match rx.try_recv() {
+                Ok(Ok(items)) => {
+                    f.scan = None;
+                    f.error = items
+                        .is_empty()
+                        .then(|| format!("No videos or images in {}", f.dir.display()));
+                    if !f.scanned {
+                        f.scanned = true;
+                        f.playlist = Playlist::new(items, f.order);
+                        f.sorted = f.order;
+                    } else if !f.playlist.same_files(&items) {
+                        f.playlist.refresh(items, f.order);
+                    }
+                }
+                Ok(Err(e)) => {
+                    f.scan = None;
+                    f.error = Some(format!("{}: {e}", f.dir.display()));
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
+                Err(mpsc::TryRecvError::Disconnected) => f.scan = None,
+            }
+        } else if f.last_scan.is_none_or(|t| t.elapsed() >= RESCAN) {
+            f.last_scan = Some(Instant::now());
+            let (tx, rx) = mpsc::channel();
+            let dir = f.dir.clone();
+            std::thread::spawn(move || {
+                let _ = tx.send(scan(&dir, folder_media));
+            });
+            f.scan = Some(rx);
+        }
+        if f.order != f.sorted && f.scanned {
+            let items = f.playlist.items.clone();
+            f.playlist.refresh(items, f.order);
+            f.sorted = f.order;
+        }
+        // The first item, once the scan is in.
+        let first = self.player.is_none() && f.next.is_none() && f.ready.is_none();
+        if first && let Some(item) = f.playlist.current() {
+            f.next = Some(Opening::spawn(item.path.clone(), slot, 0.0, native_bc));
+        }
+        // An item opened: keep it until the current one ends (or show it now).
+        if let Some(r) = f.next.as_ref().and_then(Opening::poll) {
+            f.next = None;
+            match r {
+                Ok(p) => {
+                    f.failures = 0;
+                    f.ready = Some(p);
+                }
+                Err(e) => {
+                    log::warn!("folder clip: {e}");
+                    f.failures += 1;
+                    if f.failures < f.playlist.items.len() {
+                        let order = f.order;
+                        if let Some(item) = f.playlist.advance(order) {
+                            f.next = Some(Opening::spawn(item.path.clone(), slot, 0.0, native_bc));
+                        }
+                    }
+                }
+            }
+        }
+        if !paused {
+            f.clip_secs += dt * speed;
+            f.comp_secs += dt;
+        }
+        let (still, file_secs) = self
+            .player
+            .as_ref()
+            .map_or((false, 0.0), |p| (p.info().is_still, p.duration()));
+        let len = item_secs(still, file_secs, f.beats, f.bpm);
+        let played = if still { f.comp_secs } else { f.clip_secs };
+        let several = f.playlist.items.len() > 1;
+        // Near the end: open the next item.
+        if self.player.is_some() && several && f.next.is_none() && f.ready.is_none() && len - played <= PREOPEN {
+            let order = f.order;
+            if let Some(item) = f.playlist.advance(order) {
+                f.next = Some(Opening::spawn(item.path.clone(), slot, 0.0, native_bc));
+            }
+        }
+        // At the end (or nothing showing yet): the next item takes over.
+        if (self.player.is_none() || played >= len)
+            && let Some(p) = f.ready.take()
+        {
+            f.clip_secs = 0.0;
+            f.comp_secs = 0.0;
+            f.serial += 1;
+            self.player = Some(p);
+            self.head = Playhead::at(0.0);
+            self.overlap = Overlap::default();
+        }
+    }
+
     /// Advance by `dt` seconds of composition time.
     pub fn tick(&mut self, dt: f64) -> Tick {
+        self.tick_folder(dt);
         let dur = self.duration();
         // Random: wait for the last jump's frame before the next jump, or a
         // slow (long-GOP) decoder never finishes one.
@@ -931,5 +1119,79 @@ mod sim {
         pb.settings.mode = PlayMode::Loop;
         pb.tick(0.04);
         assert!(pb.overlap.player.is_none());
+    }
+
+    /// A folder clip plays its files in name order (videos to their end,
+    /// images for their beats), wraps, and picks up a file added later.
+    #[test]
+    fn folder_clip_plays_files_in_turn() {
+        let dir = std::env::temp_dir().join(format!("lavmfx-folder-play-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let make = |name: &str, args: &[&str]| {
+            std::process::Command::new("ffmpeg")
+                .args(["-v", "error", "-y", "-f", "lavfi", "-i"])
+                .args(args)
+                .arg(dir.join(name))
+                .status()
+                .is_ok_and(|s| s.success())
+        };
+        let ok = make("a1.mp4", &["testsrc2=size=64x48:rate=25:duration=1", "-c:v", "mpeg4"])
+            && make("a2.mp4", &["smptebars=size=64x48:rate=25:duration=1", "-c:v", "mpeg4"])
+            && make(
+                "a10.png",
+                &["testsrc2=size=64x48:duration=1", "-frames:v", "1", "-update", "1"],
+            );
+        if !ok {
+            eprintln!("ffmpeg CLI missing; skipping");
+            let _ = std::fs::remove_dir_all(&dir);
+            return;
+        }
+        std::fs::write(dir.join("notes.txt"), b"not media").unwrap();
+        let slot = Slot {
+            deck: 0,
+            layer: 0,
+            col: 0,
+            clip: 1,
+        };
+        let mut pb = Playback::without_file(slot, 5.0, 0.0);
+        pb.native_bc = false;
+        pb.settings.mode = PlayMode::Loop;
+        pb.start_folder(dir.clone());
+        // An image stays 1 beat at 120 BPM: 0.5 s.
+        pb.folder_settings(lavmfx_core::folder::Order::Name, 1.0, 120.0);
+        let name = |pb: &Playback| {
+            pb.folder_file()
+                .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+        };
+        let mut seen: Vec<String> = Vec::new();
+        let mut frames = 0;
+        let t0 = Instant::now();
+        while seen.len() < 4 && t0.elapsed().as_secs() < 20 {
+            frames += usize::from(matches!(pb.tick(0.04), Tick::Frame(_)));
+            if let Some(n) = name(&pb)
+                && seen.last() != Some(&n)
+            {
+                seen.push(n);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        // Numbers in names by value: a1, a2, a10; then around again. No .txt.
+        assert_eq!(seen, ["a1.mp4", "a2.mp4", "a10.png", "a1.mp4"]);
+        assert!(frames > 20, "{frames} frames");
+        assert!(pb.folder_passes().unwrap() >= 1.0);
+        // Watch folder: a new file joins after the next scan.
+        assert!(make(
+            "a3.mp4",
+            &["testsrc2=size=64x48:rate=25:duration=1", "-c:v", "mpeg4"]
+        ));
+        let t1 = Instant::now();
+        while pb.folder.as_ref().unwrap().playlist.items.len() < 4 && t1.elapsed().as_secs() < 10 {
+            pb.tick(0.04);
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert_eq!(pb.folder.as_ref().unwrap().playlist.items.len(), 4);
+        assert!(pb.folder.as_ref().unwrap().error.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
