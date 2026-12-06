@@ -90,7 +90,9 @@ When a check needs sound, start at a low volume.
     two or three tracks, with fades and overlaps; save, reopen and play it.
   - Drop files from your file manager onto a track, and drag grid clips
     onto it.
-  - Try SMPTE timecode and Ableton Link as the time source.
+  - Try SMPTE timecode and Ableton Link as the time source. Also Art-Net
+    timecode from a lighting desk or media server (SMPTE 1 › Art-Net
+    Timecode).
   - Animation lanes on different kinds of parameters: opacity, effect
     values, switches and choices.
   - Render… a show of a few minutes with heavy files (4K, long-GOP H.264)

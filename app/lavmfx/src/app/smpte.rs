@@ -47,6 +47,7 @@ impl LavmfxApp {
                 SmpteInput::None => None,
                 SmpteInput::Ltc(_) => self.audio.timecode(k),
                 SmpteInput::Mtc => s.mtc.load(),
+                SmpteInput::ArtNet => self.dmx_in.rx.as_ref().and_then(|r| r.timecode.load()),
             };
             s.clocks[k].update(reading);
             s.now[k] = s.clocks[k].now(at, a.smpte_delay[k]);
