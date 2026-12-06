@@ -168,6 +168,8 @@ pub struct Webserver {
     pub enabled: bool,
     pub port: u16,
     pub address: String,
+    /// Announce OSC Query on the local network (mDNS).
+    pub announce: bool,
 }
 
 impl Default for Webserver {
@@ -176,6 +178,7 @@ impl Default for Webserver {
             enabled: false,
             port: 8080,
             address: "0.0.0.0".into(),
+            announce: false,
         }
     }
 }
@@ -1070,6 +1073,13 @@ fn page(
             note(
                 ui,
                 "Serves the composition as a REST API (JSON), the shape existing VJ controllers use.",
+            );
+            ui.checkbox(&mut w.announce, "Announce OSC Query on the network (mDNS / Bonjour)");
+            note(
+                ui,
+                "The webserver also answers OSC Query at its root (http://this-computer:port/): OSC \
+                 controllers that support it list every address with its type and range. With \
+                 the announcement on they find this app by themselves on the local network.",
             );
         }
     }
