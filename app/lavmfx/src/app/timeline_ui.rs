@@ -387,6 +387,39 @@ impl LavmfxApp {
                 self.tl_view.px_per_sec = (w / end as f32 * 0.95).clamp(MIN_PX_PER_SEC, MAX_PX_PER_SEC);
                 self.tl_view.scroll = 0.0;
             }
+            let mut proxy = self.proxies.on;
+            if widgets::toggle_box(
+                ui,
+                &mut proxy,
+                "PROXY",
+                "Timeline clips play their low-res proxies (Make proxies) while you edit. The grid, the \
+                 sound and Render… always use the originals. Off when the app starts.",
+                vec2(52.0, 20.0),
+            )
+            .clicked()
+            {
+                self.proxies.on = proxy;
+                // Clips on screen open again, from their proxy or original.
+                if self.tl_run.playing() {
+                    self.timeline_seek(self.tl_run.transport.time);
+                }
+            }
+            if let Some(p) = self.proxies.progress_label() {
+                ui.label(RichText::new(format!("Proxies {p}")).small())
+                    .on_hover_text("Making proxies in the background");
+                if ui.small_button("×").on_hover_text("Stop making proxies").clicked() {
+                    self.proxies.cancel();
+                }
+            } else if ui
+                .button("Make proxies")
+                .on_hover_text(
+                    "Make low-res copies (540 lines, Motion JPEG) of the timeline's heavy video files, in \
+                     the background, for smooth editing with PROXY on",
+                )
+                .clicked()
+            {
+                self.make_timeline_proxies();
+            }
             if ui
                 .button("Render…")
                 .on_hover_text(

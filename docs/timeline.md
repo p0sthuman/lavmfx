@@ -1,8 +1,8 @@
 # Show timeline: design
 
 Status: model (18a), engine (18b, 18b2), panel (18c) and parameter
-animation (18d), REST + MCP (18e1) and show rendering (18e2) built.
-Proxies (18e3) follow (`docs/feature-roadmap.md`).
+animation (18d), REST + MCP (18e1), show rendering (18e2) and proxies (18e3)
+built.
 
 ## What it is for
 
@@ -237,9 +237,17 @@ Timeline.lanes: [Lane]                 rows below the tracks
   - A progress window shows the frame and the time left, with Cancel. The
     file goes into Preferences › Folders › Renders and the Render Queue.
     REST `POST timeline/render`, MCP `timeline_transport` › render.
-- **Proxies:** an optional low-resolution copy of heavy files (made in the
-  background with FFmpeg), used while editing. The originals are used for
-  rendering and for shows.
+- **Proxies (18e3, built; `media/proxy.rs`, `app/proxies.rs`):** Timeline ›
+  Make proxies makes a low-res copy of each heavy video file on the
+  timeline, in the background (two at a time) into `<data folder>/proxies`:
+  Motion JPEG at 540 lines, every frame a key frame, with the original's
+  timestamps, so any time shows the same picture. Stills and files of 540
+  lines or less get none. A proxy is named after the original's path, size
+  and modification time, so a changed file gets a new one. While PROXY is on,
+  timeline clips open their proxy when there is one (switching it on or off
+  reopens the clips on screen). Sound always comes from the original; the
+  grid and Render… always use the originals. PROXY isn't saved, so the app
+  starts with originals.
 - **REST + MCP (18e1, built):** `GET /api/v1/lavmfx/timeline` and
   `POST /api/v1/lavmfx/timeline/…` (`core::timeline_api`, listed in
   `docs/mcp.md`) add, change and remove tracks, clips, marks, lanes and keys,

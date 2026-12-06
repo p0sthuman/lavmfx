@@ -51,6 +51,9 @@ approach. See [CONTRIBUTING.md](../CONTRIBUTING.md).
   decoder of a Loop Crossfade overlap isn't waited for, so its frames can
   be a frame or two off in a render. Output windows show the render while it
   runs.
+- **Proxies:** with PROXY on, a clip set to Fit = Original shows at the
+  proxy's size, and effects sized in pixels look stronger. Proxies aren't
+  deleted by the app; the folder is `<data folder>/proxies`.
 
 ## Audio
 
