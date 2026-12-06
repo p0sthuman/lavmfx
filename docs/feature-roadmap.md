@@ -91,7 +91,7 @@ hardware). Ask, record the answer under the step, then go.
 
 ### 16. Stream Deck
 - [x] Gate: `hidapi` not approved (2026-12-06): the step goes to STATUS.md › Deferred backlog.
-- [ ] Buttons trigger columns / clips; show clip thumbnails on the keys. Logic tests without hardware.
+- [ ] (deferred 2026-12-06: no HID crate approved; listed in STATUS.md › Deferred backlog) Buttons trigger columns / clips; show clip thumbnails on the keys. Logic tests without hardware.
 
 ## Phase 3 — large (several sessions each)
 
