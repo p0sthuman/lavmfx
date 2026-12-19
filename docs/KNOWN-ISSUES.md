@@ -141,6 +141,9 @@ approach. See [CONTRIBUTING.md](../CONTRIBUTING.md).
   kept, "Restart now" relaunching the app, "Restart later" running the setup
   on quit) has not been run on Windows yet. If it fails, install the new
   `-setup.exe` by hand.
-- **The AppImage update hasn't been tried on a real release yet.** It needs
-  two published versions that can verify the key, so the first version after
-  0.3.4 → the one after it is the first real test.
+- **AppImage managers keep showing the old version.** The in-app update
+  replaces the AppImage file in place (same path, same name; it works, tried
+  from 0.3.5 to 0.3.6). A manager that installed it, such as Shelly, Gear
+  Lever or AppImageLauncher, keeps its own record and file name, so it still
+  lists the version it installed and may offer the same update again.
+  Harmless; to keep the manager in step, update through the manager instead.
