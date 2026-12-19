@@ -5682,12 +5682,13 @@ fn layer_faders(ui: &mut egui::Ui, layer: &mut lavmfx_core::Layer, audio_control
                 };
                 let mut v = o.value;
                 let r = widgets::cap_fader(ui, &mut v, o.min..=o.max, vec2(w, h), "V", v_col).on_hover_text(format!(
-                    "Layer opacity {:.0} % · click: video on/off · double-click: 100 %",
+                    "Layer opacity {:.0} % · click: video on/off · double-click: 100 % · right-click: 50 %",
                     o.value * 100.0
                 ));
                 o.set(if r.double_clicked() { o.max } else { v });
-                let full = o.max;
-                widgets::reset_on_right_click(&r, o, Some(full));
+                // Right-click: half way, a quick blend level (double-click is full).
+                let half = o.min + (o.max - o.min) * 0.5;
+                widgets::reset_on_right_click(&r, o, Some(half));
                 learn_target(ui, r.rect, LearnTarget::Param(o.id));
                 if r.clicked() {
                     layer.video_off = !layer.video_off;
