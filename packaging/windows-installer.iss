@@ -34,3 +34,13 @@ Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs 
 [Icons]
 Name: "{autoprograms}\LAVMFX"; Filename: "{app}\lavmfx.exe"
 Name: "{autodesktop}\LAVMFX"; Filename: "{app}\lavmfx.exe"; Tasks: desktopicon
+
+[Run]
+; The in-app updater ("Restart now") passes /RELAUNCH=1 to start the new version when the silent install is done.
+Filename: "{app}\lavmfx.exe"; Flags: nowait; Check: ShouldRelaunch
+
+[Code]
+function ShouldRelaunch: Boolean;
+begin
+  Result := ExpandConstant('{param:RELAUNCH|0}') = '1';
+end;

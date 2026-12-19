@@ -1,0 +1,20 @@
+[package]
+name = "lavmfx-update"
+description = "Update check and one-click install from GitHub Releases"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+log.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+semver = "1" # version comparison (MIT / Apache-2.0)
+sha2 = "0.10" # checksum of the download (MIT / Apache-2.0)
+minisign-verify = "0.2" # signature of the checksum list (MIT)
+ureq = { version = "3", default-features = false, features = ["rustls"] } # HTTPS client (MIT / Apache-2.0)
+
+[dev-dependencies]
+tiny_http = "0.12"
+minisign = "0.7" # signs test fixtures (MIT)

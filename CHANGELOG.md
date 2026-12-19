@@ -3,6 +3,19 @@
 What changed in each LAVMFX release. Downloads are on the
 [Releases](https://github.com/p0sthuman/lavmfx/releases) page.
 
+## 0.3.3 (pre-release)
+
+LAVMFX can now update itself.
+
+### Added
+
+- **Updates**: LAVMFX checks GitHub once a day for a newer release and shows a
+  small "Update available" chip in the status bar (Preferences › General ›
+  Updates turns it off; "Check now" asks right away). Install downloads the
+  package, verifies its signature and checksum, and swaps the AppImage or runs
+  the Windows installer. Restart now or later: nothing closes by itself.
+  Zip / tar / distro builds get a link to the release page.
+
 ## 0.3.2 (pre-release)
 
 A small update to 0.3.1: the timeline scrolls.

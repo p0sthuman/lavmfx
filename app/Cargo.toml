@@ -4,7 +4,7 @@ members = ["crates/*", "lavmfx", "lavmfx-mcp"]
 default-members = ["lavmfx"]
 
 [workspace.package]
-version = "0.3.2"
+version = "0.3.3"
 edition = "2024"
 license = "GPL-3.0-or-later"
 repository = "https://github.com/p0sthuman/lavmfx"
@@ -17,6 +17,7 @@ lavmfx-render = { path = "crates/render" }
 lavmfx-io = { path = "crates/io" }
 lavmfx-project = { path = "crates/project" }
 lavmfx-audio = { path = "crates/audio" }
+lavmfx-update = { path = "crates/update" }
 
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
