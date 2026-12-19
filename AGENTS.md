@@ -1,8 +1,5 @@
 # Guide for AI coding agents
 
-> **Open handoff:** [docs/release-0.3.5-windows-handoff.md](docs/release-0.3.5-windows-handoff.md)
-> (build the 0.3.5 Windows installer).
-
 This file is for AI agents (Claude Code, Codex, Cursor, Copilot and others)
 working on LAVMFX. Human contributors: [CONTRIBUTING.md](CONTRIBUTING.md) has
 the same rules in more detail, and they apply to agents too.
