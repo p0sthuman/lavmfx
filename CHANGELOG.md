@@ -3,7 +3,9 @@
 What changed in each LAVMFX release. Downloads are on the
 [Releases](https://github.com/p0sthuman/lavmfx/releases) page.
 
-## Unreleased
+## 0.3.3 (pre-release)
+
+LAVMFX can now update itself.
 
 ### Added
 
