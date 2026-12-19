@@ -19,6 +19,8 @@ use super::{LavmfxApp, theme, widgets};
 
 const HEADER_W: f32 = 132.0;
 const RULER_H: f32 = 20.0;
+/// How far left of 0 s the ruler still takes a press.
+const RULER_LEAD_PX: f32 = 12.0;
 const CUES_H: f32 = 20.0;
 const TRACK_H: f32 = 44.0;
 const LANE_H: f32 = 36.0;
@@ -865,8 +867,11 @@ impl LavmfxApp {
                 pal.text_weak,
             );
         }
+        // The hit area reaches a little left of 0 s, so a press right at the
+        // start still lands on the ruler (times left of 0 count as 0).
+        let hit = Rect::from_min_max(pos2(ruler.min.x - RULER_LEAD_PX, ruler.min.y), ruler.max);
         let r = ui
-            .interact(ruler, ui.scope_id().with("tl-ruler"), Sense::click_and_drag())
+            .interact(hit, ui.scope_id().with("tl-ruler"), Sense::click_and_drag())
             .on_hover_text("Click: move the playhead · drag: set the loop region");
         let points = [0.0, self.tl_run.transport.time];
         if r.clicked()
@@ -875,8 +880,10 @@ impl LavmfxApp {
             let t = snapped(self.tl_view.t_of(p.x).max(0.0), &points, grid, tol);
             self.timeline_seek(t);
         }
+        // Anchor the region where the button went down: by the time egui
+        // reports the drag the pointer has already moved a few pixels.
         if r.drag_started()
-            && let Some(p) = r.interact_pointer_pos()
+            && let Some(p) = ui.input(|i| i.pointer.press_origin()).or(r.interact_pointer_pos())
         {
             let anchor = snapped(self.tl_view.t_of(p.x).max(0.0), &points, grid, tol);
             self.tl_view.drag = Some(Drag::Region { anchor });
@@ -1061,6 +1068,22 @@ impl LavmfxApp {
         remove
     }
 
+    /// Select a timeline clip; one that plays a grid clip of the active deck
+    /// selects that grid clip too, so the Clip panel shows it.
+    fn timeline_select(&mut self, c: &TlClip) {
+        self.tl_view.selected = Some(c.id);
+        if let TlSource::Grid(id) = c.source
+            && let Some(slot) = self
+                .comp
+                .layers
+                .iter()
+                .enumerate()
+                .find_map(|(li, l)| l.clips.iter().position(|g| g.id == id).map(|ci| (li, ci)))
+        {
+            self.select_only(slot);
+        }
+    }
+
     /// Draw one clip and handle its pointer input.
     fn timeline_clip(
         &mut self,
@@ -1176,11 +1199,11 @@ impl LavmfxApp {
         {
             let grab = self.tl_view.t_of(p.x) - c.start;
             let d = zone(p).unwrap_or(Drag::Move { id: c.id, grab });
-            self.tl_view.selected = Some(c.id);
+            self.timeline_select(c);
             self.tl_view.drag = Some(d);
         }
         if r_in.clicked() {
-            self.tl_view.selected = Some(c.id);
+            self.timeline_select(c);
             if ui.input(|i| i.modifiers.alt)
                 && let Some(p) = r_in.interact_pointer_pos()
             {
