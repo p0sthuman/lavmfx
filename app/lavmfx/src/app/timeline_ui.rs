@@ -6,7 +6,8 @@
 //! playhead, drag = loop region), the Cues lane (parameter-cue marks) and
 //! one row per track. Clips: drag to move (onto another track too), drag an
 //! edge to trim, a top corner to set a fade, Alt-click splits; right-click
-//! for more. Wheel scrolls in time, Ctrl + wheel zooms around the pointer.
+//! for more. Wheel scrolls in time, Ctrl + wheel zooms around the pointer;
+//! the scroll bars and a middle-button drag move the view.
 //! Files dropped from the system and clips dragged from the grid land on
 //! the track under the pointer. Edits change the composition directly; the
 //! undo history takes a step when the interaction ends.
@@ -27,6 +28,8 @@ const NEW_TRACK_H: f32 = 22.0;
 const EDGE_PX: f32 = 6.0;
 /// Pointer distance (px) at which snapping pulls.
 const SNAP_PX: f32 = 8.0;
+/// Thickness of the scroll bars.
+const SCROLLBAR_W: f32 = 10.0;
 const MIN_PX_PER_SEC: f32 = 2.0;
 const MAX_PX_PER_SEC: f32 = 800.0;
 
@@ -98,6 +101,8 @@ pub struct TimelineView {
     pub px_per_sec: f32,
     /// Show time at the left edge of the track area.
     pub scroll: f64,
+    /// Pixels the tracks and lanes are scrolled up.
+    scroll_y: f32,
     pub snap: Snap,
     drag: Option<Drag>,
     pub selected: Option<u64>,
@@ -127,6 +132,7 @@ impl Default for TimelineView {
         Self {
             px_per_sec: 40.0,
             scroll: 0.0,
+            scroll_y: 0.0,
             snap: Snap::default(),
             drag: None,
             selected: None,
@@ -550,12 +556,29 @@ impl LavmfxApp {
         let nlanes = self.comp.timeline.lanes.len();
         let want_h = RULER_H + CUES_H + TRACK_H * ntracks as f32 + NEW_TRACK_H + LANE_H * nlanes as f32 + TRACK_H;
         let avail = ui.available_size();
-        let (outer, _) = ui.allocate_exact_size(vec2(avail.x, avail.y.max(want_h.min(240.0))), Sense::hover());
+        let (full, _) = ui.allocate_exact_size(vec2(avail.x, avail.y.max(want_h.min(240.0))), Sense::hover());
+        ui.painter_at(full).rect_filled(full, 0.0, pal.ground);
+        // The scroll bars take the right and bottom edges.
+        let outer = Rect::from_min_max(full.min, full.max - vec2(SCROLLBAR_W, SCROLLBAR_W));
         let painter = ui.painter_at(outer);
-        painter.rect_filled(outer, 0.0, pal.ground);
         let content = Rect::from_min_max(pos2(outer.min.x + HEADER_W, outer.min.y), outer.max);
         self.tl_view.x0 = content.min.x;
         self.tl_view.width = content.width();
+        let tracks_top = outer.min.y + RULER_H + CUES_H;
+        let tracks_area = Rect::from_min_max(pos2(outer.min.x, tracks_top), outer.max);
+        let total_h = TRACK_H * ntracks as f32 + NEW_TRACK_H + LANE_H * nlanes as f32;
+
+        // Middle-button drag moves the view in time and down the rows.
+        let pan = widgets::middle_pan(ui, "timeline", outer);
+        if pan != Vec2::ZERO {
+            self.tl_view.scroll =
+                (self.tl_view.scroll - f64::from(pan.x) / f64::from(self.tl_view.px_per_sec)).max(0.0);
+            self.tl_view.scroll_y -= pan.y;
+        }
+        self.tl_view.scroll_y = self
+            .tl_view
+            .scroll_y
+            .clamp(0.0, (total_h - tracks_area.height()).max(0.0));
 
         // Wheel: scroll in time; Ctrl + wheel zooms around the pointer.
         if ui.rect_contains_pointer(content) {
@@ -577,7 +600,6 @@ impl LavmfxApp {
 
         let ruler = Rect::from_min_size(content.min, vec2(content.width(), RULER_H));
         let cues = Rect::from_min_size(pos2(content.min.x, ruler.max.y), vec2(content.width(), CUES_H));
-        let tracks_top = cues.max.y;
 
         // Snap helpers.
         let bpm = self.clock.bpm;
@@ -588,13 +610,20 @@ impl LavmfxApp {
         self.timeline_ruler(ui, &painter, ruler, grid, tol);
         self.timeline_cues_lane(ui, &painter, cues, outer, grid, tol);
 
-        // Track rows.
+        // Track rows (scrolled; drawn and hit-tested inside the track area only).
+        let tpaint = ui.painter_at(tracks_area);
+        let saved_clip = ui.clip_rect();
+        ui.set_clip_rect(saved_clip.intersect(tracks_area));
+        let rows_top = tracks_top - self.tl_view.scroll_y;
         let mut rows = Vec::new();
         let mut remove_track = None;
         for ti in 0..ntracks {
-            let y = tracks_top + TRACK_H * ti as f32;
+            let y = rows_top + TRACK_H * ti as f32;
             if y > outer.max.y {
                 break;
+            }
+            if y + TRACK_H <= tracks_top {
+                continue;
             }
             let row = Rect::from_min_max(
                 pos2(content.min.x, y),
@@ -602,13 +631,13 @@ impl LavmfxApp {
             );
             let head = Rect::from_min_max(pos2(outer.min.x, y), pos2(content.min.x, row.max.y));
             rows.push((row, ti));
-            painter.rect_filled(row.shrink2(vec2(0.0, 1.0)), 0.0, pal.panel);
+            tpaint.rect_filled(row.shrink2(vec2(0.0, 1.0)), 0.0, pal.panel);
             if self.timeline_track_header(ui, head, ti) {
                 remove_track = Some(ti);
             }
         }
         // The new-track row: a drop there makes a track.
-        let after = tracks_top + TRACK_H * ntracks as f32;
+        let after = rows_top + TRACK_H * ntracks as f32;
         let dragging = self.clip_drag.is_some() || ui.input(|i| !i.raw.hovered_files.is_empty());
         if after < outer.max.y {
             let new_row = Rect::from_min_max(
@@ -626,7 +655,7 @@ impl LavmfxApp {
                 ""
             };
             if dragging {
-                painter.rect_stroke(
+                tpaint.rect_stroke(
                     new_row.shrink(1.0),
                     theme::RADIUS as f32,
                     Stroke::new(1.0, pal.drop.gamma_multiply(0.6)),
@@ -634,7 +663,7 @@ impl LavmfxApp {
                 );
             }
             if !hint.is_empty() {
-                painter.text(
+                tpaint.text(
                     pos2(content.min.x + 8.0, new_row.center().y),
                     egui::Align2::LEFT_CENTER,
                     hint,
@@ -648,7 +677,7 @@ impl LavmfxApp {
         self.tl_view.rows_frame = ui.ctx().cumulative_frame_nr();
 
         // Animation lanes, below the tracks.
-        let remove_lane = self.timeline_lanes(ui, &painter, outer, content, after + NEW_TRACK_H, grid, tol);
+        let remove_lane = self.timeline_lanes(ui, &tpaint, outer, content, after + NEW_TRACK_H, grid, tol);
 
         // Clips.
         let mut action: Option<ClipAction> = None;
@@ -663,7 +692,7 @@ impl LavmfxApp {
                     pos2(x1.max(content.min.x - 2.0), row.min.y + 3.0),
                     pos2(x2, row.max.y - 3.0),
                 );
-                if let Some(a) = self.timeline_clip(ui, &painter, r, &c, ti) {
+                if let Some(a) = self.timeline_clip(ui, &tpaint, r, &c, ti) {
                     action = Some(a);
                 }
             }
@@ -682,10 +711,12 @@ impl LavmfxApp {
         {
             let x = self.tl_view.x_of(t);
             if let Some(&(row, _)) = self.tl_view.rows.iter().find(|(_, i)| *i == ti) {
-                painter.rect_filled(row, 0.0, pal.drop.gamma_multiply(0.12));
-                painter.line_segment([pos2(x, row.min.y), pos2(x, row.max.y)], Stroke::new(2.0, pal.drop));
+                tpaint.rect_filled(row, 0.0, pal.drop.gamma_multiply(0.12));
+                tpaint.line_segment([pos2(x, row.min.y), pos2(x, row.max.y)], Stroke::new(2.0, pal.drop));
             }
         }
+        ui.set_clip_rect(saved_clip);
+        self.timeline_scrollbars(ui, full, outer, tracks_area, total_h);
 
         // Playhead and loop region on top.
         let tl = &self.comp.timeline;
@@ -734,6 +765,38 @@ impl LavmfxApp {
             && let Some(id) = self.tl_view.selected.take()
         {
             self.comp.timeline.remove_clip(id);
+        }
+    }
+
+    /// The horizontal (time) and vertical (rows) scroll bars.
+    fn timeline_scrollbars(&mut self, ui: &mut egui::Ui, full: Rect, outer: Rect, tracks_area: Rect, total_h: f32) {
+        let v = &self.tl_view;
+        let span = f64::from(v.width / v.px_per_sec);
+        let end = self
+            .comp
+            .timeline
+            .tracks
+            .iter()
+            .flat_map(|t| t.clips.iter())
+            .map(TlClip::end)
+            .fold(self.tl_run.transport.time, f64::max);
+        let total_t = (end + span * 0.25).max(v.scroll + span);
+        let h_rect = Rect::from_min_max(pos2(outer.min.x + HEADER_W, outer.max.y), pos2(outer.max.x, full.max.y));
+        if let Some(off) = scrollbar(ui, "tl-hbar", h_rect, true, self.tl_view.scroll, span, total_t) {
+            self.tl_view.scroll = off.max(0.0);
+        }
+        let v_rect = Rect::from_min_max(pos2(outer.max.x, tracks_area.min.y), pos2(full.max.x, outer.max.y));
+        let off = f64::from(self.tl_view.scroll_y);
+        if let Some(off) = scrollbar(
+            ui,
+            "tl-vbar",
+            v_rect,
+            false,
+            off,
+            f64::from(tracks_area.height()),
+            f64::from(total_h.max(tracks_area.height())),
+        ) {
+            self.tl_view.scroll_y = off as f32;
         }
     }
 
@@ -1474,6 +1537,9 @@ impl LavmfxApp {
             if y > outer.max.y {
                 break;
             }
+            if y + LANE_H <= outer.min.y + RULER_H + CUES_H {
+                continue;
+            }
             let row = Rect::from_min_max(
                 pos2(content.min.x, y),
                 pos2(content.max.x, (y + LANE_H).min(outer.max.y)),
@@ -1685,6 +1751,71 @@ fn fit_text(painter: &egui::Painter, text: &str, width: f32, color: Color32) -> 
     let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), egui::FontId::proportional(12.0), color);
     job.wrap = egui::text::TextWrapping::truncate_at_width(width.max(1.0));
     painter.layout_job(job)
+}
+
+/// A scroll bar in `rect`: the thumb shows `view` of `total` starting at
+/// `offset`. Returns the new offset when the user dragged or clicked it.
+fn scrollbar(
+    ui: &mut egui::Ui,
+    id: &str,
+    rect: Rect,
+    horizontal: bool,
+    offset: f64,
+    view: f64,
+    total: f64,
+) -> Option<f64> {
+    let pal = theme::pal(ui);
+    let axis = |p: Pos2| if horizontal { p.x } else { p.y };
+    let (start, len) = if horizontal {
+        (rect.min.x, rect.width())
+    } else {
+        (rect.min.y, rect.height())
+    };
+    let range = (total - view).max(0.0);
+    let thumb = if total > 0.0 {
+        ((view / total) as f32 * len).clamp(24.0_f32.min(len), len)
+    } else {
+        len
+    };
+    let travel = (len - thumb).max(1.0);
+    let thumb_at = |off: f64| {
+        start
+            + if range > 0.0 {
+                (off / range).clamp(0.0, 1.0) as f32 * travel
+            } else {
+                0.0
+            }
+    };
+    let r = ui.interact(rect, ui.scope_id().with(id), Sense::click_and_drag());
+    let mut new = None;
+    if (r.drag_started() || r.clicked())
+        && let Some(p) = r.interact_pointer_pos()
+    {
+        let t = thumb_at(offset);
+        if axis(p) < t || axis(p) > t + thumb {
+            new = Some(f64::from(axis(p) - thumb / 2.0 - start) / f64::from(travel) * range);
+        }
+    }
+    if r.dragged() {
+        let d = if horizontal { r.drag_delta().x } else { r.drag_delta().y };
+        new = Some(new.unwrap_or(offset) + f64::from(d) / f64::from(travel) * range);
+    }
+    let cur = new.map_or(offset, |n| n.clamp(0.0, range));
+    let t = thumb_at(cur);
+    let thumb_rect = if horizontal {
+        Rect::from_min_max(pos2(t, rect.min.y), pos2(t + thumb, rect.max.y))
+    } else {
+        Rect::from_min_max(pos2(rect.min.x, t), pos2(rect.max.x, t + thumb))
+    };
+    let p = ui.painter_at(rect);
+    p.rect_filled(rect, 0.0, pal.field);
+    let col = if r.dragged() || r.hovered() {
+        pal.accent_dim
+    } else {
+        pal.button
+    };
+    p.rect_filled(thumb_rect.shrink(1.0), 3.0, col);
+    new.map(|n| n.clamp(0.0, range))
 }
 
 #[cfg(test)]

@@ -3671,6 +3671,11 @@ impl LavmfxApp {
         let mut marquee_start = false;
         egui::ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| {
             self.grid_view = ui.clip_rect();
+            // Middle-button drag pans the grid.
+            let pan = widgets::middle_pan(ui, "grid", ui.clip_rect());
+            if pan != egui::Vec2::ZERO {
+                ui.scroll_with_delta(pan);
+            }
             // The header column (composition cell, group bands, layer headers)
             // stays at the left edge when the grid scrolls sideways.
             let view = self.view;
