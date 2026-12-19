@@ -136,11 +136,6 @@ approach. See [CONTRIBUTING.md](../CONTRIBUTING.md).
   their verifier only knows Ed25519. They still show "Update available";
   install the next version by hand once, and later updates install from the
   app.
-- **The Windows installer update isn't tested end to end.** Installing a
-  newer setup over an older one from the in-app chip (silent install, settings
-  kept, "Restart now" relaunching the app, "Restart later" running the setup
-  on quit) has not been run on Windows yet. If it fails, install the new
-  `-setup.exe` by hand.
 - **AppImage managers keep showing the old version.** The in-app update
   replaces the AppImage file in place (same path, same name; it works, tried
   from 0.3.5 to 0.3.6). A manager that installed it, such as Shelly, Gear
