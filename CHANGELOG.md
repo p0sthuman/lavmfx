@@ -3,6 +3,26 @@
 What changed in each LAVMFX release. Downloads are on the
 [Releases](https://github.com/p0sthuman/lavmfx/releases) page.
 
+## 0.3.4 (pre-release)
+
+Timeline fixes and a quicker way to reset parameters.
+
+### Added
+
+- **Right-click reset**: right-click a parameter (its name, value or slider),
+  a knob or a mixer fader and pick "Reset to default". Mixer faders go back
+  to the value their double-click gives (100 %, 0 dB, crossfader centre).
+- **Timeline → Clip panel**: selecting a timeline clip that plays a grid clip
+  selects that clip in the grid too, so the Clip panel shows it.
+
+### Fixed
+
+- **Looping on Beats / Link or SMPTE**: after the first pass through the loop
+  region, clips restarted every frame, so fades didn't follow their ramp and
+  cue marks fired over and over.
+- **Loop region from 0 s**: dragging on the ruler from the very start now
+  starts the region at 0:00 (it began a few pixels in).
+
 ## 0.3.3 (pre-release)
 
 LAVMFX can now update itself.

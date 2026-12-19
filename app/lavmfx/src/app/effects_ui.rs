@@ -441,6 +441,7 @@ fn effect_block(
             {
                 o.set(d);
             }
+            super::widgets::reset_menu(&r, o, None);
             let tip = if rendered {
                 format!("Opacity {:.0} % (double-click: reset)", o.value * 100.0)
             } else {
