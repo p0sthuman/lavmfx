@@ -127,3 +127,13 @@ approach. See [CONTRIBUTING.md](../CONTRIBUTING.md).
   on real machines.
 - One NDI test looks for a sender name that no longer exists, so it fails
   when the NDI runtime is installed.
+
+## Updates
+
+- **The Windows installer update isn't tested end to end.** Installing a
+  newer setup over an older one from the in-app chip (silent install, settings
+  kept, "Restart now" relaunching the app, "Restart later" running the setup
+  on quit) has not been run on Windows yet. If it fails, install the new
+  `-setup.exe` by hand.
+- **The AppImage update hasn't been tried on a real release yet.** It needs
+  two published versions, so 0.3.3 → the next one is the first real test.

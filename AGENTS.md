@@ -1,7 +1,5 @@
 # Guide for AI coding agents
 
-See also [docs/auto-update-handoff.md](docs/auto-update-handoff.md) (do before merging `feat/auto-update`).
-
 This file is for AI agents (Claude Code, Codex, Cursor, Copilot and others)
 working on LAVMFX. Human contributors: [CONTRIBUTING.md](CONTRIBUTING.md) has
 the same rules in more detail, and they apply to agents too.
