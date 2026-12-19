@@ -34,6 +34,10 @@ pub const STAGE_DECK: usize = usize::MAX;
 /// the playhead was expected counts as a jump.
 pub const JUMP_SECS: f64 = 0.5;
 
+/// External time going back or landing off by up to this much is jitter,
+/// not a jump.
+const EXTERNAL_JITTER_SECS: f64 = 0.05;
+
 /// The id of the staged clip for timeline clip `id`. Grid clip ids are
 /// positive, so these never meet them.
 pub fn staged_id(id: u64) -> Id {
@@ -430,6 +434,10 @@ pub struct Transport {
     pub time: f64,
     /// A seek happened since the last tick.
     jumped: bool,
+    /// The external time (SMPTE / beat seconds, before the loop wraps it)
+    /// at the last tick that had one: how far it moved tells steady play
+    /// from a relocate.
+    last_external: Option<f64>,
 }
 
 /// How the playhead moved in one tick.
@@ -496,7 +504,15 @@ impl Transport {
                 Some(e) => {
                     let raw = tl.from_external(e).max(0.0);
                     let w = tl.wrap(raw);
-                    jumped |= w != raw || (raw - (from + dt)).abs() > JUMP_SECS;
+                    // Steady play: the external time moved a frame's worth
+                    // and the playhead moved with it. The external time
+                    // keeps counting past the loop region, so compare the
+                    // wrapped playhead with the step, not with `raw`:
+                    // otherwise every tick after the first pass is a jump.
+                    let moved = self.last_external.map_or(dt, |l| e - l);
+                    self.last_external = Some(e);
+                    jumped |= !(-EXTERNAL_JITTER_SECS..=JUMP_SECS).contains(&moved)
+                        || (w - (from + moved)).abs() > EXTERNAL_JITTER_SECS;
                     w
                 }
                 None => from,
@@ -1463,6 +1479,37 @@ mod tests {
         assert!(s.jumped && close(s.to, 100.0), "relocate");
         let s = tr.tick(&tl, 0.04, Some(10.0)).unwrap();
         assert!(close(s.to, 0.0), "before the offset: 0");
+    }
+
+    #[test]
+    fn transport_external_loop() {
+        // Beat seconds keep counting past the region: inside it the
+        // playhead plays steadily, and only the wrap itself is a jump.
+        let tl = Timeline {
+            source: TimeSource::Beats,
+            region: Some(Region { start: 2.0, end: 6.0 }),
+            looping: true,
+            ..Timeline::default()
+        };
+        let mut tr = Transport::default();
+        tr.play();
+        let _ = tr.tick(&tl, 0.0, Some(100.0));
+        let mut wraps = 0;
+        let mut e = 100.0;
+        for _ in 0..200 {
+            e += 0.04;
+            let s = tr.tick(&tl, 0.04, Some(e)).unwrap();
+            assert!((2.0..6.0).contains(&s.to));
+            if s.jumped {
+                wraps += 1;
+                assert!(s.to < s.from, "a jump here is the wrap back to the start");
+            } else {
+                assert!(close(s.to - s.from, 0.04));
+            }
+        }
+        assert_eq!(wraps, 2, "8 s of play over a 4 s loop");
+        let s = tr.tick(&tl, 0.04, Some(e + 0.8)).unwrap();
+        assert!(s.jumped, "relocate inside the loop");
     }
 
     #[test]
