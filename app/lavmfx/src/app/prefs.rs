@@ -21,6 +21,12 @@ pub struct General {
     pub scroll_into_view: bool,
     /// Ask before quitting.
     pub quit_confirmation: bool,
+    /// Look for a newer release at startup (at most once a day).
+    pub check_for_updates: bool,
+    /// Unix seconds of the last update check (0 = never).
+    pub last_update_check: u64,
+    /// A release the user chose not to be told about again.
+    pub skipped_version: Option<String>,
 }
 
 impl Default for General {
@@ -30,6 +36,9 @@ impl Default for General {
             clip_start_offset_ms: 0.0,
             scroll_into_view: true,
             quit_confirmation: true,
+            check_for_updates: true,
+            last_update_check: 0,
+            skipped_version: None,
         }
     }
 }
@@ -821,6 +830,20 @@ fn page(
             note(
                 ui,
                 "A dialog appears when you close the app. Disable it for a silent shutdown.",
+            );
+            heading(ui, "Updates");
+            ui.checkbox(&mut g.check_for_updates, "Check for updates at startup");
+            ui.horizontal(|ui| {
+                if ui.button("Check now").clicked() {
+                    super::updater::CHECK_NOW.store(true, std::sync::atomic::Ordering::Relaxed);
+                    g.skipped_version = None;
+                }
+                ui.label(format!("Version {}", super::updater::VERSION));
+            });
+            note(
+                ui,
+                "Asks GitHub once a day whether a newer release exists and sends nothing about you. \
+                 Nothing is installed or restarted until you click Install.",
             );
         }
         Page::Appearance => {

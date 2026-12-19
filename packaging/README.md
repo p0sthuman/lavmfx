@@ -75,6 +75,29 @@ carries:
 
 After a clang upgrade, delete `clang-resource-win/` so it is rebuilt.
 
+## Update signing
+
+The app's updater (Preferences › General › Updates) installs a download only if
+the release's `SHA256SUMS-<v>.txt` is signed with the maintainer's
+[minisign](https://jedisct1.github.io/minisign/) key, and the package matches
+that list. Once:
+
+```sh
+mkdir -p ~/.minisign && minisign -G -f -p app/crates/update/update-key.pub -s ~/.minisign/lavmfx.key
+```
+
+Commit `update-key.pub` (public); keep the secret key off the repo, CI and
+shared machines. Builds with an empty `update-key.pub` still tell you about new
+releases but cannot install them. Per release, after all packages are in
+`dist/` (including the Windows `-setup.exe`):
+
+```sh
+tools/sign-release.sh <version>      # writes dist/SHA256SUMS-<v>.txt + .minisig
+```
+
+Upload both files with the packages. Mark the release so it is listed by the
+GitHub API (drafts are ignored; pre-releases are fine).
+
 ## Licences
 
 The bundled FFmpeg is the GPL build, so the packages are GPL as a whole; its

@@ -52,6 +52,7 @@ mod theme;
 mod timeline_run;
 mod timeline_ui;
 mod toolbar;
+mod updater;
 mod widgets;
 
 use lavmfx_core::effects::FxTarget;
@@ -182,6 +183,8 @@ pub struct LavmfxApp {
     test_card_shown: Option<(u32, u32)>,
     /// Quit confirmation dialog open / confirmed.
     quit_dialog: bool,
+    /// Update check and install (Preferences › General).
+    updater: updater::Updater,
     quit_ok: bool,
     /// Quit once the pending Save As… has written the file.
     quit_after_save: bool,
@@ -390,6 +393,7 @@ impl LavmfxApp {
             media: None,
             chase: Default::default(),
             quit_dialog: false,
+            updater: updater::Updater::new(),
             quit_ok: false,
             quit_after_save: false,
             saved_key: None,
@@ -3534,6 +3538,7 @@ impl LavmfxApp {
                 ui.label(RichText::new(rec).strong().color(theme::cur().danger));
                 ui.separator();
             }
+            self.updater.chip(ui);
             ui.label(format!("{:.0} fps", self.fps.fps));
             ui.separator();
             self.load_meters(ui);
@@ -5068,6 +5073,17 @@ impl eframe::App for LavmfxApp {
             }
         }
         self.about_window(&ctx);
+        let (update_changed, update_msg) = self.updater.tick(&ctx, &mut self.prefs);
+        if update_changed {
+            let _ = self.prefs.save();
+        }
+        if let Some(m) = update_msg {
+            self.status = m;
+        }
+        if self.updater.window(&ctx, &mut self.prefs) {
+            let _ = self.prefs.save();
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
         prof::mark("prefs/audio sync");
         self.quit_confirmation(&ctx);
         self.learn_begin(&ctx);
