@@ -3,6 +3,16 @@
 What changed in each LAVMFX release. Downloads are on the
 [Releases](https://github.com/p0sthuman/lavmfx/releases) page.
 
+## 0.3.6 (pre-release)
+
+Quicker resets. From 0.3.5, this update installs from the app.
+
+### Changed
+
+- **Right-click reset** happens at once: no "Reset to default" menu any more.
+- **Layer opacity in the grid**: right-click the V fader to set it to 50 %
+  (double-click still sets 100 %).
+
 ## 0.3.5 (pre-release)
 
 Updates install again. 0.3.3 and 0.3.4 can't update themselves: install this
