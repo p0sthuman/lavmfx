@@ -2067,6 +2067,34 @@ pub fn pressed_in(ui: &egui::Ui, rect: egui::Rect) -> bool {
     rect.contains(p) && ui.is_rect_visible(rect) && ui.ctx().layer_id_at(p) == Some(ui.layer_id())
 }
 
+/// Middle-button drag that began inside `rect`: how far the pointer moved this
+/// frame (zero when none). Panels use it to pan their view.
+pub fn middle_pan(ui: &egui::Ui, salt: &str, rect: egui::Rect) -> egui::Vec2 {
+    let id = ui.scope_id().with(("middle-pan", salt));
+    let (pressed, down, pos, delta) = ui.input(|i| {
+        (
+            i.pointer.button_pressed(egui::PointerButton::Middle),
+            i.pointer.button_down(egui::PointerButton::Middle),
+            i.pointer.interact_pos(),
+            i.pointer.delta(),
+        )
+    });
+    let mut active = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
+    if pressed {
+        active = pos.is_some_and(|p| rect.contains(p)) && ui.is_rect_visible(rect);
+    }
+    if !down {
+        active = false;
+    }
+    ui.data_mut(|d| d.insert_temp(id, active));
+    if active {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+        delta
+    } else {
+        egui::Vec2::ZERO
+    }
+}
+
 /// Header of a collapsible section, drawn as a full-width band.
 pub struct Section {
     pub open: bool,
