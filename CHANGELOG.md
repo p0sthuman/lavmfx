@@ -3,6 +3,17 @@
 What changed in each LAVMFX release. Downloads are on the
 [Releases](https://github.com/p0sthuman/lavmfx/releases) page.
 
+## 0.3.2 (pre-release)
+
+A small update to 0.3.1: the timeline scrolls.
+
+### Added
+
+- **Timeline scroll bars**: a horizontal bar for time and a vertical bar for
+  the tracks and animation lanes (rows below the panel's edge were out of
+  reach before).
+- **Middle-button drag** pans the timeline and the clip grid.
+
 ## 0.3.1 (pre-release)
 
 A small update to 0.3.0: compositions reopen as you left them, clips get
