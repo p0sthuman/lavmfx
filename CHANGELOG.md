@@ -3,6 +3,17 @@
 What changed in each LAVMFX release. Downloads are on the
 [Releases](https://github.com/p0sthuman/lavmfx/releases) page.
 
+## 0.3.5 (pre-release)
+
+Updates install again. 0.3.3 and 0.3.4 can't update themselves: install this
+one by hand.
+
+### Fixed
+
+- **Updates**: Install failed with "update key not usable: This signature
+  algorithm is not supported". The app now verifies the release signatures
+  (SLH-DSA, the default of minisign 2) as well as the older Ed25519 ones.
+
 ## 0.3.4 (pre-release)
 
 Timeline fixes and a quicker way to reset parameters.
