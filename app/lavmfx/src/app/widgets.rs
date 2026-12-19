@@ -652,11 +652,11 @@ mod tests {
         }
     }
 
-    /// Right-click a param's widget, then pick "Reset to default": the value
-    /// goes back to the default; an animated param keeps its value.
+    /// A right-click on a param's widget resets it at once; a left click
+    /// doesn't, and an animated param keeps its value.
     #[test]
     fn right_click_resets_to_default() {
-        fn run(driven: bool) -> (f64, f64) {
+        fn run(driven: bool, button: egui::PointerButton) -> (f64, f64) {
             let ctx = egui::Context::default();
             let mut p = lavmfx_core::RangeParam::new(0, 0.0, 1.0, 0.25);
             p.value = 0.8;
@@ -665,20 +665,16 @@ mod tests {
             }
             let before = p.value;
             let at = egui::pos2(50.0, 20.0);
-            let item = at + vec2(30.0, 12.0);
-            let button = |pos, button, pressed| egui::Event::PointerButton {
-                pos,
+            let press = |pressed| egui::Event::PointerButton {
+                pos: at,
                 button,
                 pressed,
                 modifiers: Default::default(),
             };
             let steps = [
                 vec![egui::Event::PointerMoved(at)],
-                vec![button(at, egui::PointerButton::Secondary, true)],
-                vec![button(at, egui::PointerButton::Secondary, false)],
-                vec![egui::Event::PointerMoved(item)],
-                vec![button(item, egui::PointerButton::Primary, true)],
-                vec![button(item, egui::PointerButton::Primary, false)],
+                vec![press(true)],
+                vec![press(false)],
                 vec![],
             ];
             for (f, events) in steps.into_iter().enumerate() {
@@ -690,15 +686,17 @@ mod tests {
                 };
                 let mut out = ctx.run_ui(input, |ui| {
                     let (_, r) = ui.allocate_exact_size(vec2(100.0, 40.0), egui::Sense::click_and_drag());
-                    reset_menu(&r, &mut p, None);
+                    reset_on_right_click(&r, &mut p, None);
                 });
                 out.textures_delta.clear();
             }
             (before, p.value)
         }
-        assert_eq!(run(false), (0.8, 0.25));
-        let (before, after) = run(true);
-        assert_eq!(after, before, "animated: the item is off");
+        use egui::PointerButton::{Primary, Secondary};
+        assert_eq!(run(false, Secondary), (0.8, 0.25), "right-click resets");
+        assert_eq!(run(false, Primary), (0.8, 0.8), "left click leaves it");
+        let (before, after) = run(true, Secondary);
+        assert_eq!(after, before, "animated: left alone");
     }
 
     #[test]
@@ -1259,7 +1257,7 @@ pub fn param_row(ui: &mut egui::Ui, label: &str, p: &mut lavmfx_core::RangeParam
             name.on_hover_text(opts.hover)
         };
         let mut reset = name.double_clicked();
-        reset_menu(&name, p, None);
+        reset_on_right_click(&name, p, None);
 
         let mut v = p.value;
         // Driven params show the animated value; edits go to the drive's handles.
@@ -1292,7 +1290,7 @@ pub fn param_row(ui: &mut egui::Ui, label: &str, p: &mut lavmfx_core::RangeParam
         if r.changed() && !driven {
             p.set(v);
         }
-        reset_menu(&r, p, None);
+        reset_on_right_click(&r, p, None);
 
         let fine = ui.input(|i| i.modifiers.shift);
         if small_button(ui, "−").on_hover_text("Decrease (Shift: fine)").clicked() && !driven {
@@ -1321,7 +1319,7 @@ pub fn param_row(ui: &mut egui::Ui, label: &str, p: &mut lavmfx_core::RangeParam
                 p.set(v);
             }
             reset |= r.double_clicked();
-            reset_menu(&r, p, None);
+            reset_on_right_click(&r, p, None);
             if driven {
                 let units = p.clone();
                 if let Some(d) = p.drive.as_mut() {
@@ -1359,38 +1357,18 @@ pub fn param_row(ui: &mut egui::Ui, label: &str, p: &mut lavmfx_core::RangeParam
     res
 }
 
-/// Right-click menu on a parameter's widget: "Reset to default (value)".
+/// Right-click on a parameter's widget resets it to its default at once.
 /// `to` stands in for the param's own default (mixer faders reset to
-/// full, like their double-click). Off while the param is animated, and
-/// when it has no default. Returns true when it reset.
-pub fn reset_menu(r: &egui::Response, p: &mut lavmfx_core::RangeParam, to: Option<f64>) -> bool {
-    let mut done = false;
-    r.context_menu(|ui| {
-        let target = to.or(p.default);
-        let label = match target {
-            Some(d) => {
-                let mut q = p.clone();
-                q.value = d;
-                format!("Reset to default ({})", fmt_value(&q))
-            }
-            None => "Reset to default".to_owned(),
-        };
-        let driven = p.is_driven();
-        let b = ui.add_enabled(target.is_some() && !driven, egui::Button::new(label));
-        let b = b.on_disabled_hover_text(if driven {
-            "Animated: turn the animation off first"
-        } else {
-            "This parameter has no default"
-        });
-        if b.clicked() {
-            if let Some(d) = target {
-                p.set(d);
-                done = true;
-            }
-            ui.close();
+/// full, like their double-click). Nothing happens while the param is
+/// animated, or when it has no default. Returns true when it reset.
+pub fn reset_on_right_click(r: &egui::Response, p: &mut lavmfx_core::RangeParam, to: Option<f64>) -> bool {
+    match to.or(p.default) {
+        Some(d) if r.secondary_clicked() && !p.is_driven() => {
+            p.set(d);
+            true
         }
-    });
-    done
+        _ => false,
+    }
 }
 
 // ------------------------------------------------------------ param drive
@@ -2427,7 +2405,7 @@ pub fn knob(ui: &mut egui::Ui, label: &str, p: &mut lavmfx_core::RangeParam) -> 
     {
         p.set(d);
     }
-    reset_menu(&r, p, None);
+    reset_on_right_click(&r, p, None);
     // Knob: dark ring, thick accent arc for the value, short pointer.
     let pal = super::theme::cur();
     let c = egui::pos2(rect.center().x, rect.top() + 16.0);

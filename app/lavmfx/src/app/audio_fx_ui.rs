@@ -83,7 +83,7 @@ pub fn audio_fx_rows(
                         w.set(v);
                         changed = true;
                     }
-                    changed |= super::widgets::reset_menu(&r, w, None);
+                    changed |= super::widgets::reset_on_right_click(&r, w, None);
                 }
             }
             if !sec.open {

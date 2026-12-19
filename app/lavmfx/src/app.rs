@@ -3713,7 +3713,7 @@ impl LavmfxApp {
                             .on_hover_text("Crossfader (double-click: centre)");
                         learn_target(ui, r.rect, LearnTarget::Param(cf.phase.id));
                         cf.phase.set(if r.double_clicked() { 0.0 } else { v });
-                        widgets::reset_menu(&r, &mut cf.phase, Some(0.0));
+                        widgets::reset_on_right_click(&r, &mut cf.phase, Some(0.0));
                         if ui.small_button("B").on_hover_text("Crossfader to B").clicked() {
                             cf.phase.set(1.0);
                         }
@@ -5437,7 +5437,7 @@ fn group_band(
                 let r = wheel_slider(ui, &mut v, 0.0..=1.0, Wheel::Linear, false)
                     .on_hover_text("Group master (double-click: 100 %)");
                 g.master.set(if r.double_clicked() { 1.0 } else { v });
-                widgets::reset_menu(&r, &mut g.master, Some(1.0));
+                widgets::reset_on_right_click(&r, &mut g.master, Some(1.0));
             });
         })
         .response
@@ -5615,7 +5615,7 @@ fn layer_header(
             if r.changed() {
                 d.set(secs);
             }
-            widgets::reset_menu(&r, d, None);
+            widgets::reset_on_right_click(&r, d, None);
             let t = if d.value <= 0.0 {
                 "cut".to_owned()
             } else {
@@ -5671,7 +5671,7 @@ fn layer_faders(ui: &mut egui::Ui, layer: &mut lavmfx_core::Layer, audio_control
                     layer.master.value * 100.0
                 ));
                 layer.master.set(if r.double_clicked() { 1.0 } else { v });
-                widgets::reset_menu(&r, &mut layer.master, Some(1.0));
+                widgets::reset_on_right_click(&r, &mut layer.master, Some(1.0));
                 learn_target(ui, r.rect, LearnTarget::Param(id));
             };
             let opacity = |ui: &mut egui::Ui, layer: &mut lavmfx_core::Layer, w: f32| {
@@ -5687,7 +5687,7 @@ fn layer_faders(ui: &mut egui::Ui, layer: &mut lavmfx_core::Layer, audio_control
                 ));
                 o.set(if r.double_clicked() { o.max } else { v });
                 let full = o.max;
-                widgets::reset_menu(&r, o, Some(full));
+                widgets::reset_on_right_click(&r, o, Some(full));
                 learn_target(ui, r.rect, LearnTarget::Param(o.id));
                 if r.clicked() {
                     layer.video_off = !layer.video_off;
@@ -5712,7 +5712,7 @@ fn layer_faders(ui: &mut egui::Ui, layer: &mut lavmfx_core::Layer, audio_control
                     "Layer volume {:.1} dB · click: audio on/off · double-click: 0 dB",
                     vol.value
                 ));
-                widgets::reset_menu(&r, vol, Some(0.0));
+                widgets::reset_on_right_click(&r, vol, Some(0.0));
                 if r.double_clicked() {
                     vol.set(0.0);
                 } else if r.changed() {
