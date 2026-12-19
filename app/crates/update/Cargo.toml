@@ -12,7 +12,7 @@ serde.workspace = true
 serde_json.workspace = true
 semver = "1" # version comparison (MIT / Apache-2.0)
 sha2 = "0.10" # checksum of the download (MIT / Apache-2.0)
-minisign-verify = "0.2" # signature of the checksum list (MIT)
+minisign-verify = "0.3" # signature of the checksum list (MIT)
 ureq = { version = "3", default-features = false, features = ["rustls"] } # HTTPS client (MIT / Apache-2.0)
 
 [dev-dependencies]

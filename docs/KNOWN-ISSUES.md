@@ -130,10 +130,17 @@ approach. See [CONTRIBUTING.md](../CONTRIBUTING.md).
 
 ## Updates
 
+- **0.3.3 and 0.3.4 can't install updates.** They reject every release
+  signature with "update key not usable: This signature algorithm is not
+  supported": the release key is an SLH-DSA key (minisign 2's default), and
+  their verifier only knows Ed25519. They still show "Update available";
+  install the next version by hand once, and later updates install from the
+  app.
 - **The Windows installer update isn't tested end to end.** Installing a
   newer setup over an older one from the in-app chip (silent install, settings
   kept, "Restart now" relaunching the app, "Restart later" running the setup
   on quit) has not been run on Windows yet. If it fails, install the new
   `-setup.exe` by hand.
 - **The AppImage update hasn't been tried on a real release yet.** It needs
-  two published versions, so 0.3.3 → the next one is the first real test.
+  two published versions that can verify the key, so the first version after
+  0.3.4 → the one after it is the first real test.
