@@ -385,6 +385,27 @@ mod tests {
         assert!(verified_hash(sums, &sig, "", "pkg.AppImage").is_err());
     }
 
+    /// The shipped key verifies a real release: the checksum list and its
+    /// signature as published for 0.3.4, made with the maintainer's
+    /// minisign (SLH-DSA keys by default since minisign 2).
+    #[test]
+    fn release_key_verifies_a_real_release() {
+        let sums = include_str!("../testdata/SHA256SUMS-0.3.4.txt");
+        let sig = include_str!("../testdata/SHA256SUMS-0.3.4.txt.minisig");
+        let file = "lavmfx-0.3.4-linux-x86_64.AppImage";
+        let want = sums
+            .lines()
+            .find(|l| l.ends_with(file))
+            .and_then(|l| l.split_whitespace().next())
+            .unwrap();
+        assert_eq!(verified_hash(sums, sig, PUBLIC_KEY, file).unwrap(), want);
+        let forged = sums.replacen(want, &"0".repeat(64), 1);
+        assert!(
+            verified_hash(&forged, sig, PUBLIC_KEY, file).is_err(),
+            "a changed list fails"
+        );
+    }
+
     #[test]
     fn download_end_to_end_and_tamper() {
         let payload = b"pretend appimage".to_vec();
