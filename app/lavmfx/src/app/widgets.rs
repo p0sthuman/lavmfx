@@ -409,11 +409,9 @@ pub fn wheel_slider_line(
     slider_impl(ui, value, range, wheel, vertical, size, None, line_color)
 }
 
-/// Height of a [`cap_fader`]'s knob.
-pub const CAP_H: f32 = 16.0;
-
-/// Vertical mixer fader of `size` whose knob (full width, `CAP_H` tall)
-/// carries `label` (may be empty) in `color`. Drag / wheel move it like
+/// Vertical mixer fader of `size`: the flat slider's rail with the value
+/// line in `color` (`pal.button` = switched off: grey) and `label` (may be
+/// empty) at its foot. Drag / wheel move it like
 /// [`wheel_slider`]; a plain click is left to the caller (no value box jump).
 pub fn cap_fader(
     ui: &mut egui::Ui,
@@ -467,12 +465,7 @@ fn slider_impl(
     // range handles. Sub-pixel progress is kept in temp memory.
     if r.enabled() && r.dragged() {
         let d = r.drag_delta();
-        let len = if vertical {
-            rect.height() - if cap.is_some() { CAP_H } else { 0.0 }
-        } else {
-            rect.width()
-        }
-        .max(1.0);
+        let len = if vertical { rect.height() } else { rect.width() }.max(1.0);
         let mut dt = (if vertical { -d.y } else { d.x } / len) as f64;
         if ui.input(|i| i.modifiers.shift) {
             dt *= 0.1;
@@ -505,27 +498,29 @@ fn slider_impl(
         r.mark_changed();
     }
     if let Some((label, color)) = cap.filter(|_| ui.is_rect_visible(rect)) {
+        // The flat slider's look (dark rail, a line at the value) in the
+        // fader's colour, its letter at the foot of the rail.
         let pal = super::theme::pal(ui);
-        let t = to_t(*value) as f32;
-        let travel = rect.height() - CAP_H;
-        let rail = egui::Rect::from_center_size(rect.center(), vec2(3.0, travel.max(0.0)));
-        ui.painter().rect_filled(rail, 1.0, pal.field);
-        let top = rect.top() + (1.0 - t) * travel;
-        let knob = egui::Rect::from_min_size(egui::pos2(rect.left(), top), vec2(rect.width(), CAP_H));
+        let rail = rect.shrink2(vec2(1.0, 0.0));
         let fill = if r.hovered() || r.dragged() {
-            color.lerp_to_gamma(Color32::WHITE, 0.15)
+            pal.button
         } else {
-            color
+            pal.field
         };
-        ui.painter().rect_filled(knob, 2.0, fill);
+        ui.painter().rect_filled(rail, super::theme::RADIUS as f32, fill);
+        let off = color == pal.button;
+        let col = if off { pal.text_weak } else { color };
+        let t = to_t(*value) as f32;
+        let y = rail.bottom() - t * rail.height();
+        let line = egui::Rect::from_min_max(egui::pos2(rail.left(), y - 1.5), egui::pos2(rail.right(), y + 1.5));
+        ui.painter().rect_filled(line.intersect(rail), 0.0, col);
         if !label.is_empty() {
-            let text = if color == pal.button { pal.text } else { pal.on_accent };
             ui.painter().text(
-                knob.center(),
-                egui::Align2::CENTER_CENTER,
+                egui::pos2(rail.center().x, rail.bottom() - 2.0),
+                egui::Align2::CENTER_BOTTOM,
                 label,
-                egui::FontId::proportional(11.0),
-                text,
+                egui::FontId::proportional(10.0),
+                if off { pal.text_weak } else { col },
             );
         }
     } else if ui.is_rect_visible(rect) {
