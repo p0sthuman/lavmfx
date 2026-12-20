@@ -285,6 +285,8 @@ pub struct LavmfxApp {
     pub(crate) signal_frame: lavmfx_core::signal::SignalFrame,
     /// What each signal link last saw ([`lavmfx_core::signal::links`]).
     pub(crate) link_run: lavmfx_core::signal::links::LinkRun,
+    /// RESYNC was pressed: restart LFOs and sequencers on the next step.
+    pub(crate) resync_signals: bool,
     /// Event parameters pressed since the last frame ([`lavmfx_core::trigger`]),
     /// read once here for the signal bus and Slice Chase.
     pub(crate) fired: Vec<lavmfx_core::Id>,
@@ -461,6 +463,7 @@ impl LavmfxApp {
             beat_now: false,
             signal_frame: Default::default(),
             link_run: Default::default(),
+            resync_signals: false,
             fired: Vec::new(),
             tapped: Vec::new(),
             beat_launch: Vec::new(),
@@ -5434,6 +5437,9 @@ impl eframe::App for LavmfxApp {
         let gate = |s: &lavmfx_core::fft::Spectrum| lavmfx_core::fft::gate_spectrum(s, thr);
         // Signals first: parameters read this frame's outputs.
         self.fired = lavmfx_core::trigger::take();
+        if std::mem::take(&mut self.resync_signals) {
+            self.comp.signals.restart_all(self.clock.beats());
+        }
         self.signal_frame = self.comp.signals.step(&lavmfx_core::signal::SignalCtx {
             dt: self.last_dt,
             beats: self.clock.beats(),
