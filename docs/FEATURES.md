@@ -105,6 +105,14 @@ Status words used below:
   own. Colour parameters of effects and sources can follow a colour track.
   Step length, position, restart, next and previous work over OSC / MIDI.
   *new*
+- **Gesture looper signals**: record a fader (MIDI / OSC learnable), another
+  signal or any parameter on the beat grid, then loop it. Takes are whole
+  bars (or beats, or free), set ahead or ended by a press; starts wait for
+  the next bar, and a press just after the line still lands on it. Overdub
+  writes only where you move the control, Replace writes everything, Once
+  plays the take through and stops. A parameter's cogwheel › Loop this
+  parameter makes a looper that records it and plays it back. Rec, Play,
+  Once, Overdub, Replace and Stop work over OSC / MIDI. *new*
 - **BPM Rate** drive: the value follows the tempo between a minimum and a
   maximum BPM. *new*
 - FFT from an audio input, from clips, from a layer or from the composition,

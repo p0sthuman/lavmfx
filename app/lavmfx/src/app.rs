@@ -283,6 +283,8 @@ pub struct LavmfxApp {
     /// Event parameters pressed since the last frame ([`lavmfx_core::trigger`]),
     /// read once here for the signal bus and Slice Chase.
     pub(crate) fired: Vec<lavmfx_core::Id>,
+    /// Parameters gesture loopers record, as the drive left them last frame.
+    tapped: Vec<(lavmfx_core::Id, f64)>,
     /// Autopilot changes waiting for the next detected beat:
     /// (layer, column, clip, beats after which it changes anyway).
     beat_launch: Vec<(usize, usize, lavmfx_core::Id, f64)>,
@@ -454,6 +456,7 @@ impl LavmfxApp {
             beat_now: false,
             signal_frame: Default::default(),
             fired: Vec::new(),
+            tapped: Vec::new(),
             beat_launch: Vec::new(),
             cue_seek: Vec::new(),
             remote: Default::default(),
@@ -769,6 +772,45 @@ impl LavmfxApp {
                                     }
                                 }
                             }
+                            app.selected_layer = Some(0);
+                        }
+                        // `=looper`: two gesture loopers: one with a two-bar take (a drawn swell)
+                        // playing from the next bar, shown in the Signal Editor; one recording
+                        // layer 1's master, which follows it.
+                        Ok("looper") => {
+                            if let Some(p) = app.dock.find_tab(&dock::Tab::Clip) {
+                                app.dock[p.surface][p.node].append_tab(dock::Tab::Signals);
+                            }
+                            dock::focus_tab(&mut app.dock, dock::Tab::Signals);
+                            use lavmfx_core::signal::NodeKind;
+                            use lavmfx_core::signal::looper::{Looper, RES, Source};
+                            let ids = &mut app.comp.ids;
+                            let mut a = Looper::new(ids);
+                            let n = (8.0 * RES) as usize;
+                            a.data = (0..n)
+                                .map(|k| {
+                                    let x = k as f32 / n as f32;
+                                    (0.5 - 0.45 * (x * std::f32::consts::TAU).cos())
+                                        * (0.6 + 0.4 * (x * 9.0).sin().abs())
+                                })
+                                .collect();
+                            a.bars = 2;
+                            lavmfx_core::trigger::fire(a.play.id);
+                            let a = app.comp.signals.add(ids, NodeKind::Looper(Box::new(a)));
+                            let mut b = Looper::new(ids);
+                            let master = app.comp.layers.first().map(|l| l.master.id);
+                            if let Some(m) = master {
+                                b.source = Source::Param {
+                                    id: m,
+                                    label: "/composition/layers/1/master".into(),
+                                };
+                            }
+                            let b = app.comp.signals.add(ids, NodeKind::Looper(Box::new(b)));
+                            if let Some(l) = app.comp.layers.first_mut() {
+                                l.master.inputs.get_or_insert_with(Default::default).bind(b);
+                            }
+                            app.selected_signal = Some(a);
+                            dock::open_signal_editor(&mut app.dock);
                             app.selected_layer = Some(0);
                         }
                         // `=cues`: the Parameter Cues panel next to the Clip panel, with a base look,
@@ -5363,7 +5405,9 @@ impl eframe::App for LavmfxApp {
             beats: self.clock.beats(),
             tempo: self.comp.tempo_controller.tempo.value,
             fired: &self.fired,
+            params: &self.tapped,
         });
+        let taps = lavmfx_core::signal::Taps::new(self.comp.signals.param_sources());
         self.comp.drive(&lavmfx_core::drive::DriveFrame {
             dt: self.last_dt,
             beats: self.clock.beats(),
@@ -5374,8 +5418,10 @@ impl eframe::App for LavmfxApp {
             layers: self.audio.layers(self.comp.layers.len()).iter().map(gate).collect(),
             beat: self.beat_now,
             signals: Some(&self.signal_frame),
+            taps: Some(&taps),
             staged_layers: self.staged_layers(),
         });
+        self.tapped = taps.into_values();
         prof::mark("drive");
         self.tick_playback();
         self.tick_cue_seek();
@@ -5469,6 +5515,7 @@ impl eframe::App for LavmfxApp {
         signals_ui::publish(ui.ctx(), &self.comp.signals);
         self.bin_drops.new_frame();
         egui::CentralPanel::no_frame().show(ui, |ui| dock::show(self, ui));
+        self.loop_parameter_request(&ctx);
         prof::mark("dock panels");
         // A click anywhere but the auditioned browser item / the FX toggle
         // switches the Preview Monitor effect off.

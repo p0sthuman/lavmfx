@@ -203,6 +203,17 @@ When a check needs sound, start at a low volume.
     the colour changes with the steps; picking a colour by hand wins until
     the next step.
   - Save, reopen, undo / redo.
+- **Gesture looper** (Signals › + Add › Gesture Looper, or a parameter's
+  cogwheel › Loop this parameter):
+  - Learn a MIDI fader onto the looper's Input, press Rec, move the fader
+    for a bar or two, press Rec again: the loop plays from the bar line and
+    a parameter bound to the looper follows it.
+  - Loop this parameter on a layer's Master or an effect parameter: record
+    a move by hand, then it plays back by itself; during Overdub, grab the
+    parameter and change one part of the loop.
+  - Replace, Once, Stop; Bars 1 / 2 / 4 (recording ends by itself) and
+    Quantise Beat / Off; learn MIDI pads onto Rec / Play / Overdub / Stop.
+  - Save, reopen (the take is kept), undo / redo a take.
 - **Media Bin** (View › Panels › Media Bin; passed on Linux 2026-12-20):
   - On Windows and macOS: right-click a clip › Show in file manager selects
     the file; dropping files and folders from the file manager.

@@ -13,6 +13,7 @@ use eframe::egui::{self, RichText, vec2};
 use lavmfx_core::Id;
 use lavmfx_core::signal::inputs::{Combine, Transform};
 use lavmfx_core::signal::lfo::{self, Lfo, LoopMode, Unit, Wave};
+use lavmfx_core::signal::looper::{self, Looper, Quantise, Source as LoopSource, State as LoopState};
 use lavmfx_core::signal::seq::{self, Advance, Sequencer, TrackKind};
 use lavmfx_core::signal::{NodeKind, Signals};
 
@@ -206,11 +207,33 @@ pub fn color_rows(ui: &mut egui::Ui, p: &mut lavmfx_core::param::ColorParam) {
     }
 }
 
+/// Asked from a parameter's cogwheel: make a gesture looper recording
+/// parameter `.0` and bind the parameter to it (done by the app after the
+/// panels, [`LavmfxApp::loop_parameter_request`]).
+#[derive(Debug, Clone, Copy, Default)]
+struct LoopRequest(Id);
+
+fn loop_request_id() -> egui::Id {
+    egui::Id::unique("lavmfx-loop-parameter")
+}
+
 /// The cogwheel menu's Inputs part: bind / unbind signals, combine mode.
 pub fn inputs_menu(ui: &mut egui::Ui, p: &mut lavmfx_core::RangeParam) {
     let list = registry(ui.ctx());
     ui.separator();
     ui.label(RichText::new("Inputs (signals)").weak());
+    if ui
+        .button("    Loop this parameter")
+        .on_hover_text(
+            "Add a gesture looper that records this parameter, and let the parameter play the loop back \
+             (Signal Editor: Rec, Play, Overdub…)",
+        )
+        .clicked()
+    {
+        let id = p.id;
+        ui.ctx().data_mut(|d| d.insert_temp(loop_request_id(), LoopRequest(id)));
+        ui.close();
+    }
     if list.is_empty() {
         ui.label(
             RichText::new("No signals yet: add some in View › Panels › Signals")
@@ -466,6 +489,7 @@ fn kind_tag(k: &NodeKind) -> &'static str {
         NodeKind::Expr { .. } => "f(x)",
         NodeKind::Lfo(_) => "LFO",
         NodeKind::Sequencer(_) => "SEQ",
+        NodeKind::Looper(_) => "LOOP",
     }
 }
 
@@ -486,6 +510,7 @@ fn kind_hover(k: &NodeKind) -> &'static str {
         NodeKind::Expr { .. } => "Formula over other signals",
         NodeKind::Lfo(_) => "LFO: a repeating wave",
         NodeKind::Sequencer(_) => "Step sequencer: each of its tracks is a signal",
+        NodeKind::Looper(_) => "Gesture looper: records a fader, a signal or a parameter and loops it",
     }
 }
 
@@ -514,11 +539,11 @@ impl LavmfxApp {
     /// the Signal Editor; drag ≡ onto a parameter to bind it.
     pub(super) fn signals_panel(&mut self, ui: &mut egui::Ui) {
         let pal = theme::pal(ui);
-        // 0 value, 1 formula, 2 LFO, 3 sequencer.
+        // 0 value, 1 formula, 2 LFO, 3 sequencer, 4 looper.
         let mut add_kind = None;
         ui.horizontal_wrapped(|ui| {
             ui.menu_button("+ Add ▾", |ui| {
-                let items: [(&str, &str); 4] = [
+                let items: [(&str, &str); 5] = [
                     ("Value", "A value you set here or over OSC / MIDI"),
                     (
                         "Formula",
@@ -532,6 +557,11 @@ impl LavmfxApp {
                         "Sequencer",
                         "Steps played by beat, time, a position or by hand; tracks of numbers, on / off, choices or \
                          colours, each its own signal",
+                    ),
+                    (
+                        "Gesture Looper",
+                        "Records a fader, a signal or a parameter on the beat grid and loops it; overdub, replace, \
+                         play once. To loop a parameter: its cogwheel › Loop this parameter",
                     ),
                 ];
                 for (k, (label, hover)) in items.into_iter().enumerate() {
@@ -555,6 +585,7 @@ impl LavmfxApp {
                 0 => NodeKind::value(ids, 0.0),
                 1 => NodeKind::Expr { formula: "0".into() },
                 2 => NodeKind::Lfo(Box::new(Lfo::new(ids))),
+                4 => NodeKind::Looper(Box::new(Looper::new(ids))),
                 _ => return self.comp.signals.add_sequencer(ids),
             };
             self.comp.signals.add(ids, kind)
@@ -609,7 +640,7 @@ impl LavmfxApp {
                 }
                 let tag = ui
                     .add_sized(
-                        [26.0, 16.0],
+                        [30.0, 16.0],
                         egui::Label::new(RichText::new(kind_tag(&node.kind)).small().color(pal.text_weak))
                             .sense(egui::Sense::click()),
                     )
@@ -638,6 +669,8 @@ impl LavmfxApp {
                         // Keys, MIDI, DMX and pads can be learned onto it.
                         super::shortcuts::learn_target(ui, r.rect, super::shortcuts::LearnTarget::Param(value.id));
                     }
+                    // Loopers: red while recording.
+                    NodeKind::Looper(l) => meter(ui, node.out, l.state == LoopState::Recording, room),
                     _ => meter(ui, node.out, node.error().is_some(), room),
                 }
                 ui.add_sized(
@@ -699,6 +732,7 @@ impl LavmfxApp {
     /// The Signal Editor: everything about the signal selected in the list.
     pub(super) fn signal_editor_panel(&mut self, ui: &mut egui::Ui) {
         let pal = theme::pal(ui);
+        let beats = self.clock.beats();
         let snapshot = self.comp.signals.clone();
         let Some(id) = self.selected_signal.filter(|&id| snapshot.node(id).is_some()) else {
             ui.add(
@@ -766,6 +800,9 @@ impl LavmfxApp {
             NodeKind::Sequencer(q) => {
                 track_edit = seq_body(ui, &snapshot, id, q, address.as_deref().unwrap_or_default());
             }
+            NodeKind::Looper(l) => {
+                looper_body(ui, &snapshot, id, l, address.as_deref().unwrap_or_default(), beats);
+            }
         }
         if let Some(e) = node.error() {
             ui.add(egui::Label::new(RichText::new(e).small().color(pal.danger)).wrap());
@@ -780,6 +817,301 @@ impl LavmfxApp {
             None => {}
         }
     }
+}
+
+impl LavmfxApp {
+    /// After the panels: a parameter's "Loop this parameter" makes a
+    /// looper recording it, binds the parameter to the looper and shows it
+    /// in the Signal Editor.
+    pub(super) fn loop_parameter_request(&mut self, ctx: &egui::Context) {
+        let Some(LoopRequest(pid)) = ctx.data_mut(|d| d.remove_temp::<LoopRequest>(loop_request_id())) else {
+            return;
+        };
+        let Some(address) = lavmfx_core::control::param_addresses(&self.comp).remove(&pid) else {
+            self.status = "This parameter has no control address, so it can't be looped".into();
+            return;
+        };
+        let mut l = Looper::new(&mut self.comp.ids);
+        l.source = LoopSource::Param {
+            id: pid,
+            label: address.clone(),
+        };
+        let id = self.comp.signals.add(&mut self.comp.ids, NodeKind::Looper(Box::new(l)));
+        let sel = self.control_selection();
+        let bound = lavmfx_core::control::with_range(&mut self.comp, &sel, &address, |p| (bind(p, id), true));
+        if bound.is_none() {
+            self.status = format!("Can't bind {address} to the looper");
+        }
+        self.selected_signal = Some(id);
+        super::dock::open_signal_editor(&mut self.dock);
+    }
+}
+
+/// Take lengths offered (bars; 0 = until the next press).
+const BAR_CHOICES: [u32; 8] = [0, 1, 2, 4, 8, 16, 32, 64];
+
+fn bars_text(n: u32) -> String {
+    match n {
+        0 => "Free".into(),
+        1 => "1 bar".into(),
+        n => format!("{n} bars"),
+    }
+}
+
+/// The last two segments of an address ("…/layers/1/master" → "1 / master").
+fn short_address(a: &str) -> String {
+    let segs: Vec<&str> = a.split('/').filter(|s| !s.is_empty()).collect();
+    match segs.len() {
+        0 => a.to_owned(),
+        1 => segs[0].to_owned(),
+        n => format!("{} / {}", segs[n - 2], segs[n - 1]),
+    }
+}
+
+/// A gesture looper's settings: what it records, Bars, Quantise, the
+/// transport (each button a learn target), state and the take.
+fn looper_body(ui: &mut egui::Ui, bus: &Signals, id: Id, l: &mut Looper, address: &str, beats: f64) {
+    let pal = theme::pal(ui);
+    ui.horizontal(|ui| {
+        ui.add_space(14.0);
+        ui.spacing_mut().item_spacing.x = 4.0;
+        ui.label(RichText::new("Records").small());
+        let shown = match &l.source {
+            LoopSource::Input => "Its Input fader".to_owned(),
+            LoopSource::Signal(s) => bus.name_of(*s).unwrap_or("(deleted signal)").to_owned(),
+            LoopSource::Param { label, .. } => short_address(label),
+        };
+        let hover = match &l.source {
+            LoopSource::Param { label, .. } => format!("Parameter {label}"),
+            _ => "What the looper records".to_owned(),
+        };
+        egui::ComboBox::from_id_salt(("loop-src", id))
+            .width((ui.available_width() - 8.0).clamp(80.0, 220.0))
+            .truncate()
+            .selected_text(shown)
+            .show_ui(ui, |ui| {
+                if ui
+                    .selectable_label(l.source == LoopSource::Input, "Its Input fader")
+                    .on_hover_text("The fader below: move it, or learn a MIDI / OSC control onto it")
+                    .clicked()
+                {
+                    l.source = LoopSource::Input;
+                }
+                if let LoopSource::Param { label, .. } = &l.source {
+                    let _ = ui
+                        .selectable_label(true, short_address(label))
+                        .on_hover_text(label.as_str());
+                }
+                for o in bus.outputs().into_iter().filter(|o| o.id != id) {
+                    let src = LoopSource::Signal(o.id);
+                    if ui.selectable_label(l.source == src, &o.name).clicked() {
+                        l.source = src;
+                    }
+                }
+                ui.label(
+                    RichText::new("A parameter: its cogwheel › Loop this parameter")
+                        .small()
+                        .weak(),
+                );
+            })
+            .response
+            .on_hover_text(hover);
+    });
+    if l.source == LoopSource::Input {
+        widgets::param_row(
+            ui,
+            "Input",
+            &mut l.input,
+            widgets::RowOpts {
+                animate: true,
+                hover: "Move this (or the MIDI / OSC control learned onto it) while recording or overdubbing",
+                ..Default::default()
+            },
+        );
+    }
+    ui.horizontal_wrapped(|ui| {
+        ui.add_space(14.0);
+        ui.spacing_mut().item_spacing.x = 3.0;
+        egui::ComboBox::from_id_salt(("loop-bars", id))
+            .width(64.0)
+            .selected_text(bars_text(l.bars))
+            .show_ui(ui, |ui| {
+                for n in BAR_CHOICES {
+                    ui.selectable_value(&mut l.bars, n, bars_text(n));
+                }
+            })
+            .response
+            .on_hover_text(
+                "Take length: recording ends by itself after this · Free: when you press Rec, Play or Stop again",
+            );
+        enum_combo(
+            ui,
+            ("loop-quantise", id),
+            "Where starts and ends land: the next bar, the next beat, or at once (Off: free lengths). A press \
+             just after a line counts as on it",
+            &mut l.quantise,
+            &Quantise::ALL,
+            52.0,
+        );
+    });
+    let has_take = !l.data.is_empty();
+    let waiting = l.pending.map(|(a, _)| a);
+    ui.horizontal_wrapped(|ui| {
+        ui.add_space(14.0);
+        ui.spacing_mut().item_spacing.x = 3.0;
+        let buttons = [
+            (
+                looper::Action::Record,
+                "Rec",
+                "Record from the next line · press again (or Play) to end it there and play",
+                l.state == LoopState::Recording,
+                true,
+            ),
+            (
+                looper::Action::Play,
+                "Play",
+                "Loop the take from the next line",
+                l.state == LoopState::Playing && !l.once,
+                has_take,
+            ),
+            (
+                looper::Action::Once,
+                "Once",
+                "Play the take through once, then stop",
+                l.state == LoopState::Playing && l.once,
+                has_take,
+            ),
+            (
+                looper::Action::Overdub,
+                "Overdub",
+                "While playing: write where the input moves, keep the rest · press again to keep it",
+                l.state == LoopState::Overdub,
+                has_take,
+            ),
+            (
+                looper::Action::Replace,
+                "Replace",
+                "While playing: write everything · press again to keep it",
+                l.state == LoopState::Replace,
+                has_take,
+            ),
+            (
+                looper::Action::Stop,
+                "Stop",
+                "Stop (a recording ends at the next line); the input passes through",
+                false,
+                true,
+            ),
+        ];
+        for (a, label, hover, on, enabled) in buttons {
+            let Some(ev) = l.events().iter().find(|(x, _)| *x == a).map(|(_, e)| e.id) else {
+                continue;
+            };
+            let mut text = RichText::new(label);
+            if waiting == Some(a) {
+                text = text.color(pal.pending);
+            } else if on && a == looper::Action::Record {
+                text = text.color(pal.danger);
+            }
+            let what = lavmfx_core::control::norm(a.name());
+            let what = if what == "once" { "playonce".to_owned() } else { what };
+            let r = ui
+                .add_enabled(enabled, egui::Button::new(text).selected(on))
+                .on_hover_text(format!("{hover} · OSC / MIDI: {address}/{what}"));
+            if r.clicked() {
+                lavmfx_core::trigger::fire(ev);
+            }
+            super::shortcuts::learn_target(ui, r.rect, super::shortcuts::LearnTarget::Param(ev));
+        }
+        if ui
+            .add_enabled(has_take, egui::Button::new("Clear"))
+            .on_hover_text("Throw the take away")
+            .clicked()
+        {
+            l.clear();
+        }
+    });
+    // State, what waits, the length.
+    let mut status = l.state.name().to_owned();
+    if let Some((a, at)) = l.pending {
+        status = format!("{status} · {} at beat {}", a.name(), at.round() as i64 + 1);
+    }
+    match l.state {
+        LoopState::Recording => {
+            let got = l.recorded_beats();
+            status.push_str(&format!(" · {got:.1} beats"));
+            if let Some(end) = l.record_end() {
+                status.push_str(&format!(" of {end:.0}"));
+            }
+        }
+        _ if has_take => {
+            let len = l.len_beats();
+            let bars = len / looper::BAR;
+            if (bars - bars.round()).abs() < 1e-6 {
+                status.push_str(&format!(" · take {}", bars_text(bars.round() as u32)));
+            } else {
+                status.push_str(&format!(" · take {len:.2} beats"));
+            }
+        }
+        _ => status.push_str(" · nothing recorded yet"),
+    }
+    let colour = match l.state {
+        LoopState::Recording => pal.danger,
+        LoopState::Overdub | LoopState::Replace => pal.pending,
+        _ => pal.text_weak,
+    };
+    ui.horizontal(|ui| {
+        ui.add_space(14.0);
+        ui.add(egui::Label::new(RichText::new(status).small().color(colour)).truncate());
+    });
+    take_view(ui, l, beats);
+}
+
+/// The take as a line, with the play head while it plays.
+fn take_view(ui: &mut egui::Ui, l: &Looper, beats: f64) {
+    let t = theme::cur();
+    ui.horizontal(|ui| {
+        ui.add_space(14.0);
+        let w = (ui.available_width() - 4.0).max(60.0);
+        let (rect, _) = ui.allocate_exact_size(vec2(w, 40.0), egui::Sense::hover());
+        let p = ui.painter_at(rect.expand(3.0));
+        p.rect_filled(rect, 2.0, t.field);
+        let s = l.samples();
+        if s.is_empty() {
+            return;
+        }
+        // Bar lines.
+        let beats_len = s.len() as f64 / looper::RES;
+        let bars = (beats_len / looper::BAR).ceil() as usize;
+        if bars > 1 && bars <= 64 {
+            for b in 1..bars {
+                let x = rect.left() + (b as f64 * looper::BAR / beats_len) as f32 * rect.width();
+                p.line_segment(
+                    [egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())],
+                    (1.0, t.border),
+                );
+            }
+        }
+        let n = s.len();
+        let cols = (rect.width() as usize).clamp(2, 1024);
+        let line: Vec<egui::Pos2> = (0..cols)
+            .map(|c| {
+                let k = (c * n / cols).min(n - 1);
+                egui::pos2(
+                    rect.left() + c as f32 * rect.width() / (cols - 1) as f32,
+                    rect.bottom() - s[k].clamp(0.0, 1.0) * rect.height(),
+                )
+            })
+            .collect();
+        p.add(egui::Shape::line(line, (1.5, t.accent)));
+        if matches!(l.state, LoopState::Playing | LoopState::Overdub | LoopState::Replace) {
+            let x = rect.left() + l.position(beats) as f32 * rect.width();
+            p.line_segment(
+                [egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())],
+                (1.0, t.text_strong),
+            );
+        }
+    });
 }
 
 /// A track added or removed in the sequencer editor (done outside the
@@ -813,7 +1145,7 @@ fn track_row(ui: &mut egui::Ui, bus: &Signals, t: &mut seq::Track) -> bool {
             super::effects_ui::drag_label(ui.ctx(), &t.name);
         }
         ui.add_sized(
-            [26.0, 16.0],
+            [30.0, 16.0],
             egui::Label::new(RichText::new(track_tag(t.kind)).small().color(pal.text_weak)),
         )
         .on_hover_text(format!("{} track of the sequencer above", t.kind.name()));
