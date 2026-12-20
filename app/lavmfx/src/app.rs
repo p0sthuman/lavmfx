@@ -616,7 +616,7 @@ impl LavmfxApp {
                             dock::focus_tab(&mut app.dock, dock::Tab::Layer);
                             use lavmfx_core::signal::NodeKind;
                             let s = &mut app.comp.signals;
-                            let v = s.add(&mut app.comp.ids, NodeKind::Value { value: 0.6 });
+                            let v = s.add_value(&mut app.comp.ids, 0.6);
                             let _ = s.rename(v, "Fader");
                             let f = s.add(
                                 &mut app.comp.ids,

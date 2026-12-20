@@ -86,6 +86,7 @@ says so.
 | `get_outputs`, `set_outputs` | Output mode, test card, screens and slices on / off (not undoable) |
 | `snapshot` | A PNG of the composition as rendered now (512 px wide by default) |
 | `get_timeline`, `edit_timeline`, `timeline_transport` | The show timeline: read it; add / change / remove tracks, clips, cue marks, animation lanes and keys; play, stop, seek, render to a file |
+| `get_signals`, `edit_signals` | The signal bus: list values and formulas with their outputs; add, set, rename and remove them; bind them to parameters (with combine mode and transform) and unbind |
 | `undo`, `redo` | As Ctrl+Z / Ctrl+Shift+Z |
 
 Addresses are the same as for OSC and MIDI, e.g.

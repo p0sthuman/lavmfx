@@ -419,6 +419,46 @@ fn tools() -> Vec<Tool> {
             },
         },
         Tool {
+            name: "get_signals",
+            title: "Signals",
+            description: "The signal bus: named values and formulas that parameters can follow. Each has a name, \
+                type (value or formula), its value (0..1) or formula, this frame's output 'out', an 'error' when \
+                a formula can't run (it outputs 0), and for values the control address to set it \
+                (set_parameter works on it too).",
+            read_only: true,
+            schema: no_args,
+        },
+        Tool {
+            name: "edit_signals",
+            title: "Edit signals and bind them to parameters",
+            description: "Edit the signal bus (undoable). Signals are named by name (case, spaces and _ ignored).\n\
+                add {type: value | formula, name?, value? (0..1), formula?} → {name};\n\
+                remove {name}; set {name, value? | formula?, rename?};\n\
+                bind {address (a range parameter), signal, combine? (Last Changed, Add, Multiply, Max, Min), \
+                transform? {invert, lo, hi (0..1 of the parameter's range the signal covers), steps, smooth \
+                (seconds), deadband, formula (parameter units: $VAL, $MIN, $MAX)}} → {inputs};\n\
+                unbind {address, signal? (none = all)}.\n\
+                Formulas: + - * / % ^, comparisons, and / or / not, a ? b : c, min max avg clamp mix step pow \
+                abs sqrt sin cos tan exp log floor ceil round fract sign, pi, $BEATS, $TEMPO, other signals by \
+                name with spaces as _. A parameter with several signals follows the one that moved last \
+                (Last Changed, its own value included) unless combine says otherwise.",
+            read_only: false,
+            schema: || {
+                json!({ "type": "object", "required": ["action"], "properties": {
+                    "action": { "type": "string", "enum": ["add", "remove", "set", "bind", "unbind"] },
+                    "type": { "type": "string", "enum": ["value", "formula"] },
+                    "name": { "type": "string" },
+                    "value": { "type": "number", "minimum": 0, "maximum": 1 },
+                    "formula": { "type": "string" },
+                    "rename": { "type": "string" },
+                    "address": { "type": "string" },
+                    "signal": { "type": "string" },
+                    "combine": { "type": "string", "enum": ["Last Changed", "Add", "Multiply", "Max", "Min"] },
+                    "transform": { "type": "object" }
+                }})
+            },
+        },
+        Tool {
             name: "get_timeline",
             title: "Show timeline",
             description: "The show timeline: tracks (each plays on a layer, 1-based) holding clips (id, source: \
@@ -742,6 +782,18 @@ fn run(api: &dyn Api, name: &str, args: &J) -> Result<String, String> {
         },
         "disconnect_all" => press("/composition/disconnectall".into()),
         "get_timeline" => lav("GET", "timeline", None),
+        "get_signals" => lav("GET", "signals", None),
+        "edit_signals" => {
+            let action = str_arg(args, "action")?;
+            if !["add", "remove", "set", "bind", "unbind"].contains(&action) {
+                return Err(format!("unknown action '{action}' (add, remove, set, bind, unbind)"));
+            }
+            let mut body = args.clone();
+            if let Some(o) = body.as_object_mut() {
+                o.remove("action");
+            }
+            lav("POST", &format!("signals/{action}"), Some(&body))
+        }
         "edit_timeline" => {
             let action = str_arg(args, "action")?;
             let (_, path) = TIMELINE_EDITS
@@ -1080,6 +1132,37 @@ mod tests {
         let r = call(&api, "trigger", &json!({ "address": "/composition/x" }));
         assert_eq!(r["isError"], true);
         assert!(text(&r).contains("404") && text(&r).contains("unknown address"));
+    }
+
+    #[test]
+    fn signal_tools() {
+        let api = fake(|_| (200, r#"{"name":"Fader"}"#.into()));
+        let r = call(
+            &api,
+            "edit_signals",
+            &json!({ "action": "add", "type": "value", "name": "Fader" }),
+        );
+        assert_eq!(r["isError"], false);
+        call(
+            &api,
+            "edit_signals",
+            &json!({ "action": "bind", "address": "/composition/master", "signal": "fader" }),
+        );
+        call(&api, "get_signals", &json!({}));
+        assert_eq!(call(&api, "edit_signals", &json!({ "action": "zap" }))["isError"], true);
+        let seen = api.seen.borrow();
+        let paths: Vec<(&str, &str)> = seen.iter().map(|(m, p, _)| (m.as_str(), p.as_str())).collect();
+        assert_eq!(
+            paths,
+            [
+                ("POST", "/api/v1/lavmfx/signals/add"),
+                ("POST", "/api/v1/lavmfx/signals/bind"),
+                ("GET", "/api/v1/lavmfx/signals"),
+            ]
+        );
+        let body = seen[0].2.as_ref().unwrap();
+        assert!(body.get("action").is_none(), "the action picks the path, it isn't sent");
+        assert_eq!(body["name"], "Fader");
     }
 
     #[test]

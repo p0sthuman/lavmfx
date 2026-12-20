@@ -30,6 +30,8 @@
 //! | POST | `timeline/seek` | `{"time"}` | 204 |
 //! | POST | `timeline/render` | | `{"rendering": true}`; progress in `GET timeline` › `rendering` |
 //! | POST | `timeline/<edit>` | see `lavmfx_core::timeline_api` | `{"track"}`, `{"id"}`, … |
+//! | GET  | `signals` | | the signal bus: name, type, value / formula, output, error, address |
+//! | POST | `signals/<edit>` | see `lavmfx_core::signal::api` (add, remove, set, bind, unbind) | `{"name"}`, `{"inputs"}` |
 //!
 //! Layers, columns and effect indices are 1-based, as in control addresses.
 //! Every change to the composition goes through the undo history like a
@@ -304,6 +306,17 @@ impl LavmfxApp {
             },
             ("POST", p) if p.starts_with("timeline/") => {
                 match lavmfx_core::timeline_api::edit(&mut self.comp, &p["timeline/".len()..], &body) {
+                    Ok(v) => {
+                        self.changed();
+                        r.json(&v)
+                    }
+                    Err((code, msg)) => r.respond(code, "text/plain", msg.into_bytes()),
+                }
+            }
+            ("GET", "signals") => r.json(&lavmfx_core::signal::api::view(&self.comp.signals)),
+            ("POST", p) if p.starts_with("signals/") => {
+                let sel = self.control_selection();
+                match lavmfx_core::signal::api::edit(&mut self.comp, &sel, &p["signals/".len()..], &body) {
                     Ok(v) => {
                         self.changed();
                         r.json(&v)

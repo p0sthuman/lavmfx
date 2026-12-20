@@ -334,7 +334,7 @@ mod tests {
     use crate::id::IdGen;
     use crate::model::Composition;
     use crate::param::RangeParam;
-    use crate::signal::{NodeKind, SignalCtx, Signals};
+    use crate::signal::{SignalCtx, Signals};
 
     /// A bus with two hand-set signals, and a 0..100 parameter.
     struct Rig {
@@ -349,14 +349,14 @@ mod tests {
         fn new() -> Self {
             let mut ids = IdGen::new();
             let mut bus = Signals::default();
-            let a = bus.add(&mut ids, NodeKind::Value { value: 0.0 });
-            let b = bus.add(&mut ids, NodeKind::Value { value: 0.0 });
+            let a = bus.add_value(&mut ids, 0.0);
+            let b = bus.add_value(&mut ids, 0.0);
             let p = RangeParam::new(ids.alloc(), 0.0, 100.0, 50.0);
             Self { ids, bus, a, b, p }
         }
 
         fn set(&mut self, id: Id, v: f64) {
-            self.bus.node_mut(id).unwrap().kind = NodeKind::Value { value: v };
+            self.bus.set_value(id, v);
         }
 
         fn inputs(&mut self) -> &mut ParamInputs {
@@ -595,7 +595,7 @@ mod tests {
     #[test]
     fn saved_but_runtime_isnt_and_animation_isnt_an_edit() {
         let mut c = Composition::new("T", 1, 1);
-        let s = c.signals.add(&mut c.ids, NodeKind::Value { value: 0.5 });
+        let s = c.signals.add_value(&mut c.ids, 0.5);
         let plain = serde_json::to_string(&c.layers[0].master).unwrap();
         assert!(!plain.contains("inputs"), "no inputs, no field (REST shape)");
         let mut h = crate::history::History::default();

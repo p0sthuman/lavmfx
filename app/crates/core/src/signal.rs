@@ -15,6 +15,7 @@
 //! a formula that reads itself through others (a cycle), or names a signal
 //! that doesn't exist, outputs 0 and reports why ([`SignalNode::error`]).
 
+pub mod api;
 pub mod expr;
 pub mod inputs;
 
@@ -24,10 +25,13 @@ use self::expr::{Env, ExprError, Program};
 
 use crate::control::{norm, skip_runtime};
 use crate::id::{Id, IdGen};
+use crate::param::RangeParam;
 
-/// All signal nodes of a composition, in panel order.
+/// All signal nodes of a composition, in panel order. Saved as a plain list
+/// of named nodes, so the control address walk finds a value node's
+/// parameter at `/composition/signals/<name>/value`.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(transparent)]
 pub struct Signals {
     pub nodes: Vec<SignalNode>,
 }
@@ -37,6 +41,7 @@ pub struct Signals {
 pub struct SignalNode {
     pub id: Id,
     pub name: String,
+    #[serde(flatten)]
     pub kind: NodeKind,
     /// Output this frame (not saved; kept through param round trips).
     #[serde(default, rename = "rt_out", skip_serializing_if = "skip_runtime")]
@@ -73,13 +78,21 @@ impl SignalNode {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum NodeKind {
-    /// A value set by hand (or by OSC / MIDI through its address).
-    Value { value: f64 },
+    /// A value set by hand, or by OSC / MIDI / cues through its parameter
+    /// (0..1, `/composition/signals/<name>/value`).
+    Value { value: RangeParam },
     /// A formula over other signals ([`expr`]).
     Expr { formula: String },
 }
 
 impl NodeKind {
+    /// A hand-set value node at `v` (0..1).
+    pub fn value(ids: &mut IdGen, v: f64) -> Self {
+        NodeKind::Value {
+            value: RangeParam::new(ids.alloc(), 0.0, 1.0, v),
+        }
+    }
+
     /// Name stem for a new node of this kind ("Value 1", "Value 2"…).
     pub fn stem(&self) -> &'static str {
         match self {
@@ -193,6 +206,31 @@ impl Signals {
         id
     }
 
+    /// Add a hand-set value node at `v`; returns its id.
+    pub fn add_value(&mut self, ids: &mut IdGen, v: f64) -> Id {
+        let kind = NodeKind::value(ids, v);
+        self.add(ids, kind)
+    }
+
+    /// The hand-set value of value node `id`.
+    pub fn value_of(&self, id: Id) -> Option<f64> {
+        match &self.node(id)?.kind {
+            NodeKind::Value { value } => Some(value.value),
+            _ => None,
+        }
+    }
+
+    /// Set value node `id` (clamped to 0..1); `false` if it isn't one.
+    pub fn set_value(&mut self, id: Id, v: f64) -> bool {
+        match self.node_mut(id).map(|n| &mut n.kind) {
+            Some(NodeKind::Value { value }) => {
+                value.set(v);
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// Remove node `id`; `false` if there's none.
     pub fn remove(&mut self, id: Id) -> bool {
         let before = self.nodes.len();
@@ -241,7 +279,7 @@ impl Signals {
         let mut buf = [0.0f64; 32];
         for i in order {
             let out = match &self.nodes[i].kind {
-                NodeKind::Value { value } => *value,
+                NodeKind::Value { value } => value.value,
                 NodeKind::Expr { .. } => {
                     let n = &self.nodes[i];
                     match (&n.rt.compiled, &n.rt.error) {
@@ -373,16 +411,12 @@ mod tests {
     use crate::history::{History, undo_key};
     use crate::model::Composition;
 
-    fn value(v: f64) -> NodeKind {
-        NodeKind::Value { value: v }
-    }
-
     #[test]
     fn add_names_and_step() {
         let mut ids = IdGen::new();
         let mut s = Signals::default();
-        let a = s.add(&mut ids, value(0.25));
-        let b = s.add(&mut ids, value(0.75));
+        let a = s.add_value(&mut ids, 0.25);
+        let b = s.add_value(&mut ids, 0.75);
         assert_eq!(s.node(a).unwrap().name, "Value 1");
         assert_eq!(s.node(b).unwrap().name, "Value 2");
         let f = s.step(&SignalCtx::default());
@@ -394,7 +428,7 @@ mod tests {
         // Freed names are reused.
         assert!(s.remove(a));
         assert!(!s.remove(a));
-        let c = s.add(&mut ids, value(0.0));
+        let c = s.add_value(&mut ids, 0.0);
         assert_eq!(s.node(c).unwrap().name, "Value 1");
     }
 
@@ -402,8 +436,8 @@ mod tests {
     fn names_are_unique_and_formula_safe() {
         let mut ids = IdGen::new();
         let mut s = Signals::default();
-        let a = s.add(&mut ids, value(0.0));
-        let b = s.add(&mut ids, value(0.0));
+        let a = s.add_value(&mut ids, 0.0);
+        let b = s.add_value(&mut ids, 0.0);
         assert_eq!(s.rename(a, "  Kick Level "), Ok(()));
         assert_eq!(s.node(a).unwrap().name, "Kick Level");
         assert_eq!(s.rename(b, "kick_level"), Err(NameError::Taken), "same as an address");
@@ -430,7 +464,7 @@ mod tests {
         // Listed before the nodes it reads: still evaluated after them.
         let f = s.add(&mut ids, formula("value_1 * 2 + Formula_2"));
         let g = s.add(&mut ids, formula("value1 + 0.25"));
-        let v = s.add(&mut ids, value(0.25));
+        let v = s.add_value(&mut ids, 0.25);
         assert_eq!(s.node(g).unwrap().name, "Formula 2");
         let fr = s.step(&SignalCtx::default());
         assert_eq!(fr.get(v), Some(0.25));
@@ -459,7 +493,7 @@ mod tests {
         assert_eq!(fr.get(b), Some(0.0));
         assert_eq!(s.node(b).unwrap().error(), Some("no signal called 'nothinghere'"));
         // Renaming a node can repair a formula.
-        let v = s.add(&mut ids, value(0.5));
+        let v = s.add_value(&mut ids, 0.5);
         s.rename(v, "Nothing Here").unwrap();
         assert_eq!(s.step(&SignalCtx::default()).get(b), Some(1.5));
         assert!(s.node(b).unwrap().error().is_none());
@@ -486,7 +520,7 @@ mod tests {
         assert_eq!(s.check_formula(999, "5"), Err("no such signal".into()));
         // A cycle made anyway (e.g. by a file) stops the loop, not the bus.
         s.node_mut(a).unwrap().kind = formula("formula_3");
-        let v = s.add(&mut ids, value(0.7));
+        let v = s.add_value(&mut ids, 0.7);
         let fr = s.step(&SignalCtx::default());
         for id in [a, b, c] {
             assert_eq!(fr.get(id), Some(0.0));
@@ -501,7 +535,7 @@ mod tests {
         let mut s = Signals::default();
         let names: Vec<String> = (0..40)
             .map(|_| {
-                let id = s.add(&mut ids, value(1.0));
+                let id = s.add_value(&mut ids, 1.0);
                 s.node(id).unwrap().name.replace(' ', "_")
             })
             .collect();
@@ -514,12 +548,71 @@ mod tests {
     }
 
     #[test]
+    fn values_are_reachable_by_address() {
+        use crate::control::{self, Outcome, Selection, Value};
+        let mut c = Composition::new("T", 1, 1);
+        let id = c.signals.add_value(&mut c.ids, 0.2);
+        c.signals.rename(id, "Kick Level").unwrap();
+        c.signals.add(
+            &mut c.ids,
+            NodeKind::Expr {
+                formula: "kick_level".into(),
+            },
+        );
+        let sel = Selection::default();
+        for addr in [
+            "/composition/signals/kicklevel",
+            "/composition/signals/Kick_Level/value",
+        ] {
+            assert_eq!(
+                control::apply(&mut c, &sel, addr, &Value::Float(0.75)),
+                Outcome::Changed,
+                "{addr}"
+            );
+            assert_eq!(c.signals.value_of(id), Some(0.75));
+            assert_eq!(control::read(&mut c, &sel, addr), Some(Value::Float(0.75)));
+            c.signals.set_value(id, 0.2);
+        }
+        // Formulas have no parameter to set.
+        assert_eq!(
+            control::apply(&mut c, &sel, "/composition/signals/formula1", &Value::Float(0.5)),
+            Outcome::Unknown
+        );
+        // Listed with every other parameter (OSC Query, learn, cues).
+        let addrs = control::param_addresses(&c);
+        let value_param = match &c.signals.node(id).unwrap().kind {
+            NodeKind::Value { value } => value.id,
+            _ => unreachable!(),
+        };
+        assert_eq!(
+            addrs.get(&value_param).map(String::as_str),
+            Some("/composition/signals/kicklevel/value")
+        );
+        // Wildcards reach every value node.
+        // (lists expand by number, as everywhere).
+        let n = control::expand(&mut c, &sel, "/composition/signals/*/value");
+        assert_eq!(n.len(), 1, "formulas have no value: {n:?}");
+        assert_eq!(control::read(&mut c, &sel, &n[0]), Some(Value::Float(0.2)));
+    }
+
+    #[test]
+    fn saved_as_a_named_list() {
+        let mut c = Composition::new("T", 1, 1);
+        c.signals.add_value(&mut c.ids, 0.5);
+        let j = serde_json::to_value(&c).unwrap();
+        let list = j["signals"].as_array().expect("a list");
+        assert_eq!(list[0]["name"], "Value 1");
+        assert_eq!(list[0]["type"], "Value");
+        assert_eq!(list[0]["value"]["value"], 0.5);
+    }
+
+    #[test]
     fn reorder_keeps_nodes() {
         let mut ids = IdGen::new();
         let mut s = Signals::default();
-        let a = s.add(&mut ids, value(0.0));
-        let b = s.add(&mut ids, value(0.0));
-        let c = s.add(&mut ids, value(0.0));
+        let a = s.add_value(&mut ids, 0.0);
+        let b = s.add_value(&mut ids, 0.0);
+        let c = s.add_value(&mut ids, 0.0);
         s.reorder(0, 2);
         assert_eq!(s.nodes.iter().map(|n| n.id).collect::<Vec<_>>(), [b, c, a]);
         s.reorder(5, 0);
@@ -533,12 +626,12 @@ mod tests {
         assert!(!plain.contains("signals"), "empty bus isn't written");
         let old: Composition = serde_json::from_str(&plain).unwrap();
         assert!(old.signals.is_empty(), "older files load");
-        let id = c.signals.add(&mut c.ids, value(0.4));
+        let id = c.signals.add_value(&mut c.ids, 0.4);
         c.signals.step(&SignalCtx::default());
         let json = serde_json::to_string(&c).unwrap();
         assert!(!json.contains("rt_out"), "output isn't saved");
         let back: Composition = serde_json::from_str(&json).unwrap();
-        assert_eq!(back.signals.node(id).unwrap().kind, value(0.4));
+        assert_eq!(back.signals.value_of(id), Some(0.4));
         assert_eq!(back.signals.node(id).unwrap().name, "Value 1");
     }
 
@@ -547,7 +640,7 @@ mod tests {
         let mut c = Composition::new("T", 1, 1);
         let mut h = History::default();
         h.reset(&c);
-        let id = c.signals.add(&mut c.ids, value(0.0));
+        let id = c.signals.add_value(&mut c.ids, 0.0);
         assert!(h.commit(&c), "adding a node is an edit");
         let key = undo_key(&c);
         c.signals.step(&SignalCtx::default());
@@ -555,10 +648,10 @@ mod tests {
         assert_eq!(undo_key(&c), key, "outputs aren't edits");
         c.signals.rename(id, "Fader").unwrap();
         assert!(h.commit(&c));
-        c.signals.node_mut(id).unwrap().kind = value(0.5);
+        c.signals.set_value(id, 0.5);
         assert!(h.commit(&c));
         let prev = h.undo(&c).unwrap();
-        assert_eq!(prev.signals.node(id).unwrap().kind, value(0.0));
+        assert_eq!(prev.signals.value_of(id), Some(0.0));
         let first = h.undo(&prev).unwrap();
         assert_eq!(first.signals.node(id).unwrap().name, "Value 1");
     }
