@@ -629,8 +629,9 @@ pub fn param_widget(
                     let [r, g, b, a] = col.to_srgba_unmultiplied();
                     c.value = format_color([r, g, b, a].map(|v| v as f32 / 255.0));
                 }
-                // Right-click: follow a sequencer's colour track.
+                // Right-click (or the gear): follow a sequencer's colour track.
                 r.context_menu(|ui| super::signals_ui::color_menu(ui, c));
+                super::signals_ui::color_gear(ui, c);
                 ui.label(RichText::new(&c.value).weak().small());
             });
             let row = egui::Rect::from_x_y_ranges(ui.max_rect().x_range(), top..=ui.cursor().top());

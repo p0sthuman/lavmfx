@@ -105,7 +105,9 @@ Status words used below:
   Next), forward, backward, ping-pong or random, with steps to skip. Tracks
   of numbers (drawn as bars, gliding to the next step along a curve), on /
   off steps (with a gate), choices or colours; each track is a signal of its
-  own. Colour parameters of effects and sources can follow a colour track.
+  own. Colour parameters of effects and sources can follow a colour track:
+  the gear next to a colour picks one, or makes a new sequencer with a
+  colour track in one click.
   Step length, position, restart, next and previous work over OSC / MIDI.
   *new*
 - **Gesture looper signals**: record a fader (MIDI / OSC learnable), another

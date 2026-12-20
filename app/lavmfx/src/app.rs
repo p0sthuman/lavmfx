@@ -5524,6 +5524,7 @@ impl eframe::App for LavmfxApp {
         egui::CentralPanel::no_frame().show(ui, |ui| dock::show(self, ui));
         self.loop_parameter_request(&ctx);
         self.signal_link_edits(&ctx);
+        self.colour_seq_request(&ctx);
         prof::mark("dock panels");
         // A click anywhere but the auditioned browser item / the FX toggle
         // switches the Preview Monitor effect off.
