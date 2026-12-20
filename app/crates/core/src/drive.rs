@@ -694,30 +694,55 @@ impl Composition {
                 v.track.opacity.drive_step(&i);
                 drive_fx(&mut v.track.effects, &i);
             }
+            let i = Inputs {
+                transition,
+                layer,
+                ..base
+            };
             for c in &mut l.clips {
-                let i = Inputs {
-                    links: links(&c.dashboard),
-                    transition,
-                    layer,
-                    ..base
-                };
-                drive_coll(&mut c.dashboard, &i);
-                drive_audio(c.audio.as_mut().map(|a| &mut a.track), &i);
-                if let Some(v) = &mut c.video {
-                    v.track.opacity.drive_step(&i);
-                    // Generator settings (Sources) can be driven like any param.
-                    if let Some(sp) = &mut v.sourceparams {
-                        drive_coll(sp, &i);
-                    }
-                    drive_fx(&mut v.track.effects, &i);
-                }
-                match &mut c.transport {
-                    Some(Transport::Timeline(t)) => t.controls.speed.drive_step(&i),
-                    Some(Transport::BpmSync(t)) => t.controls.speed.drive_step(&i),
-                    None => {}
-                }
+                drive_clip(c, &i);
             }
         }
+        // Clips that play from outside the active deck's grid: Media Bin and
+        // timeline launches play staged copies, and clips of another deck
+        // keep playing after a deck switch. Bin clips themselves too, so the
+        // Clip panel (which shows the bin's clip) moves with its copy.
+        for c in &mut self.timeline.staged {
+            drive_clip(c, &base);
+        }
+        for b in &mut self.bins {
+            for c in b.pages.iter_mut().flat_map(|p| &mut p.clips) {
+                drive_clip(c, &base);
+            }
+        }
+        for d in &mut self.decks {
+            for c in d.stash.iter_mut().flat_map(|s| &mut s.clips).flatten() {
+                drive_clip(c, &base);
+            }
+        }
+    }
+}
+
+/// One clip's params; `i` without the clip's dashboard links.
+fn drive_clip(c: &mut crate::model::Clip, i: &Inputs) {
+    let i = Inputs {
+        links: links(&c.dashboard),
+        ..*i
+    };
+    drive_coll(&mut c.dashboard, &i);
+    drive_audio(c.audio.as_mut().map(|a| &mut a.track), &i);
+    if let Some(v) = &mut c.video {
+        v.track.opacity.drive_step(&i);
+        // Generator settings (Sources) can be driven like any param.
+        if let Some(sp) = &mut v.sourceparams {
+            drive_coll(sp, &i);
+        }
+        drive_fx(&mut v.track.effects, &i);
+    }
+    match &mut c.transport {
+        Some(Transport::Timeline(t)) => t.controls.speed.drive_step(&i),
+        Some(Transport::BpmSync(t)) => t.controls.speed.drive_step(&i),
+        None => {}
     }
 }
 

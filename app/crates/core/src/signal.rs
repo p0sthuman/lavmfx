@@ -727,6 +727,60 @@ mod tests {
         assert_eq!(l.width.value, 1.0, "bound to Value 1");
     }
 
+    /// A bound clip follows wherever it plays from: the grid, a Media Bin
+    /// (the bin's clip and the staged copy the layer plays), another deck.
+    #[test]
+    fn clips_follow_signals_outside_the_grid() {
+        let mut c = Composition::new("T", 1, 2);
+        let v = c.signals.add_value(&mut c.ids, 0.3);
+        let info = crate::model::VideoFileInfo {
+            path: "/m/x.mov".into(),
+            exists: true,
+            duration: "00:00:02.00".into(),
+            duration_ms: 2000.0,
+            framerate: crate::model::FrameRate { num: 30, denom: 1 },
+            width: 64,
+            height: 36,
+        };
+        let mut clip = c.layers[0].clips[0].clone();
+        clip.load_video(&mut c.ids, "x", info);
+        let opacity = |c: &crate::model::Clip| c.video.as_ref().unwrap().track.opacity.value;
+        let bind = |c: &mut crate::model::Clip| {
+            let o = &mut c.video.as_mut().unwrap().track.opacity;
+            o.inputs.get_or_insert_with(Default::default).bind(v);
+        };
+        bind(&mut clip);
+        c.layers[0].clips[0] = clip.clone();
+        let bin = c.add_bin("");
+        let mut in_bin = clip.clone();
+        in_bin.id = c.ids.alloc();
+        let bin_id = in_bin.id;
+        c.bin_mut(bin).unwrap().pages[0].clips.push(in_bin);
+        let staged = crate::bin::stage(&mut c, bin_id).unwrap();
+        // Deck 2 active: deck 1's grid clip is in its stash.
+        c.add_deck("B");
+        c.select_deck(1);
+        let run = |c: &mut Composition, v_now: f64| {
+            c.signals.set_value(v, v_now);
+            let f = c.signals.step(&SignalCtx::default());
+            c.drive(&crate::drive::DriveFrame {
+                signals: Some(&f),
+                ..Default::default()
+            });
+        };
+        run(&mut c, 0.3);
+        c.signals.set_value(v, 0.6);
+        let key = undo_key(&c);
+        run(&mut c, 0.6);
+        assert_eq!(undo_key(&c), key, "clips following a signal isn't an edit");
+        assert_eq!(opacity(&c.timeline.staged[staged]), 0.6, "staged copy");
+        assert_eq!(opacity(&c.bins[0].pages[0].clips[0]), 0.6, "bin clip");
+        assert_eq!(opacity(c.clip(0, 0, 0).unwrap()), 0.6, "other deck");
+        c.select_deck(0);
+        run(&mut c, 0.2);
+        assert_eq!(opacity(&c.layers[0].clips[0]), 0.2, "grid");
+    }
+
     #[test]
     fn edits_are_undo_steps_outputs_are_not() {
         let mut c = Composition::new("T", 1, 1);
