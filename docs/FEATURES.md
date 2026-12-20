@@ -95,7 +95,8 @@ Status words used below:
   drawn curve, over beats (on the clock's grid) or seconds; loop, bounce or
   once with a Restart button; length, phase and width are parameters (OSC,
   MIDI, drives, other signals). Record one cycle of another signal into the
-  curve. *new*
+  curve. The Signals panel lists them one per line; the Signal Editor
+  panel shows the selected one with all its settings. *new*
 - **BPM Rate** drive: the value follows the tempo between a minimum and a
   maximum BPM. *new*
 - FFT from an audio input, from clips, from a layer or from the composition,

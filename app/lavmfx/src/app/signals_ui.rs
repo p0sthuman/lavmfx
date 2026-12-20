@@ -337,39 +337,98 @@ fn transform_editor(ui: &mut egui::Ui, t: &mut Transform, salt: (Id, usize)) {
     }
 }
 
+/// Short kind tag shown in the list.
+fn kind_tag(k: &NodeKind) -> &'static str {
+    match k {
+        NodeKind::Value { .. } => "VAL",
+        NodeKind::Expr { .. } => "f(x)",
+        NodeKind::Lfo(_) => "LFO",
+    }
+}
+
+/// What a kind is, for hovers.
+fn kind_hover(k: &NodeKind) -> &'static str {
+    match k {
+        NodeKind::Value { .. } => "Value: set here or over OSC / MIDI",
+        NodeKind::Expr { .. } => "Formula over other signals",
+        NodeKind::Lfo(_) => "LFO: a repeating wave",
+    }
+}
+
+/// The control address of a node that has one (values, LFOs).
+fn node_address(n: &lavmfx_core::signal::SignalNode) -> Option<String> {
+    match n.kind {
+        NodeKind::Expr { .. } => None,
+        _ => Some(format!("/composition/signals/{}", lavmfx_core::control::norm(&n.name))),
+    }
+}
+
+/// A live meter of `out` (0..1; formulas may leave it).
+fn meter(ui: &mut egui::Ui, out: f64, error: bool, width: f32) {
+    let pal = theme::pal(ui);
+    let (rect, _) = ui.allocate_exact_size(vec2(width, 8.0), egui::Sense::hover());
+    ui.painter().rect_filled(rect, 2.0, pal.field);
+    let mut fill = rect;
+    fill.set_width(rect.width() * out.clamp(0.0, 1.0) as f32);
+    ui.painter()
+        .rect_filled(fill, 2.0, if error { pal.danger } else { pal.accent });
+}
+
 impl LavmfxApp {
-    /// The Signals panel: add, name, set and remove signals; drag one onto a
-    /// parameter to bind it.
+    /// The Signals panel: a compact list, one row per signal (drag handle,
+    /// kind, name, value slider or meter, output). Click a row to edit it in
+    /// the Signal Editor; drag ≡ onto a parameter to bind it.
     pub(super) fn signals_panel(&mut self, ui: &mut egui::Ui) {
         let pal = theme::pal(ui);
+        // 0 value, 1 formula, 2 LFO.
+        let mut add_kind = None;
         ui.horizontal_wrapped(|ui| {
+            ui.menu_button("+ Add ▾", |ui| {
+                let items: [(&str, &str); 3] = [
+                    ("Value", "A value you set here or over OSC / MIDI"),
+                    (
+                        "Formula",
+                        "A value computed from other signals, e.g. avg(value_1, value_2)",
+                    ),
+                    (
+                        "LFO",
+                        "A repeating wave over beats or seconds: sine, triangle, saw, square, random or a drawn curve",
+                    ),
+                ];
+                for (k, (label, hover)) in items.into_iter().enumerate() {
+                    if ui.button(label).on_hover_text(hover).clicked() {
+                        add_kind = Some(k);
+                        ui.close();
+                    }
+                }
+            });
             if ui
-                .button("+ Value")
-                .on_hover_text("A value you set here or over OSC / MIDI")
+                .button("Editor")
+                .on_hover_text("Open the Signal Editor (all settings of the selected signal)")
                 .clicked()
             {
-                self.comp.signals.add_value(&mut self.comp.ids, 0.0);
-            }
-            if ui
-                .button("+ Formula")
-                .on_hover_text("A value computed from other signals, e.g. avg(value_1, value_2)")
-                .clicked()
-            {
-                self.comp
-                    .signals
-                    .add(&mut self.comp.ids, NodeKind::Expr { formula: "0".into() });
-            }
-            if ui
-                .button("+ LFO")
-                .on_hover_text(
-                    "A repeating wave over beats or seconds: sine, triangle, saw, square, random or a drawn curve",
-                )
-                .clicked()
-            {
-                let l = Lfo::new(&mut self.comp.ids);
-                self.comp.signals.add(&mut self.comp.ids, NodeKind::Lfo(Box::new(l)));
+                super::dock::open_signal_editor(&mut self.dock);
             }
         });
+        let added = add_kind.map(|k| {
+            let ids = &mut self.comp.ids;
+            let kind = match k {
+                0 => NodeKind::value(ids, 0.0),
+                1 => NodeKind::Expr { formula: "0".into() },
+                _ => NodeKind::Lfo(Box::new(Lfo::new(ids))),
+            };
+            self.comp.signals.add(ids, kind)
+        });
+        if let Some(id) = added {
+            self.selected_signal = Some(id);
+            // Values are complete in the list; the rest are set up in the editor.
+            if !matches!(
+                self.comp.signals.node(id).map(|n| &n.kind),
+                Some(NodeKind::Value { .. })
+            ) {
+                super::dock::open_signal_editor(&mut self.dock);
+            }
+        }
         if self.comp.signals.is_empty() {
             ui.label(
                 RichText::new(
@@ -381,21 +440,24 @@ impl LavmfxApp {
             return;
         }
         ui.label(
-            RichText::new("Drag ≡ onto a parameter to bind it. Double-click a name to rename.")
+            RichText::new("Click a name to edit · drag ≡ onto a parameter · double-click a name to rename")
                 .small()
                 .weak(),
         );
         ui.separator();
         let ids: Vec<Id> = self.comp.signals.nodes.iter().map(|n| n.id).collect();
         let mut remove = None;
+        let mut picked = None;
         for id in ids {
             let snapshot = self.comp.signals.clone();
+            let selected = self.selected_signal == Some(id);
             let Some(node) = self.comp.signals.node_mut(id) else {
                 continue;
             };
-            ui.horizontal(|ui| {
+            // Highlight behind the selected row (painted once its size is known).
+            let bg = ui.painter().add(egui::Shape::Noop);
+            let row = ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
-                // Drag handle.
                 let handle = ui
                     .dnd_drag_source(egui::Id::unique(("signal-drag", id)), SignalDrag(id), |ui| {
                         ui.label(RichText::new("≡").strong().color(pal.accent));
@@ -405,17 +467,41 @@ impl LavmfxApp {
                 if handle.dragged() {
                     super::effects_ui::drag_label(ui.ctx(), &node.name);
                 }
-                name_field(ui, &snapshot, id, &mut node.name);
-                // Live meter of the output (0..1; formulas may leave it).
-                let (rect, _) = ui.allocate_exact_size(vec2(60.0, 8.0), egui::Sense::hover());
-                ui.painter().rect_filled(rect, 2.0, pal.field);
-                let f = node.out.clamp(0.0, 1.0) as f32;
-                let mut fill = rect;
-                fill.set_width(rect.width() * f);
-                let col = if node.error().is_some() { pal.danger } else { pal.accent };
-                ui.painter().rect_filled(fill, 2.0, col);
+                let tag = ui
+                    .add_sized(
+                        [26.0, 16.0],
+                        egui::Label::new(RichText::new(kind_tag(&node.kind)).small().color(pal.text_weak))
+                            .sense(egui::Sense::click()),
+                    )
+                    .on_hover_text(format!("{} · click to edit", kind_hover(&node.kind)));
+                if tag.clicked() {
+                    picked = Some(id);
+                }
+                if name_field(ui, &snapshot, id, &mut node.name, "list", 96.0) {
+                    picked = Some(id);
+                }
+                // Values: their slider right here; others: a meter.
+                let room = (ui.available_width() - 68.0).max(40.0);
+                match &mut node.kind {
+                    NodeKind::Value { value } => {
+                        ui.spacing_mut().slider_width = room;
+                        let mut v = value.value;
+                        let r = ui
+                            .add(egui::Slider::new(&mut v, 0.0..=1.0).show_value(false))
+                            .on_hover_text(format!(
+                                "OSC / REST: /composition/signals/{}",
+                                lavmfx_core::control::norm(&node.name)
+                            ));
+                        if r.changed() {
+                            value.set(v);
+                        }
+                        // Keys, MIDI, DMX and pads can be learned onto it.
+                        super::shortcuts::learn_target(ui, r.rect, super::shortcuts::LearnTarget::Param(value.id));
+                    }
+                    _ => meter(ui, node.out, node.error().is_some(), room),
+                }
                 ui.add_sized(
-                    [44.0, 16.0],
+                    [40.0, 16.0],
                     egui::Label::new(RichText::new(format!("{:.3}", node.out)).small().monospace()),
                 );
                 if ui
@@ -426,46 +512,111 @@ impl LavmfxApp {
                     remove = Some(id);
                 }
             });
-            match &mut node.kind {
-                NodeKind::Value { value } => {
-                    let address = format!("/composition/signals/{}", lavmfx_core::control::norm(&node.name));
-                    let row = ui.horizontal(|ui| {
-                        ui.add_space(14.0);
-                        ui.spacing_mut().slider_width = (ui.available_width() - 70.0).max(40.0);
-                        let mut v = value.value;
-                        if ui
-                            .add(egui::Slider::new(&mut v, 0.0..=1.0).max_decimals(3))
-                            .on_hover_text(format!("OSC / REST: {address}"))
-                            .changed()
-                        {
-                            value.set(v);
-                        }
-                    });
-                    // Keys, MIDI, DMX and pads can be learned onto it.
-                    super::shortcuts::learn_target(
-                        ui,
-                        row.response.rect,
-                        super::shortcuts::LearnTarget::Param(value.id),
-                    );
-                }
-                NodeKind::Expr { formula } => {
-                    formula_field(ui, &snapshot, id, formula);
-                }
-                NodeKind::Lfo(l) => {
-                    let address = format!("/composition/signals/{}", lavmfx_core::control::norm(&node.name));
-                    lfo_body(ui, &snapshot, id, l, &address);
-                }
+            if selected {
+                ui.painter().set(
+                    bg,
+                    egui::Shape::rect_filled(row.response.rect.expand(1.0), 3.0, pal.accent_dim),
+                );
+            }
+            // Formulas are short: editable in the list too.
+            if let NodeKind::Expr { formula } = &mut node.kind {
+                formula_field(ui, &snapshot, id, formula, "list");
             }
             if let Some(e) = node.error() {
                 ui.horizontal(|ui| {
                     ui.add_space(14.0);
-                    ui.add(egui::Label::new(RichText::new(e).small().color(pal.danger)).wrap());
+                    ui.add(egui::Label::new(RichText::new(e).small().color(pal.danger)).truncate())
+                        .on_hover_text(e);
                 });
             }
-            ui.separator();
+        }
+        if let Some(id) = picked {
+            self.selected_signal = Some(id);
+            let simple = matches!(
+                self.comp.signals.node(id).map(|n| &n.kind),
+                Some(NodeKind::Value { .. })
+            );
+            if !simple || super::dock::is_open(&self.dock, super::dock::Tab::SignalEditor) {
+                super::dock::open_signal_editor(&mut self.dock);
+            }
         }
         if let Some(id) = remove {
             self.comp.signals.remove(id);
+            if self.selected_signal == Some(id) {
+                self.selected_signal = None;
+            }
+        }
+    }
+
+    /// The Signal Editor: everything about the signal selected in the list.
+    pub(super) fn signal_editor_panel(&mut self, ui: &mut egui::Ui) {
+        let pal = theme::pal(ui);
+        let snapshot = self.comp.signals.clone();
+        let Some(id) = self.selected_signal.filter(|&id| snapshot.node(id).is_some()) else {
+            ui.add(
+                egui::Label::new(
+                    RichText::new("Click a signal in the Signals list (View › Panels › Signals) to edit it here.")
+                        .weak(),
+                )
+                .wrap(),
+            );
+            return;
+        };
+        let Some(node) = self.comp.signals.node_mut(id) else {
+            return;
+        };
+        let address = node_address(node);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            ui.label(RichText::new(kind_tag(&node.kind)).small().color(pal.text_weak))
+                .on_hover_text(kind_hover(&node.kind));
+            name_field(ui, &snapshot, id, &mut node.name, "editor", 140.0);
+            meter(
+                ui,
+                node.out,
+                node.error().is_some(),
+                (ui.available_width() - 50.0).max(40.0),
+            );
+            ui.label(RichText::new(format!("{:.3}", node.out)).small().monospace());
+        });
+        if let Some(a) = &address {
+            ui.add(egui::Label::new(RichText::new(format!("OSC / REST: {a}")).small().weak()).truncate());
+        }
+        ui.separator();
+        match &mut node.kind {
+            NodeKind::Value { value } => {
+                widgets::param_row(
+                    ui,
+                    "Value",
+                    value,
+                    widgets::RowOpts {
+                        animate: true,
+                        hover: "The signal's value (0..1)",
+                        ..Default::default()
+                    },
+                );
+            }
+            NodeKind::Expr { formula } => {
+                formula_field(ui, &snapshot, id, formula, "editor");
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(
+                            "Other signals by name (spaces as _), $BEATS, $TEMPO, $DT · + − × ÷ % ^ · \
+                             comparisons, and / or / not, a ? b : c · min max avg clamp mix step pow abs \
+                             sqrt sin cos tan exp log floor ceil round fract sign · pi",
+                        )
+                        .small()
+                        .weak(),
+                    )
+                    .wrap(),
+                );
+            }
+            NodeKind::Lfo(l) => {
+                lfo_body(ui, &snapshot, id, l, address.as_deref().unwrap_or_default());
+            }
+        }
+        if let Some(e) = node.error() {
+            ui.add(egui::Label::new(RichText::new(e).small().color(pal.danger)).wrap());
         }
     }
 }
@@ -632,14 +783,15 @@ fn wave_preview(ui: &mut egui::Ui, l: &Lfo, seed: u64, phase: f64) {
     });
 }
 
-/// The name, double-click to rename (refused names show why).
-fn name_field(ui: &mut egui::Ui, bus: &Signals, id: Id, name: &mut String) {
-    let key = egui::Id::unique(("signal-rename", id));
+/// The name, double-click to rename (refused names show why). `salt` keeps
+/// the list's and the editor's fields apart. True when clicked.
+fn name_field(ui: &mut egui::Ui, bus: &Signals, id: Id, name: &mut String, salt: &str, width: f32) -> bool {
+    let key = egui::Id::unique(("signal-rename", id, salt));
     let editing: Option<String> = ui.data(|d| d.get_temp(key));
     let Some(mut text) = editing else {
         let r = ui
             .add_sized(
-                [110.0, 16.0],
+                [width, 16.0],
                 egui::Label::new(RichText::new(name.as_str()).strong())
                     .truncate()
                     .sense(egui::Sense::click()),
@@ -648,9 +800,9 @@ fn name_field(ui: &mut egui::Ui, bus: &Signals, id: Id, name: &mut String) {
         if r.double_clicked() {
             ui.data_mut(|d| d.insert_temp(key, name.clone()));
         }
-        return;
+        return r.clicked();
     };
-    let r = ui.add(egui::TextEdit::singleline(&mut text).desired_width(110.0));
+    let r = ui.add(egui::TextEdit::singleline(&mut text).desired_width(width));
     r.request_focus();
     let mut test = bus.clone();
     let check = test.rename(id, &text);
@@ -666,11 +818,12 @@ fn name_field(ui: &mut egui::Ui, bus: &Signals, id: Id, name: &mut String) {
     } else {
         ui.data_mut(|d| d.insert_temp(key, text));
     }
+    false
 }
 
 /// A formula's text: applied when it checks out (syntax, names, no cycle).
-fn formula_field(ui: &mut egui::Ui, bus: &Signals, id: Id, formula: &mut String) {
-    let key = egui::Id::unique(("signal-formula", id));
+fn formula_field(ui: &mut egui::Ui, bus: &Signals, id: Id, formula: &mut String, salt: &str) {
+    let key = egui::Id::unique(("signal-formula", id, salt));
     // While the field isn't being edited it shows the formula that runs
     // (also after an undo or a load).
     let editing = ui.memory(|m| m.has_focus(key));
