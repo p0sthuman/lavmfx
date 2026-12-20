@@ -2113,6 +2113,18 @@ pub fn choice_row(
     p: &mut lavmfx_core::ChoiceParam,
     ready: impl Fn(&str) -> bool,
 ) -> bool {
+    choice_row_hover(ui, label, id, p, ready, "")
+}
+
+/// [`choice_row`] with a hover text on the whole row (empty: none).
+pub fn choice_row_hover(
+    ui: &mut egui::Ui,
+    label: &str,
+    id: impl std::hash::Hash + std::fmt::Debug,
+    p: &mut lavmfx_core::ChoiceParam,
+    ready: impl Fn(&str) -> bool,
+    hover: &str,
+) -> bool {
     let r = ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 3.0;
         ui.allocate_ui_with_layout(
@@ -2125,6 +2137,9 @@ pub fn choice_row(
         );
         choice_combo_with(ui, id, label, p, ready)
     });
+    if !hover.is_empty() {
+        r.response.clone().on_hover_text(hover);
+    }
     super::shortcuts::learn_target(ui, r.response.rect, super::shortcuts::LearnTarget::Param(p.id));
     row_separator(ui);
     r.inner
