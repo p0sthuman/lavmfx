@@ -145,3 +145,70 @@ hardware). Ask, record the answer under the step, then go.
 0 → 1, 2, 3, 4 (any order) → 5, 6, 7, 9 → 8 (after 7) → 10, 11, 12 (after 6), 13, 14 (after 3), 15, 16 → 17 → 18 (after 17a) → 19–23 (gated, any order).
 
 About 50 sessions in all; Phase 1 is four.
+
+---
+
+# Modular control (2026-12-20)
+
+A second run, on its own long-lived branch **`modular`** (from `main`). Each
+step branches `feat/<step>` off `modular` and merges `--no-ff` back **into
+`modular`**, not `main`; `main` gets the work only when the user says so.
+Merge `main` into `modular` at the start of a session if `main` moved.
+Otherwise the session protocol above holds (autonomous; manual checks to
+STATUS.md for the end).
+
+Idea: a **signal bus**. Producers (LFOs, step sequencers, a gesture looper,
+user-built control panels, formulas, MIDI / OSC inputs) publish named
+signals; any range parameter can take **several inputs** from them (last one
+to move wins by default, or add / multiply / max / min), each through its own
+transform; any parameter or signal can be **sent** out over OSC / MIDI / DMX.
+Signals are saved in the composition. Decisions (user, 2026-12-20): bus
+first; in the composition; several inputs per param; own expression
+evaluator (no crate); Media Bin as a separate dock panel, right after the
+bus; vision / tracking skipped (package size).
+
+## M1 — Signal bus
+- [ ] 1a Model + frame step: `crates/core/src/signal.rs` (`Signals`, `SignalNode { id, name, kind }`, `SignalFrame`), `Composition.signals` (`serde(default)`), a first simple node kind (Constant / manual value) so the bus is testable; `Signals::step` once a frame before `Composition::drive` (`lavmfx/src/app.rs`); history for add / remove / rename / edit. Tests: step, round trip, old files load.
+- [ ] 1b Expressions: `signal/expr.rs`, own parser → bytecode (numbers, `+ - * / % ^`, comparisons, `and or not`, `?:`, `min max clamp abs sin cos sqrt pow avg floor mix`, other signals by name, `$VAL $MIN $MAX`); Expr node kind; evaluation order by dependency, cycles refused. Tests: parse / eval / errors / cycles / no allocation per eval.
+- [ ] 1c Param inputs: `RangeParam.inputs: Vec<Binding>` + `combine` (`serde(default)`, skipped when empty so the REST shape is unchanged); `Binding { signal, transform, enabled }`; transform: invert, sub-range, smoothing, quantise, ignore small changes, optional expression, optional curve (`drive::Envelope`); LastChanged (a hand move counts) / Add / Multiply / Max / Min; `drive::Source::Signal` for the single-input case. Tests for every mode.
+- [ ] 1d UI: Signals dock panel (nodes with live meters, add / rename / remove), the P menu's Inputs section, a badge on params with inputs, right-click-drag from a meter onto a slider binds it (`shortcuts::learn_target` registry). Screenshot hook `LAVMFX_SCREENSHOT_SIGNALS`.
+- [ ] 1e Addresses `/composition/signals/<name>` (OSC / REST / MCP), OSC Query listing, MCP tools.
+
+## M2 — Media Bin
+Clips on pages, not tied to layer rows; a bin targets layers. Plays through
+the timeline's staged-clip path (`app/timeline_run.rs`, `timeline::STAGE_DECK`).
+- [ ] 2a Model: `crates/core/src/bin.rs`, `Composition.bins: Vec<MediaBin>` (pages of ordinary `Clip`s, targets, voice Selected / Mono / Cycle / Poly, auto-eject, quantise, preload); page / clip edits with undo. Tests.
+- [ ] 2b Triggering through staged clips with voice modes, quantised launch (`live::next_snap`), preload (open ahead).
+- [ ] 2c Dock panel `Tab::Bin(n)` (one or more): page tabs, wrapping thumbnail wall, size, list view, search, sort, target / voice picker; drag bin ↔ grid, bin clip → layer header, files / folders → page.
+- [ ] 2d Folder-synced pages (`core/src/folder.rs` scan).
+- [ ] 2e Addresses `/composition/bins/<b>/…` (connect, page, next / previous / random, by index / float), learn, LED echo (`midi_feedback`), MCP tools.
+
+## M3 — Generators
+- [ ] 3a LFO node: waveforms, drawn curve (`Envelope`), seconds or beats, phase / rate / loop mode, record from a signal.
+- [ ] 3b Step sequencer node: tracks of number / bool / index / colour, steps by beat or time, skip steps, interpolation (borrow from `chase.rs`).
+- [ ] 3c Gesture looper: record a signal or param quantised to bars, play / overdub / replace / once.
+
+## M4 — Control panels
+- [ ] 4a Model: panels of controls (slider, button, toggle, XY pad, colour, multi-slider), each a signal; panel expressions.
+- [ ] 4b Dock panel `Tab::Surface(n)`: edit / lock modes, layout grid, JSON import / export.
+- [ ] 4c OSC Query publishing + an auto-made web page on the REST port.
+
+## M5 — Live-control polish
+- [ ] 5a Soft takeover (Off / Pickup / Fade) for MIDI / DMX / pad inputs.
+- [ ] 5b Senders: param or signal → OSC / MIDI CC or note / DMX channel, echo to controller LEDs.
+- [ ] 5c Snap marks on sliders; MIDI / OSC monitor panel.
+
+## M6 — Clock and time
+- [ ] 6a MIDI clock in / out.
+- [ ] 6b MTC / LTC generation and sending.
+
+## M7 — Triggering and mixing
+- [ ] 7a Two-channel mixer between any two layers or groups: curves, Cut / Fade, auto-fade on launch.
+- [ ] 7b Grid clips by index / float from a signal.
+
+## M8 — Image tools
+- [ ] 8a `.cube` LUT effect (WGSL).
+- [ ] 8b Video scopes panel (waveform / parade, vectorscope) on the GPU.
+- [ ] 8c OSC Query client: browse another app's tree, make panel controls for it.
+
+Skipped (user, 2026-12-20): face / body / hand tracking and background removal (an ML runtime + models would add ~30–100 MB per package) → STATUS.md › Deferred backlog.

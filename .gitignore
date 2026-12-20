@@ -34,6 +34,7 @@
 # Feature ideas: compares with commercial apps by name; the public lists
 # are docs/FEATURES.md, docs/KNOWN-ISSUES.md and docs/NEEDS-TESTING.md.
 /docs/feature-ideas.md
+/docs/vdmx-analysis.md
 
 # ---------------------------------------------------------------- editors / OS / tools
 .obsidian/
