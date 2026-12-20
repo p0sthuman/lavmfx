@@ -225,6 +225,15 @@ impl Lfo {
         self.origin = beats;
     }
 
+    /// Speed up by `factor` (2: twice as fast, 0.5: half speed) by
+    /// dividing the length, kept within its range.
+    pub fn scale_speed(&mut self, factor: f64) {
+        if factor > 0.0 && factor.is_finite() {
+            let len = self.length.value / factor;
+            self.length.set(len.clamp(self.length.min, self.length.max));
+        }
+    }
+
     /// Start sampling `source` over the next cycle.
     pub fn record(&mut self, source: Id) {
         self.rec = Some(Recording::new(source));
@@ -422,6 +431,26 @@ mod tests {
         assert_eq!(l.t, 1.0);
         l.restart_at(0.0);
         assert_eq!(l.step(&dt(0.5), 1, None), 0.25, "plays again after a restart");
+    }
+
+    #[test]
+    fn speed_doubles_and_halves_within_range() {
+        let mut l = lfo();
+        l.scale_speed(2.0);
+        assert_eq!(l.length.value, 2.0, "×2: half the length");
+        l.scale_speed(0.5);
+        l.scale_speed(0.5);
+        assert_eq!(l.length.value, 8.0, "/2 twice");
+        for _ in 0..10 {
+            l.scale_speed(0.5);
+        }
+        assert_eq!(l.length.value, 64.0, "stops at the longest");
+        for _ in 0..20 {
+            l.scale_speed(2.0);
+        }
+        assert_eq!(l.length.value, 0.01, "stops at the shortest");
+        l.scale_speed(0.0);
+        assert_eq!(l.length.value, 0.01, "nonsense factors change nothing");
     }
 
     #[test]

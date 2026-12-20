@@ -676,6 +676,20 @@ fn lfo_body(ui: &mut egui::Ui, bus: &Signals, id: Id, l: &mut Lfo, address: &str
             lavmfx_core::trigger::fire(l.restart.id);
         }
         super::shortcuts::learn_target(ui, restart.rect, super::shortcuts::LearnTarget::Param(l.restart.id));
+        if ui
+            .button("/2")
+            .on_hover_text("Half speed (doubles the length)")
+            .clicked()
+        {
+            l.scale_speed(0.5);
+        }
+        if ui
+            .button("×2")
+            .on_hover_text("Double speed (halves the length)")
+            .clicked()
+        {
+            l.scale_speed(2.0);
+        }
     });
     ui.horizontal(|ui| {
         ui.add_space(14.0);
