@@ -154,6 +154,12 @@ pub struct LavmfxApp {
     /// Media Bin panels: view per tab, and where drops land.
     bin_views: bin_ui::BinViews,
     bin_drops: bin_ui::BinDrops,
+    /// Bin clip shown in the Clip panel (clicked in a Media Bin; a grid
+    /// clip selected later takes over).
+    selected_bin_clip: Option<Id>,
+    /// While the Clip panel shows a bin clip: its banner label, and a
+    /// Trigger pressed there.
+    clip_panel_bin: Option<(String, bool)>,
     /// Pointer position while files are dragged over the window, and how
     /// many files are being dragged. Only known where the backend reports
     /// motion during a drag (not winit 0.30 X11/Wayland).
@@ -389,6 +395,8 @@ impl LavmfxApp {
             header_rects: Vec::new(),
             bin_views: Default::default(),
             bin_drops: Default::default(),
+            selected_bin_clip: None,
+            clip_panel_bin: None,
             picker: None,
             stack_picker: None,
             schedule: Default::default(),
@@ -2978,7 +2986,10 @@ impl LavmfxApp {
             &mut clip.name.value,
             thumb,
             wave.as_deref(),
-            &format!("Layer {} · Clip {}", li + 1, ci + 1),
+            &match &self.clip_panel_bin {
+                Some((label, _)) => label.clone(),
+                None => format!("Layer {} · Clip {}", li + 1, ci + 1),
+            },
         );
         widgets::dashboard_section(ui, &mut clip.dashboard, &mut self.comp.ids, ("clip", clip_id), false);
         section(ui, "Clip", |ui| {
@@ -3003,11 +3014,10 @@ impl LavmfxApp {
         }
 
         // Live playback of this clip, else its preview (Preview Monitor).
-        let live = self
-            .playing
-            .get(li)
-            .and_then(Option::as_ref)
-            .is_some_and(|p| p.slot.clip == clip_id && p.slot.deck == deck);
+        let live = self.playing.get(li).and_then(Option::as_ref).is_some_and(|p| {
+            // A bin clip plays as a staged copy under its own id.
+            p.slot.clip == clip_id && (p.slot.deck == deck || self.clip_panel_bin.is_some())
+        });
         let pb = if live {
             self.playing[li].as_mut()
         } else {
@@ -3402,6 +3412,11 @@ impl LavmfxApp {
             }
             Some(ClipAction::Stop) if live => self.stop_layer(li),
             Some(ClipAction::Stop) => self.stop_preview(),
+            Some(ClipAction::Trigger) if self.clip_panel_bin.is_some() => {
+                if let Some((_, t)) = &mut self.clip_panel_bin {
+                    *t = true;
+                }
+            }
             Some(ClipAction::Trigger) => self.trigger(li, ci),
             None => {
                 // Release after a timeline drag.

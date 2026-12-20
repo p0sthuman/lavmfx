@@ -32,8 +32,10 @@ pub struct BinView {
     pub size: f32,
     pub list: bool,
     pub search: String,
-    /// Bin name being edited.
-    rename: Option<String>,
+    /// Index of the bin shown.
+    pub bin: usize,
+    /// Bin (index, name) being renamed.
+    rename: Option<(usize, String)>,
     /// Page (index, name) being renamed.
     page_rename: Option<(usize, String)>,
 }
@@ -44,6 +46,7 @@ impl Default for BinView {
             size: 112.0,
             list: false,
             search: String::new(),
+            bin: 0,
             rename: None,
             page_rename: None,
         }
@@ -127,9 +130,10 @@ enum Act {
     RemovePage(usize),
     RenamePage(usize, String),
     MovePage(usize, usize),
-    RenameBin(String),
-    RemoveBin,
+    RenameBin(usize, String),
+    RemoveBin(usize),
     NewBin,
+    ShowBin(usize),
     Voice(Voice),
     Quantise(&'static str),
     ToggleTarget(Id),
@@ -179,87 +183,121 @@ fn duration_text(c: &lavmfx_core::Clip) -> String {
 }
 
 impl LavmfxApp {
-    /// Add a new bin and show its panel.
-    pub(crate) fn new_bin(&mut self) {
-        if self.comp.bins.len() > usize::from(u8::MAX) {
-            self.status = "No more Media Bins".into();
-            return;
-        }
-        self.comp.add_bin("");
-        dock::open_bin_tab(&mut self.dock, (self.comp.bins.len() - 1) as u8);
-    }
-
-    /// View › Panels: one entry per bin, and New Media Bin.
+    /// View › Panels › Media Bin.
     pub(super) fn bins_view_menu(&mut self, ui: &mut egui::Ui) {
-        for (i, b) in self.comp.bins.iter().enumerate().take(usize::from(u8::MAX) + 1) {
-            let t = dock::Tab::Bin(i as u8);
-            let mut shown = dock::is_visible(&self.dock, t);
-            if ui.checkbox(&mut shown, format!("Media Bin: {}", b.name)).clicked() {
+        let t = dock::Tab::Bin(0);
+        let mut shown = dock::is_visible(&self.dock, t);
+        let behind = !shown && dock::is_open(&self.dock, t);
+        let r = ui.checkbox(&mut shown, t.title());
+        let r = if behind {
+            r.on_hover_text("Open behind another tab: click to bring it to the front")
+        } else {
+            r
+        };
+        if r.clicked() {
+            if dock::is_open(&self.dock, t) {
                 dock::show_or_hide_tab(&mut self.dock, t);
+            } else {
+                dock::open_bin_tab(&mut self.dock, 0);
             }
-        }
-        if ui.button("New Media Bin").clicked() {
-            self.new_bin();
-            ui.close();
         }
     }
 
+    /// Media Bin panel `n`: the bin tabs (+ adds one), then the bin picked there.
     pub(super) fn bin_panel(&mut self, ui: &mut egui::Ui, n: usize) {
-        let Some(bin) = self.comp.bins.get(n) else {
-            ui.add_space(8.0);
-            ui.label(RichText::new("This composition has no Media Bin here.").weak());
-            if ui.button("New Media Bin").clicked() {
-                self.new_bin();
-            }
-            return;
-        };
-        let bin_id = bin.id;
+        // The panel always has a bin to show: an untouched one isn't saved
+        // (see `bin::untouched`), so this marks nothing as changed.
+        if self.comp.bins.is_empty() {
+            self.comp.add_bin("");
+        }
         let mut view = self.bin_views.remove(&n).unwrap_or_default();
+        view.bin = view.bin.min(self.comp.bins.len() - 1);
+        let bi = view.bin;
+        let bin_id = self.comp.bins[bi].id;
         let mut acts = Vec::new();
-        self.bin_top_bar(ui, n, &mut view, &mut acts);
-        self.bin_page_tabs(ui, n, &mut view, &mut acts);
+        self.bin_tabs(ui, &mut view, &mut acts);
+        self.bin_top_bar(ui, bi, &mut view, &mut acts);
+        self.bin_page_tabs(ui, bi, &mut view, &mut acts);
         ui.separator();
-        self.bin_clips(ui, n, &view, &mut acts);
+        self.bin_clips(ui, bi, &view, &mut acts);
+        for a in &acts {
+            match a {
+                Act::ShowBin(i) => view.bin = *i,
+                Act::NewBin => view.bin = self.comp.bins.len(),
+                Act::RemoveBin(i) if *i < view.bin || view.bin + 1 >= self.comp.bins.len() => {
+                    view.bin = view.bin.saturating_sub(1)
+                }
+                _ => {}
+            }
+        }
         self.bin_views.insert(n, view);
         self.apply_bin_acts(bin_id, acts);
+    }
+
+    /// One tab per bin, like the clip grid's deck tabs; + adds a bin.
+    fn bin_tabs(&mut self, ui: &mut egui::Ui, view: &mut BinView, acts: &mut Vec<Act>) {
+        let pal = theme::pal(ui);
+        let dragging_clip = egui::DragAndDrop::has_payload_of_type::<BinClipDrag>(ui.ctx());
+        let pos = ui.ctx().pointer_latest_pos();
+        let count = self.comp.bins.len();
+        ui.horizontal_wrapped(|ui| {
+            for (i, b) in self.comp.bins.iter().enumerate() {
+                if let Some((ri, name)) = &mut view.rename
+                    && *ri == i
+                {
+                    let r = ui.add(egui::TextEdit::singleline(name).desired_width(100.0));
+                    r.request_focus();
+                    if r.lost_focus() {
+                        if ui.input(|i| !i.key_pressed(egui::Key::Escape)) {
+                            acts.push(Act::RenameBin(i, name.clone()));
+                        }
+                        view.rename = None;
+                    }
+                    continue;
+                }
+                let r = ui
+                    .selectable_label(i == view.bin, &b.name)
+                    .on_hover_text("Double-click to rename; right-click for more");
+                // A bin clip dropped on another bin's tab goes to its shown page.
+                if i != view.bin {
+                    self.bin_drops.cur.tabs.push((r.rect, b.id, b.page));
+                    if dragging_clip && pos.is_some_and(|p| r.rect.contains(p)) {
+                        ui.painter().rect_stroke(
+                            r.rect,
+                            3.0,
+                            egui::Stroke::new(2.0, pal.drop),
+                            egui::StrokeKind::Inside,
+                        );
+                    }
+                }
+                if r.clicked() {
+                    acts.push(Act::ShowBin(i));
+                }
+                if r.double_clicked() {
+                    view.rename = Some((i, b.name.clone()));
+                }
+                r.context_menu(|ui| {
+                    if ui.button("Rename…").clicked() {
+                        view.rename = Some((i, b.name.clone()));
+                        ui.close();
+                    }
+                    let r = ui.add_enabled(count > 1, egui::Button::new("Remove bin"));
+                    if r.clicked() {
+                        acts.push(Act::RemoveBin(i));
+                        ui.close();
+                    }
+                });
+            }
+            if ui.small_button("+").on_hover_text("New Media Bin").clicked() {
+                acts.push(Act::NewBin);
+            }
+        });
     }
 
     fn bin_top_bar(&mut self, ui: &mut egui::Ui, n: usize, view: &mut BinView, acts: &mut Vec<Act>) {
         let bin = &self.comp.bins[n];
         let layers: Vec<(Id, String)> = self.comp.layers.iter().map(|l| (l.id, l.name.value.clone())).collect();
         ui.horizontal_wrapped(|ui| {
-            match &mut view.rename {
-                Some(name) => {
-                    let r = ui.add(egui::TextEdit::singleline(name).desired_width(120.0));
-                    r.request_focus();
-                    if r.lost_focus() {
-                        if ui.input(|i| !i.key_pressed(egui::Key::Escape)) {
-                            acts.push(Act::RenameBin(name.clone()));
-                        }
-                        view.rename = None;
-                    }
-                }
-                None => {
-                    ui.menu_button(RichText::new(&bin.name).strong(), |ui| {
-                        if ui.button("Rename…").clicked() {
-                            view.rename = Some(bin.name.clone());
-                            ui.close();
-                        }
-                        if ui.button("New Media Bin").clicked() {
-                            acts.push(Act::NewBin);
-                            ui.close();
-                        }
-                        ui.separator();
-                        if ui.button("Remove this bin").clicked() {
-                            acts.push(Act::RemoveBin);
-                            ui.close();
-                        }
-                    })
-                    .response
-                    .on_hover_text("Rename, add or remove bins");
-                }
-            }
-            ui.separator();
             // Target layers.
             let names: Vec<String> = bin
                 .targets
@@ -446,6 +484,7 @@ impl LavmfxApp {
         let playing = self.bin_clips_playing();
         let bin_id = self.comp.bins[n].id;
         let waiting = self.bin_waiting(bin_id);
+        let picked = self.selected_bin_clip;
         let pal = theme::pal(ui);
         let ctx = ui.ctx().clone();
         let pos = ctx.pointer_latest_pos();
@@ -562,6 +601,15 @@ impl LavmfxApp {
                         let text = if on { pal.on_accent } else { pal.text };
                         let g = fit(&p, &clip.name.value, 10.5, strip.width() - 8.0, text);
                         p.galley(pos2(strip.left() + 4.0, strip.center().y - g.size().y / 2.0), g, text);
+                    }
+                    if picked == Some(clip.id) {
+                        // Shown in the Clip panel.
+                        p.rect_stroke(
+                            rect,
+                            3.0,
+                            egui::Stroke::new(1.5, pal.text_strong),
+                            egui::StrokeKind::Inside,
+                        );
                     }
                     let mut hover = clip.name.value.clone();
                     if let Some(path) = clip.video_path() {
@@ -680,15 +728,33 @@ impl LavmfxApp {
         for a in acts {
             if let Act::Trigger(clip) = a {
                 self.trigger_bin(bin_id, clip);
+                // The Clip panel shows it.
+                self.selected_bin_clip = Some(clip);
+                self.selected_clip = None;
+                self.selection.clear();
                 continue;
             }
-            if let Act::NewBin = a {
-                self.new_bin();
-                continue;
-            }
-            if let Act::RemoveBin = a {
-                self.comp.remove_bin(bin_id);
-                continue;
+            match a {
+                Act::NewBin => {
+                    self.comp.add_bin("");
+                    continue;
+                }
+                Act::RemoveBin(i) => {
+                    if self.comp.bins.len() > 1 && i < self.comp.bins.len() {
+                        self.comp.bins.remove(i);
+                    }
+                    continue;
+                }
+                Act::RenameBin(i, name) => {
+                    if let Some(b) = self.comp.bins.get_mut(i)
+                        && !name.trim().is_empty()
+                    {
+                        b.name = name.trim().to_string();
+                    }
+                    continue;
+                }
+                Act::ShowBin(_) => continue,
+                _ => {}
             }
             let Some(b) = self.comp.bin_mut(bin_id) else { return };
             let page = b.page;
@@ -716,7 +782,6 @@ impl LavmfxApp {
                 Act::MovePage(from, to) => {
                     b.move_page(from, to);
                 }
-                Act::RenameBin(name) if !name.trim().is_empty() => b.name = name.trim().to_string(),
                 Act::Voice(v) => b.voice = v,
                 Act::Quantise(o) => {
                     b.set_quantise(o);
@@ -777,6 +842,67 @@ impl LavmfxApp {
             if added < files.len() && added > 0 {
                 self.status = format!("{added} of {} files added to {}", files.len(), b.name);
             }
+        }
+    }
+
+    /// The Clip panel (dock tab), and effects dropped on it. A bin clip
+    /// picked in a Media Bin is shown there: for the panel's draw it sits in
+    /// a slot added at the end of the layer it plays on (else layer 1), so
+    /// the panel and its effect drop work as for a grid clip; then it goes
+    /// back into its bin. Edits reach its playing copy at once.
+    pub(super) fn clip_tab(&mut self, ui: &mut egui::Ui, rect: Rect) {
+        if self.selected_clip.is_some() {
+            self.selected_bin_clip = None;
+        }
+        let found = self
+            .selected_bin_clip
+            .and_then(|id| Some((id, self.comp.find_bin_clip(id)?)));
+        let Some((id, (b, (p, i)))) = found.filter(|_| !self.comp.layers.is_empty()) else {
+            self.selected_bin_clip = None;
+            self.clip_panel(ui);
+            if let Some(t) = self.panel_fx_target(dock::Tab::Clip) {
+                super::effects_ui::panel_drop(ui, &mut self.comp, t, rect);
+            }
+            return;
+        };
+        let label = format!("{} · {}", self.comp.bins[b].name, self.comp.bins[b].pages[p].name);
+        let li = (0..self.playing.len())
+            .find(|&l| self.bin_clip_on(l) == Some(id))
+            .filter(|&l| l < self.comp.layers.len())
+            .unwrap_or(0);
+        let clip = self.comp.bins[b].pages[p].clips.remove(i);
+        let before = clip.clone();
+        let ci = self.comp.layers[li].clips.len();
+        self.comp.layers[li].clips.push(clip);
+        let selected_layer = self.selected_layer;
+        self.selected_clip = Some((li, ci));
+        self.clip_panel_bin = Some((label, false));
+        self.clip_panel(ui);
+        if let Some(t) = self.panel_fx_target(dock::Tab::Clip) {
+            super::effects_ui::panel_drop(ui, &mut self.comp, t, rect);
+        }
+        let trigger = self.clip_panel_bin.take().is_some_and(|(_, t)| t);
+        self.selected_clip = None;
+        self.selected_layer = selected_layer;
+        let clip = match self.comp.layers[li].clips.get(ci).map(|c| c.id) {
+            Some(cid) if cid == id => self.comp.layers[li].clips.remove(ci),
+            // The panel replaced the clip (a new id): keep what it made.
+            _ => self.comp.layers[li].clips.pop().unwrap_or(before.clone()),
+        };
+        let changed = clip != before;
+        let new_id = clip.id;
+        self.comp.bins[b].pages[p].clips.insert(i, clip);
+        self.selected_bin_clip = Some(new_id);
+        // The layer plays a copy: give it the edits.
+        if changed && let Some(k) = self.comp.timeline.staged_index(new_id) {
+            let mut copy = self.comp.bins[b].pages[p].clips[i].clone();
+            copy.selected = None;
+            copy.connected = None;
+            self.comp.timeline.staged[k] = copy;
+        }
+        if trigger {
+            let bin = self.comp.bins[b].id;
+            self.trigger_bin(bin, new_id);
         }
     }
 

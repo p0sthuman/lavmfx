@@ -448,6 +448,31 @@ fn compare(a: &Clip, b: &Clip, key: SortKey) -> Ordering {
     }
 }
 
+/// Whether the bins are none, or only the one the Media Bin panel makes
+/// for a composition without bins, still as made (named "Bin 1", one empty
+/// page, default settings). Such bins aren't saved, so opening the panel
+/// doesn't change the composition (nor make an undo step).
+pub fn untouched(bins: &Vec<MediaBin>) -> bool {
+    match bins.as_slice() {
+        [] => true,
+        [b] => {
+            let fresh = MediaBin {
+                id: b.id,
+                name: "Bin 1".into(),
+                pages: vec![BinPage {
+                    id: b.pages.first().map_or(0, |p| p.id),
+                    name: "Page 1".into(),
+                    clips: Vec::new(),
+                }],
+                cycle: b.cycle,
+                ..Default::default()
+            };
+            *b == fresh
+        }
+        _ => false,
+    }
+}
+
 /// Most files of the shown page opened ahead when a bin preloads (each is a
 /// decoder thread holding its first frame).
 pub const MAX_PRELOAD: usize = 8;
@@ -824,8 +849,8 @@ mod tests {
         let mut c = comp();
         let mut h = History::default();
         h.reset(&c);
-        let id = c.add_bin("");
-        assert!(h.commit(&c), "adding a bin is a step");
+        let id = c.add_bin("Loops");
+        assert!(h.commit(&c), "adding a named bin is a step");
         let clip = file_clip(&mut c, "a", 500.0);
         assert_eq!(c.insert_bin_copy(id, 0, 0, &clip), Some((0, 0)));
         assert_eq!(c.add_bin_page(id, ""), Some(1));
@@ -885,6 +910,23 @@ mod tests {
         b.add_page(&mut IdGen::new(), "");
         b.set_page(1);
         assert!(b.preload_files().is_empty(), "only the shown page");
+    }
+
+    #[test]
+    fn an_untouched_bin_isnt_saved() {
+        use crate::history::undo_key;
+        let mut c = comp();
+        let before = undo_key(&c);
+        let id = c.add_bin("");
+        assert!(untouched(&c.bins));
+        assert_eq!(undo_key(&c), before, "no undo step, nothing unsaved");
+        assert!(!serde_json::to_string(&c).unwrap().contains("\"bins\""));
+        c.bin_mut(id).unwrap().voice = Voice::Poly;
+        assert!(!untouched(&c.bins));
+        assert!(serde_json::to_string(&c).unwrap().contains("\"bins\""));
+        c.bin_mut(id).unwrap().voice = Voice::Selected;
+        c.add_bin("");
+        assert!(!untouched(&c.bins), "two bins are kept");
     }
 
     #[test]

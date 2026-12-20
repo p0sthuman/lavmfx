@@ -58,7 +58,7 @@ pub struct Composition {
 
     /// Media Bins: pages of clips apart from the grid, played on the
     /// layers each bin targets (not part of the REST schema).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "crate::bin::untouched")]
     pub bins: Vec<crate::bin::MediaBin>,
 
     /// Fixtures' plain DMX channels (dimmer, strobe, pan…) as parameters, so
