@@ -131,6 +131,8 @@ pub enum BinCmd {
     Step(isize),
     /// A random clip of the shown page.
     Random,
+    /// Stop the bin's clips on their layers (and drop its waiting launches).
+    Clear,
     /// Show page n.
     Page(usize),
     /// The next (1) / previous (-1) page.
@@ -240,6 +242,7 @@ fn bin_action(comp: &Composition, segs: &[&str], v: &Value) -> Option<Outcome> {
         ["connectnextclip" | "next"] => press(Step(1)),
         ["connectprevclip" | "prev" | "previous"] => press(Step(-1)),
         ["connectrandomclip" | "random"] => press(Random),
+        ["clear" | "disconnect"] => press(Clear),
         ["selectnextpage" | "nextpage"] => press(StepPage(1)),
         ["selectprevpage" | "prevpage" | "previouspage"] => press(StepPage(-1)),
         // By value: an int is a slot number (1-based), a float 0..1 sweeps
@@ -1478,6 +1481,8 @@ mod tests {
         assert_eq!(go("voice", Value::Int(1)), bin(Voice(V::Selected)));
         assert_eq!(go("voice", Value::Str("poly".into())), bin(Voice(V::Poly)));
         assert_eq!(go("voice", Value::Bool(true)), Outcome::Ignored);
+        assert_eq!(go("clear", Value::Trigger), bin(Clear));
+        assert_eq!(go("clear", Value::Float(0.0)), Outcome::Ignored, "a release");
         // Autopilot: Off, Next, Previous, Random.
         {
             use crate::bin::BinAutoPilot as A;

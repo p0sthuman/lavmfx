@@ -160,6 +160,8 @@ enum Act {
     AutoEject(bool),
     Preload(bool),
     AutoPilot(BinAutoPilot),
+    /// Stop the bin's clips (×).
+    Clear,
     Sort(SortKey, bool),
 }
 
@@ -530,6 +532,12 @@ impl LavmfxApp {
                 if r.clicked() {
                     acts.push(act);
                 }
+            }
+            let r = super::widgets::icon_button(ui, super::widgets::Icon::Close, false, egui::vec2(22.0, 22.0), true)
+                .on_hover_text("Stop this bin's clips on their layers (and its waiting launches)");
+            link(ui, &r, "clear", Press);
+            if r.clicked() {
+                acts.push(Act::Clear);
             }
             let mut eject = bin.auto_eject;
             let r = ui
@@ -1080,6 +1088,10 @@ impl LavmfxApp {
                         self.selected_clip = None;
                         self.selection.clear();
                     }
+                    continue;
+                }
+                Act::Clear => {
+                    self.bin_clear(bin_id);
                     continue;
                 }
                 Act::Reveal(ids) => {
