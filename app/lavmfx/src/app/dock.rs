@@ -44,6 +44,8 @@ pub enum Tab {
     Signals,
     /// The signal selected in the Signals list, with all its settings.
     SignalEditor,
+    /// Incoming OSC / MIDI / DMX, every mapping, every control address.
+    ControlMonitor,
     /// Media Bin n of the composition (by index: layouts are kept apart from
     /// compositions). Not in [`Tab::ALL`]: View › Panels lists the bins.
     Bin(u8),
@@ -102,7 +104,7 @@ impl Tab {
 }
 
 impl Tab {
-    pub const ALL: [Tab; 17] = [
+    pub const ALL: [Tab; 18] = [
         Tab::Clips,
         Tab::Monitor,
         Tab::Preview,
@@ -120,6 +122,7 @@ impl Tab {
         Tab::Timeline,
         Tab::Signals,
         Tab::SignalEditor,
+        Tab::ControlMonitor,
     ];
 
     pub fn title(self) -> &'static str {
@@ -139,6 +142,7 @@ impl Tab {
             Tab::Cues => "Parameter Cues",
             Tab::Timeline => "Timeline",
             Tab::Signals => "Signals",
+            Tab::ControlMonitor => "Control Monitor",
             Tab::SignalEditor => "Signal Editor",
             Tab::Bin(_) => "Media Bin",
             Tab::PreviewMore(n) => match n {
@@ -733,6 +737,7 @@ impl TabViewer for Viewer<'_> {
             Tab::Cues => self.app.cues_panel(ui),
             Tab::Timeline => self.app.timeline_panel(ui),
             Tab::Signals => self.app.signals_panel(ui),
+            Tab::ControlMonitor => self.app.control_monitor_panel(ui),
             Tab::SignalEditor => self.app.signal_editor_panel(ui),
             Tab::Bin(n) => self.app.bin_panel(ui, usize::from(*n)),
             // Also shows a Media Bin clip, and takes effects dropped on it.
@@ -761,6 +766,7 @@ impl TabViewer for Viewer<'_> {
             Tab::Cues => "tab: cues",
             Tab::Timeline => "tab: timeline",
             Tab::Signals => "tab: signals",
+            Tab::ControlMonitor => "tab: control monitor",
             Tab::SignalEditor => "tab: signal editor",
             Tab::Bin(_) => "tab: bin",
             Tab::PreviewMore(_) => "tab: preview",
@@ -850,7 +856,13 @@ mod tests {
                 // Panels opens them); the Render Queue opens with the first render.
                 let want = usize::from(!matches!(
                     t,
-                    Tab::Smpte | Tab::Render | Tab::Cues | Tab::Timeline | Tab::Signals | Tab::SignalEditor
+                    Tab::Smpte
+                        | Tab::Render
+                        | Tab::Cues
+                        | Tab::Timeline
+                        | Tab::Signals
+                        | Tab::SignalEditor
+                        | Tab::ControlMonitor
                 ));
                 assert_eq!(
                     d.iter_all_tabs().filter(|(_, x)| **x == t).count(),

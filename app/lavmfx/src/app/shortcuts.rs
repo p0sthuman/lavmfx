@@ -326,6 +326,7 @@ impl LavmfxApp {
                 .label(),
                 (m.msg.value * 127.0).round()
             );
+            self.ctl_mon.note("MIDI", self.midi.last.clone());
             if self
                 .learn
                 .as_ref()
@@ -501,6 +502,7 @@ impl LavmfxApp {
                 let (lum, c) = (input.lumiverse.max(1), c as u16);
                 let prev = self.dmx_in.prev.insert((lum, c), v).unwrap_or(0);
                 self.dmx_in.last = format!("lumiverse {lum}, channel {c} = {v}");
+                self.ctl_mon.note("DMX", self.dmx_in.last.clone());
                 if self
                     .learn
                     .as_ref()
@@ -577,6 +579,7 @@ impl LavmfxApp {
             let prev = self.gamepad.state.update(&e);
             if e.value.abs() >= pad::DEAD_ZONE {
                 self.gamepad.last = format!("{}: {} = {:.2}", e.device, e.input.label(), e.value);
+                self.ctl_mon.note("Pad", self.gamepad.last.clone());
             }
             if self
                 .learn

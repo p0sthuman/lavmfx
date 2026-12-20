@@ -21,6 +21,7 @@ mod agent_api;
 mod audio_fx_ui;
 mod chase_ui;
 mod clipboard;
+mod control_monitor;
 mod cues_ui;
 mod dock;
 mod effects_ui;
@@ -254,6 +255,8 @@ pub struct LavmfxApp {
     launch_deck: Option<usize>,
     /// Keyboard + MIDI shortcuts (`shortcuts.json`; default keys built in).
     shortcuts: shortcuts::Shortcuts,
+    /// Control Monitor panel: incoming messages, mappings, addresses.
+    ctl_mon: control_monitor::ControlMonitor,
     /// MIDI devices and feedback.
     midi: shortcuts::MidiState,
     dmx_in: shortcuts::DmxInState,
@@ -445,6 +448,7 @@ impl LavmfxApp {
             launch_queue: Vec::new(),
             launch_deck: None,
             shortcuts: shortcuts::Shortcuts::load(),
+            ctl_mon: Default::default(),
             midi: Default::default(),
             dmx_in: Default::default(),
             gamepad: Default::default(),
@@ -643,6 +647,16 @@ impl LavmfxApp {
                         Ok("previews") => {
                             dock::open_new_preview(&mut app.dock);
                             app.view.preview_sources[1] = dock::PreviewSource::Layer(0);
+                        }
+                        // `=control-in` / `=control-mappings` / `=control-addresses`: the
+                        // Control Monitor in that view (addresses filtered to "opacity").
+                        Ok(v @ ("control-in" | "control-mappings" | "control-addresses")) => {
+                            if let Some(p) = app.dock.find_tab(&dock::Tab::Clip) {
+                                app.dock[p.surface][p.node].append_tab(dock::Tab::ControlMonitor);
+                            }
+                            dock::focus_tab(&mut app.dock, dock::Tab::ControlMonitor);
+                            let filter = if v == "control-addresses" { "opacity" } else { "" };
+                            app.ctl_mon.debug_show(v.chars().nth(8).unwrap_or('i'), filter);
                         }
                         // `=layers`: the Layer panel plus a second one pinned to layer 2.
                         Ok("layers") => {

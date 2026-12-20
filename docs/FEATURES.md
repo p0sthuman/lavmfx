@@ -190,6 +190,10 @@ Status words used below:
 - **OSC Query**: the parameter tree is served on the webserver port, so OSC
   Query clients can list and move parameters. It can optionally be announced
   on the network over mDNS (off by default). *new*
+- **Control Monitor** (View › Panels): incoming OSC, MIDI, DMX and game
+  controller messages as they arrive; every key, MIDI, DMX and pad shortcut
+  and every signal link in one list, each with a remove button; and every
+  OSC / REST address, searchable, click to copy. *new*
 - A REST API with the JSON shape VJ controllers already use. *stable*
 - A tablet layout for Open Stage Control (`remote/`): grid, mixer,
   dashboards and Slice Chase. *stable*

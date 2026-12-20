@@ -108,6 +108,12 @@ impl LavmfxApp {
         self.sync_remote();
         let msgs = self.remote.osc_in.as_ref().map(OscInput::poll).unwrap_or_default();
         for m in msgs {
+            let what = if m.query {
+                "(query)".to_owned()
+            } else {
+                super::control_monitor::value_text(&m.value)
+            };
+            self.ctl_mon.note("OSC", format!("{} {what}", m.address));
             if m.address.starts_with("/lavmfx/") {
                 self.tablet_osc(&m);
                 continue;
