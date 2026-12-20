@@ -61,7 +61,7 @@ impl Voice {
     pub fn explain(self) -> &'static str {
         match self {
             Voice::Selected => "Every clip plays on whichever layer is selected.",
-            Voice::Mono => "Every clip plays on the one layer you picked; a new clip replaces the last.",
+            Voice::Mono => "Every clip plays on the first ticked layer; a new clip replaces the last.",
             Voice::Cycle => "Each new clip goes to the next ticked layer (1, 2, 3, 1…), so the last few overlap.",
             Voice::Poly => {
                 "Each new clip goes to a ticked layer that's idle; when all are busy, it replaces the oldest."
