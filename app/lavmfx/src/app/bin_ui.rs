@@ -460,31 +460,29 @@ impl LavmfxApp {
                 })
                 .response
                 .on_hover_text(
-                    "The layer this bin plays on (Voice Cycle / Poly: the layers it spreads over). \
+                    "The layer this bin plays on (Take turns / Free layer first: the layers it spreads over). \
                      MIDI / OSC / a signal pick one layer (…/layer)",
                 );
             link(ui, &r, "layer", Follow);
             let r = egui::ComboBox::from_id_salt(("bin-voice", n))
-                .selected_text(format!("Voice: {}", bin.voice.name()))
-                .width(110.0)
+                .selected_text(format!("Plays: {}", bin.voice.label()))
+                .width(150.0)
                 .show_ui(ui, |ui| {
+                    ui.set_min_width(260.0);
                     for v in Voice::ALL {
-                        let hover = match v {
-                            Voice::Selected => "Play on the selected layer",
-                            Voice::Mono => "Play on the first ticked layer; each launch replaces the last",
-                            Voice::Cycle => "Play on the ticked layers in turn",
-                            Voice::Poly => "Play on a ticked layer that's free, else the one that started longest ago",
-                        };
-                        if ui
-                            .selectable_label(bin.voice == v, v.name())
-                            .on_hover_text(hover)
-                            .clicked()
-                        {
+                        if ui.selectable_label(bin.voice == v, v.label()).clicked() {
                             acts.push(Act::Voice(v));
                         }
+                        ui.add(egui::Label::new(RichText::new(v.explain()).small().weak()).wrap());
+                        ui.add_space(2.0);
                     }
                 })
-                .response;
+                .response
+                .on_hover_text(format!(
+                    "Where launched clips play. {} \
+                     (MIDI / OSC: …/voice selected, mono, cycle, poly)",
+                    bin.voice.explain()
+                ));
             link(ui, &r, "voice", Follow);
             let comp_snap = self.comp.clipbeatsnap.value.clone();
             let r = egui::ComboBox::from_id_salt(("bin-quantise", n))
