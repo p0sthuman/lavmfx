@@ -24,8 +24,9 @@ enum Ahead {
 
 #[derive(Default)]
 pub struct BinRun {
-    /// Launches waiting for their quantise boundary: (beat, bin id, clip id).
-    queue: Vec<(f64, Id, Id)>,
+    /// Launches waiting for their quantise boundary: (beat, bin id, clip id,
+    /// layer id when the launch names one).
+    queue: Vec<(f64, Id, Id, Option<Id>)>,
     /// Per bin clip id: when it was last launched (a counter; Poly frees the
     /// layer whose clip started longest ago).
     launched: HashMap<Id, u64>,
@@ -55,8 +56,20 @@ impl LavmfxApp {
     }
 
     /// Launch clip `clip` of bin `bin_id`: on the bin's quantise boundary,
-    /// or now.
+    /// or now. The voice mode picks the layer.
     pub(crate) fn trigger_bin(&mut self, bin_id: Id, clip: Id) {
+        self.queue_bin(bin_id, clip, None);
+    }
+
+    /// Launch a bin clip on layer `li`, whatever the bin's voice mode.
+    pub(crate) fn trigger_bin_on(&mut self, bin_id: Id, clip: Id, li: usize) {
+        let layer = self.comp.layers.get(li).map(|l| l.id);
+        if layer.is_some() {
+            self.queue_bin(bin_id, clip, layer);
+        }
+    }
+
+    fn queue_bin(&mut self, bin_id: Id, clip: Id, layer: Option<Id>) {
         let Some(b) = self.comp.bin(bin_id) else { return };
         if b.find(clip).is_none() {
             return;
@@ -65,19 +78,40 @@ impl LavmfxApp {
         let now = self.clock.beats();
         let at = next_snap(now, snap);
         if snap <= 0.0 || self.clock.paused() || at <= now {
-            self.trigger_bin_now(bin_id, clip);
+            self.trigger_bin_now(bin_id, clip, layer);
             return;
         }
-        // Mono / Selected play one clip at a time: a newer press replaces the
-        // waiting one. Cycle and Poly queue every press.
-        if matches!(b.voice, bin::Voice::Mono | bin::Voice::Selected) {
-            self.bin_run.queue.retain(|(_, b, _)| *b != bin_id);
+        // A press for a named layer, or from a bin that plays one clip at a
+        // time (Mono / Selected), replaces what waits there; Cycle and Poly
+        // queue every press.
+        match layer {
+            Some(l) => self.bin_run.queue.retain(|q| q.3 != Some(l)),
+            None if matches!(b.voice, bin::Voice::Mono | bin::Voice::Selected) => {
+                self.bin_run.queue.retain(|q| q.1 != bin_id || q.3.is_some())
+            }
+            None => {}
         }
-        self.bin_run.queue.push((at, bin_id, clip));
+        self.bin_run.queue.push((at, bin_id, clip, layer));
     }
 
-    /// Launch a bin clip now: pick its layer, stage it, start it.
-    pub(crate) fn trigger_bin_now(&mut self, bin_id: Id, clip: Id) {
+    /// Clips of bin `bin_id` waiting for their quantise boundary.
+    pub(crate) fn bin_waiting(&self, bin_id: Id) -> Vec<Id> {
+        self.bin_run
+            .queue
+            .iter()
+            .filter(|q| q.1 == bin_id)
+            .map(|q| q.2)
+            .collect()
+    }
+
+    /// Ids of the bin clips on layers now.
+    pub(crate) fn bin_clips_playing(&self) -> Vec<Id> {
+        (0..self.playing.len()).filter_map(|li| self.bin_clip_on(li)).collect()
+    }
+
+    /// Launch a bin clip now: pick its layer (or take `layer`), stage it,
+    /// start it.
+    pub(crate) fn trigger_bin_now(&mut self, bin_id: Id, clip: Id, layer: Option<Id>) {
         let layers: Vec<Id> = self.comp.layers.iter().map(|l| l.id).collect();
         let selected = self
             .selected_layer
@@ -92,7 +126,11 @@ impl LavmfxApp {
             })
             .collect();
         let Some(b) = self.comp.bin_mut(bin_id) else { return };
-        let Some(layer) = b.pick_layer(&layers, selected, |l| on_layer.get(&l).copied().flatten()) else {
+        let picked = match layer {
+            Some(l) => Some(l),
+            None => b.pick_layer(&layers, selected, |l| on_layer.get(&l).copied().flatten()),
+        };
+        let Some(layer) = picked else {
             self.status = format!("{}: no layer to play on", b.name);
             return;
         };
@@ -166,10 +204,12 @@ impl LavmfxApp {
         Some(id)
     }
 
-    /// Debug hook (`LAVMFX_SCREENSHOT_BIN=<media file>`): a bin with that
-    /// file on Layer 1, Cycle voice, quantised to the composition, launched.
+    /// Debug hook (`LAVMFX_SCREENSHOT_BIN=<media files>`, separated like
+    /// PATH): a bin with those files and a Gradient source on page 1, a
+    /// second page, Cycle voice on Layer 1, preload on, its panel open, the
+    /// first file launched. `LAVMFX_SCREENSHOT_BIN_LIST=1` shows the list.
     pub(super) fn debug_bin_hook(&mut self) {
-        let Some(file) = std::env::var_os("LAVMFX_SCREENSHOT_BIN") else {
+        let Some(files) = std::env::var_os("LAVMFX_SCREENSHOT_BIN") else {
             return;
         };
         if self.comp.layers.is_empty() {
@@ -177,18 +217,30 @@ impl LavmfxApp {
             self.ensure_layers();
         }
         let id = self.comp.add_bin("");
-        let Some(clip) = self.add_file_to_bin(id, 0, Path::new(&file)) else {
-            log::warn!("LAVMFX_SCREENSHOT_BIN: can't add {}", Path::new(&file).display());
-            return;
-        };
+        let added: Vec<Id> = std::env::split_paths(&files)
+            .filter_map(|f| self.add_file_to_bin(id, 0, &f))
+            .collect();
+        let mut g = lavmfx_core::Clip::empty(&mut self.comp.ids);
+        if g.load_source(&mut self.comp.ids, "Gradient")
+            && let Some(b) = self.comp.bin_mut(id)
+        {
+            b.insert(0, usize::MAX, g);
+        }
+        self.comp.add_bin_page(id, "Loops");
         let layer = self.comp.layers.first().map(|l| l.id);
         if let Some(b) = self.comp.bin_mut(id) {
             b.voice = bin::Voice::Cycle;
             b.set_targets(&layer.into_iter().collect::<Vec<_>>());
             b.preload = true;
         }
-        log::info!("LAVMFX_SCREENSHOT_BIN: bin {id}, clip {clip} launched");
-        self.trigger_bin(id, clip);
+        super::dock::open_bin_tab(&mut self.dock, (self.comp.bins.len() - 1) as u8);
+        if std::env::var_os("LAVMFX_SCREENSHOT_BIN_LIST").is_some() {
+            self.bin_views.entry(self.comp.bins.len() - 1).or_default().list = true;
+        }
+        log::info!("LAVMFX_SCREENSHOT_BIN: bin {id} with {} file(s)", added.len());
+        if let Some(&clip) = added.first() {
+            self.trigger_bin(id, clip);
+        }
     }
 
     /// Once a frame, before playback: due launches, auto-eject, preload.
@@ -203,8 +255,8 @@ impl LavmfxApp {
             .into_iter()
             .partition(|(at, ..)| *at <= now || paused);
         self.bin_run.queue = wait;
-        for (_, b, c) in due {
-            self.trigger_bin_now(b, c);
+        for (_, b, c, l) in due {
+            self.trigger_bin_now(b, c, l);
         }
         // Auto-eject: a clip that has played through leaves its layer.
         for li in 0..self.playing.len() {
@@ -272,6 +324,6 @@ impl LavmfxApp {
 
     /// Whether bin clip `id` is on a layer now (its preloaded player was used).
     fn bin_clip_playing(&self, id: Id) -> bool {
-        (0..self.playing.len()).any(|li| self.bin_clip_on(li) == Some(id))
+        self.bin_clips_playing().contains(&id)
     }
 }

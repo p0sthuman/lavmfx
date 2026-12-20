@@ -38,6 +38,7 @@ mod smpte;
 mod tablet;
 pub(crate) use dock::config_dir;
 mod bin_run;
+mod bin_ui;
 mod ffgl_host;
 mod gpu_check;
 mod help;
@@ -148,6 +149,11 @@ pub struct LavmfxApp {
     last_stats: Instant,
     /// Clip slot rectangles from the last frame, for drag-and-drop targeting.
     slot_rects: Vec<(egui::Rect, (usize, usize))>,
+    /// Layer header rects of the clip grid this frame (bin clips dropped there play).
+    header_rects: Vec<(egui::Rect, usize)>,
+    /// Media Bin panels: view per tab, and where drops land.
+    bin_views: bin_ui::BinViews,
+    bin_drops: bin_ui::BinDrops,
     /// Pointer position while files are dragged over the window, and how
     /// many files are being dragged. Only known where the backend reports
     /// motion during a drag (not winit 0.30 X11/Wayland).
@@ -380,6 +386,9 @@ impl LavmfxApp {
             last_wall_dt: 0.0,
             last_stats: Instant::now(),
             slot_rects: Vec::new(),
+            header_rects: Vec::new(),
+            bin_views: Default::default(),
+            bin_drops: Default::default(),
             picker: None,
             stack_picker: None,
             schedule: Default::default(),
@@ -2642,6 +2651,7 @@ impl LavmfxApp {
                 dock::show_or_hide_tab(&mut self.dock, t);
             }
         }
+        self.bins_view_menu(ui);
         ui.separator();
         if ui.checkbox(&mut self.prefs.appearance.light, "Light theme").changed() {
             let _ = self.prefs.save();
@@ -3692,6 +3702,7 @@ impl LavmfxApp {
 
         self.ensure_layers();
         self.slot_rects.clear();
+        self.header_rects.clear();
         self.layer_rows.clear();
         self.group_bands.clear();
         let mods = ui.input(|i| i.modifiers);
@@ -3825,6 +3836,7 @@ impl LavmfxApp {
                     if widgets::pressed_in(ui, cell) {
                         self.selected_layer = Some(li);
                     }
+                    self.header_rects.push((cell.intersect(ui.clip_rect()), li));
                     let ids = &mut self.comp.ids;
                     let layer = &mut self.comp.layers[li];
                     let h = pinned_cell(ui, vec2(pin_w, CLIP_H), sx, |ui| {
@@ -4148,10 +4160,17 @@ impl LavmfxApp {
         // Over a timeline track (or its new-track row) the timeline takes the drop.
         let frame = ui.ctx().cumulative_frame_nr();
         let on_timeline = pos.and_then(|p| self.tl_view.drop_at(p, frame));
-        let at = pos.filter(|_| on_timeline.is_none()).and_then(|p| self.drop_at(p, gap));
+        let on_bin = pos.filter(|_| on_timeline.is_none()).and_then(|p| self.bin_drops.at(p));
+        let at = pos
+            .filter(|_| on_timeline.is_none() && on_bin.is_none())
+            .and_then(|p| self.drop_at(p, gap));
         if released {
             self.clip_drag = None;
-            if let Some((track, t)) = on_timeline {
+            if let Some(t) = on_bin {
+                // Dropped on a Media Bin: copies go there.
+                let sources = self.drag_sources(from);
+                self.grid_clips_to_bin(&sources, t);
+            } else if let Some((track, t)) = on_timeline {
                 // Dropped on a timeline track: the clip goes on the show there.
                 let sources = self.drag_sources(from);
                 self.timeline_add_grid_clips(track, t, &sources);
@@ -4208,6 +4227,7 @@ impl LavmfxApp {
                 .unwrap_or_default();
             let what = if n == 1 { name } else { format!("{n} clips") };
             let verb = match (copy, at) {
+                _ if on_bin.is_some() => "Copy to bin:",
                 (true, Some(DropAt::Between(..))) => "Insert copy of",
                 (false, Some(DropAt::Between(..))) => "Insert",
                 (true, _) => "Copy",
@@ -4674,6 +4694,11 @@ impl LavmfxApp {
             return;
         }
         let (files, ..) = self.pending_drop.take().unwrap();
+        // Dropped on a Media Bin: the files join its page.
+        if moved && let Some(t) = pos.and_then(|p| self.bin_drops.at(p)) {
+            self.files_to_bin(&files, t);
+            return;
+        }
         // Dropped on a timeline track: the files go there one after another.
         let frame = ctx.cumulative_frame_nr();
         if moved && let Some((track, mut t)) = pos.and_then(|p| self.tl_view.drop_at(p, frame)) {
@@ -5287,6 +5312,7 @@ impl eframe::App for LavmfxApp {
         self.preview_fx_keep = false;
         prof::mark("menu/toolbar/status");
         signals_ui::publish(ui.ctx(), &self.comp.signals);
+        self.bin_drops.new_frame();
         egui::CentralPanel::no_frame().show(ui, |ui| dock::show(self, ui));
         prof::mark("dock panels");
         // A click anywhere but the auditioned browser item / the FX toggle
@@ -5295,6 +5321,7 @@ impl eframe::App for LavmfxApp {
             self.preview_fx_on = false;
         }
         self.effect_drop_on_grid(&ctx);
+        self.bin_drag_release(&ctx);
         self.layout_dialog(&ctx);
         self.rename_dialog(&ctx);
         self.import_report_dialog(&ctx);
@@ -6354,15 +6381,7 @@ fn clip_slot(
         && let Some(src) = clip.source()
     {
         // Source / effect clip: a badge instead of a thumbnail.
-        let label = match src {
-            lavmfx_core::sources::ClipSource::Effect => "FX",
-            lavmfx_core::sources::ClipSource::Generator(_) => "SOURCE",
-            lavmfx_core::sources::ClipSource::Ndi(_) => "NDI",
-            lavmfx_core::sources::ClipSource::Share(_) => lavmfx_media::share::backend(),
-            lavmfx_core::sources::ClipSource::Capture(_) => "CAMERA",
-            lavmfx_core::sources::ClipSource::Folder(_) => "FOLDER",
-            lavmfx_core::sources::ClipSource::Stack(_) => "STACK",
-        };
+        let label = bin_ui::source_badge(src);
         p.text(
             pick_rect.center(),
             egui::Align2::CENTER_CENTER,

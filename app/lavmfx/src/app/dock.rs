@@ -42,6 +42,9 @@ pub enum Tab {
     Timeline,
     /// Signal bus: values and formulas parameters can follow.
     Signals,
+    /// Media Bin n of the composition (by index: layouts are kept apart from
+    /// compositions). Not in [`Tab::ALL`]: View › Panels lists the bins.
+    Bin(u8),
 }
 
 impl Tab {
@@ -81,6 +84,7 @@ impl Tab {
             Tab::Cues => "Parameter Cues",
             Tab::Timeline => "Timeline",
             Tab::Signals => "Signals",
+            Tab::Bin(_) => "Media Bin",
             Tab::Clip => "Clip",
         }
     }
@@ -377,6 +381,27 @@ pub fn show_or_hide_tab(dock: &mut DockState<Tab>, tab: Tab) {
     }
 }
 
+/// Bring Media Bin tab `n` to the front. One that isn't open joins another
+/// open bin, else gets a column right of the clip grid, so clips can be
+/// dragged between the two.
+pub fn open_bin_tab(dock: &mut DockState<Tab>, n: u8) {
+    let tab = Tab::Bin(n);
+    if !is_open(dock, tab) {
+        let other_bin = dock
+            .iter_all_tabs()
+            .find(|(_, t)| matches!(t, Tab::Bin(_)))
+            .map(|(p, _)| p);
+        match (other_bin, dock.find_tab(&Tab::Clips)) {
+            (Some(p), _) => dock[p.surface][p.node].append_tab(tab),
+            (None, Some(p)) if p.surface == egui_dock::SurfaceIndex::main() => {
+                dock.main_surface_mut().split_right(p.node, 0.62, vec![tab]);
+            }
+            _ => toggle_tab(dock, tab),
+        }
+    }
+    focus_tab(dock, tab);
+}
+
 /// Close `tab` if open, else add it to the focused (or first) panel group.
 pub fn toggle_tab(dock: &mut DockState<Tab>, tab: Tab) {
     if let Some(path) = dock.find_tab(&tab) {
@@ -533,7 +558,13 @@ impl TabViewer for Viewer<'_> {
     }
 
     fn title(&mut self, tab: &mut Tab) -> WidgetText {
-        tab.title().into()
+        match tab {
+            Tab::Bin(n) => match self.app.comp.bins.get(usize::from(*n)) {
+                Some(b) => b.name.clone().into(),
+                None => tab.title().into(),
+            },
+            _ => tab.title().into(),
+        }
     }
 
     fn ui(&mut self, ui: &mut Ui, tab: &mut Tab) {
@@ -557,6 +588,7 @@ impl TabViewer for Viewer<'_> {
             Tab::Cues => self.app.cues_panel(ui),
             Tab::Timeline => self.app.timeline_panel(ui),
             Tab::Signals => self.app.signals_panel(ui),
+            Tab::Bin(n) => self.app.bin_panel(ui, usize::from(*n)),
             Tab::Clip => self.app.clip_panel(ui),
         }
         super::widgets::set_fold_scope(ui.ctx(), None);
@@ -580,6 +612,7 @@ impl TabViewer for Viewer<'_> {
             Tab::Cues => "tab: cues",
             Tab::Timeline => "tab: timeline",
             Tab::Signals => "tab: signals",
+            Tab::Bin(_) => "tab: bin",
             Tab::Clip => "tab: clip",
         });
     }
@@ -604,7 +637,9 @@ impl TabViewer for Viewer<'_> {
     fn scroll_bars(&self, tab: &Tab) -> [bool; 2] {
         match tab {
             // The grid scrolls itself; the monitor fits the panel.
-            Tab::Clips | Tab::Monitor | Tab::Preview | Tab::Effects | Tab::Sources | Tab::Slices => [false, false],
+            Tab::Clips | Tab::Monitor | Tab::Preview | Tab::Effects | Tab::Sources | Tab::Slices | Tab::Bin(_) => {
+                [false, false]
+            }
             _ => [false, true],
         }
     }
@@ -710,6 +745,23 @@ mod tests {
         assert!(!is_open(&d, Tab::Sources));
         show_or_hide_tab(&mut d, Tab::Sources);
         assert!(is_visible(&d, Tab::Sources));
+    }
+
+    #[test]
+    fn bin_tabs_open_beside_the_grid_and_save() {
+        let mut d = preset("Default");
+        open_bin_tab(&mut d, 2);
+        let (a, b) = (d.find_tab(&Tab::Bin(2)).unwrap(), d.find_tab(&Tab::Clips).unwrap());
+        assert_ne!(a.node, b.node, "beside the grid, both on screen");
+        assert!(is_visible(&d, Tab::Bin(2)) && is_visible(&d, Tab::Clips));
+        open_bin_tab(&mut d, 0);
+        let c = d.find_tab(&Tab::Bin(0)).unwrap();
+        assert_eq!(c.node, a.node, "a second bin joins the first");
+        open_bin_tab(&mut d, 2);
+        assert_eq!(d.iter_all_tabs().filter(|(_, t)| **t == Tab::Bin(2)).count(), 1);
+        let json = to_json(&d, ViewOptions::default());
+        let back: LayoutFile = serde_json::from_str(&json).unwrap();
+        assert!(is_open(&back.dock, Tab::Bin(2)));
     }
 
     #[test]
