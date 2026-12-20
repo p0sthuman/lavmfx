@@ -118,6 +118,8 @@ pub struct LavmfxApp {
     reveal: Option<(usize, usize)>,
     /// Dock tab to bring to the front after this frame's panels.
     focus_tab: Option<dock::Tab>,
+    /// The signal the Signal Editor shows (picked in the Signals list).
+    pub(crate) selected_signal: Option<lavmfx_core::Id>,
     /// Open rename dialog: what, and the text being edited.
     rename: Option<(structure::RenameTarget, String)>,
     /// Group band rows of the last grid pass, with the group's top layer.
@@ -382,6 +384,7 @@ impl LavmfxApp {
             selected_group: None,
             reveal: None,
             focus_tab: None,
+            selected_signal: None,
             rename: None,
             group_bands: Vec::new(),
             grid_view: egui::Rect::NOTHING,
@@ -663,7 +666,8 @@ impl LavmfxApp {
                             app.selected_layer = Some(0);
                         }
                         // `=lfo`: the Signals panel with a sine LFO driving layer 1's master,
-                        // a square with its width, and (on top) a drawn curve recording the sine.
+                        // a square, a drawn curve recording the sine (shown in the Signal Editor), a
+                        // value and a formula: the compact list above the editor.
                         Ok("lfo") => {
                             if let Some(p) = app.dock.find_tab(&dock::Tab::Clip) {
                                 app.dock[p.surface][p.node].append_tab(dock::Tab::Signals);
@@ -687,9 +691,18 @@ impl LavmfxApp {
                             cv.curve.insert(0.3, 0.9);
                             cv.length.set(8.0);
                             cv.record(sine);
-                            s.add(ids, NodeKind::Lfo(Box::new(cv)));
-                            // The recording one first, so the shot shows its curve editor.
-                            s.reorder(2, 0);
+                            let cv = s.add(ids, NodeKind::Lfo(Box::new(cv)));
+                            let v = s.add_value(ids, 0.4);
+                            let _ = s.rename(v, "Fader");
+                            s.add(
+                                ids,
+                                NodeKind::Expr {
+                                    formula: "fader * lfo_1".into(),
+                                },
+                            );
+                            // The curve LFO (recording the sine) in the Signal Editor.
+                            app.selected_signal = Some(cv);
+                            dock::open_signal_editor(&mut app.dock);
                             if let Some(l) = app.comp.layers.first_mut() {
                                 l.master.inputs.get_or_insert_with(Default::default).bind(sine);
                             }

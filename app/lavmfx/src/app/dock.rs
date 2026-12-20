@@ -42,13 +42,15 @@ pub enum Tab {
     Timeline,
     /// Signal bus: values and formulas parameters can follow.
     Signals,
+    /// The signal selected in the Signals list, with all its settings.
+    SignalEditor,
     /// Media Bin n of the composition (by index: layouts are kept apart from
     /// compositions). Not in [`Tab::ALL`]: View › Panels lists the bins.
     Bin(u8),
 }
 
 impl Tab {
-    pub const ALL: [Tab; 16] = [
+    pub const ALL: [Tab; 17] = [
         Tab::Clips,
         Tab::Monitor,
         Tab::Preview,
@@ -65,6 +67,7 @@ impl Tab {
         Tab::Cues,
         Tab::Timeline,
         Tab::Signals,
+        Tab::SignalEditor,
     ];
 
     pub fn title(self) -> &'static str {
@@ -84,6 +87,7 @@ impl Tab {
             Tab::Cues => "Parameter Cues",
             Tab::Timeline => "Timeline",
             Tab::Signals => "Signals",
+            Tab::SignalEditor => "Signal Editor",
             Tab::Bin(_) => "Media Bin",
             Tab::Clip => "Clip",
         }
@@ -402,6 +406,22 @@ pub fn open_bin_tab(dock: &mut DockState<Tab>, n: u8) {
     focus_tab(dock, tab);
 }
 
+/// Bring the Signal Editor to the front; one that isn't open goes below the
+/// Signals list (or next to it in an undocked window), so both show at once.
+pub fn open_signal_editor(dock: &mut DockState<Tab>) {
+    let tab = Tab::SignalEditor;
+    if !is_open(dock, tab) {
+        match dock.find_tab(&Tab::Signals) {
+            Some(p) if p.surface == egui_dock::SurfaceIndex::main() => {
+                dock.main_surface_mut().split_below(p.node, 0.4, vec![tab]);
+            }
+            Some(p) => dock[p.surface][p.node].append_tab(tab),
+            None => toggle_tab(dock, tab),
+        }
+    }
+    focus_tab(dock, tab);
+}
+
 /// Close `tab` if open, else add it to the focused (or first) panel group.
 pub fn toggle_tab(dock: &mut DockState<Tab>, tab: Tab) {
     if let Some(path) = dock.find_tab(&tab) {
@@ -582,6 +602,7 @@ impl TabViewer for Viewer<'_> {
             Tab::Cues => self.app.cues_panel(ui),
             Tab::Timeline => self.app.timeline_panel(ui),
             Tab::Signals => self.app.signals_panel(ui),
+            Tab::SignalEditor => self.app.signal_editor_panel(ui),
             Tab::Bin(n) => self.app.bin_panel(ui, usize::from(*n)),
             // Also shows a Media Bin clip, and takes effects dropped on it.
             Tab::Clip => self.app.clip_tab(ui, rect),
@@ -609,6 +630,7 @@ impl TabViewer for Viewer<'_> {
             Tab::Cues => "tab: cues",
             Tab::Timeline => "tab: timeline",
             Tab::Signals => "tab: signals",
+            Tab::SignalEditor => "tab: signal editor",
             Tab::Bin(_) => "tab: bin",
             Tab::Clip => "tab: clip",
         });
@@ -689,7 +711,7 @@ mod tests {
                 // Panels opens them); the Render Queue opens with the first render.
                 let want = usize::from(!matches!(
                     t,
-                    Tab::Smpte | Tab::Render | Tab::Cues | Tab::Timeline | Tab::Signals
+                    Tab::Smpte | Tab::Render | Tab::Cues | Tab::Timeline | Tab::Signals | Tab::SignalEditor
                 ));
                 assert_eq!(
                     d.iter_all_tabs().filter(|(_, x)| **x == t).count(),
