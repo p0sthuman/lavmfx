@@ -71,6 +71,25 @@ pub struct BinPage {
     pub name: String,
     #[serde(default)]
     pub clips: Vec<Clip>,
+    /// A folder the page follows: its media files become the page's clips
+    /// as they come and go ([`BinPage::sync_plan`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
+}
+
+/// How a folder-following page changes after a scan.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct FolderSync {
+    /// Clips whose file left the folder (indices, ascending).
+    pub remove: Vec<usize>,
+    /// Files new in the folder, in the scan's order.
+    pub add: Vec<String>,
+}
+
+impl FolderSync {
+    pub fn is_empty(&self) -> bool {
+        self.remove.is_empty() && self.add.is_empty()
+    }
 }
 
 impl BinPage {
@@ -79,8 +98,53 @@ impl BinPage {
             id: ids.alloc(),
             name: name.to_string(),
             clips: Vec::new(),
+            folder: None,
         }
     }
+
+    /// What a scan of the followed folder (`files`: its media files) changes:
+    /// clips of files that left it go, files new to the page come. Clips
+    /// from elsewhere (dragged in) stay; so do the settings of the rest.
+    pub fn sync_plan(&self, files: &[String]) -> FolderSync {
+        let Some(dir) = &self.folder else {
+            return FolderSync::default();
+        };
+        let dir = std::path::Path::new(dir);
+        let paths: Vec<Option<&str>> = self.clips.iter().map(Clip::video_path).collect();
+        let remove = paths
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| {
+                p.is_some_and(|p| std::path::Path::new(p).parent() == Some(dir) && !files.iter().any(|f| f == p))
+            })
+            .map(|(i, _)| i)
+            .collect();
+        let add = files
+            .iter()
+            .filter(|f| !paths.contains(&Some(f.as_str())))
+            .cloned()
+            .collect();
+        FolderSync { remove, add }
+    }
+
+    /// Apply a [`sync_plan`](Self::sync_plan): drop `remove`, append `new`.
+    pub fn apply_sync(&mut self, remove: &[usize], new: Vec<Clip>) {
+        for &i in remove.iter().rev() {
+            if i < self.clips.len() {
+                self.clips.remove(i);
+            }
+        }
+        self.clips.extend(new);
+    }
+}
+
+/// A page name for a folder: its last part.
+pub fn folder_page_name(dir: &str) -> String {
+    let p = std::path::Path::new(dir);
+    p.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .filter(|n| !n.is_empty())
+        .unwrap_or_else(|| dir.to_string())
 }
 
 /// A bin: pages of clips, the layers it plays on and how.
@@ -463,6 +527,7 @@ pub fn untouched(bins: &Vec<MediaBin>) -> bool {
                     id: b.pages.first().map_or(0, |p| p.id),
                     name: "Page 1".into(),
                     clips: Vec::new(),
+                    folder: None,
                 }],
                 cycle: b.cycle,
                 ..Default::default()
@@ -927,6 +992,42 @@ mod tests {
         c.bin_mut(id).unwrap().voice = Voice::Selected;
         c.add_bin("");
         assert!(!untouched(&c.bins), "two bins are kept");
+    }
+
+    #[test]
+    fn folder_pages_follow_their_files() {
+        let mut c = comp();
+        let mut page = BinPage::new(&mut c.ids, "m");
+        let files = |names: &[&str]| names.iter().map(|n| format!("/m/{n}.mov")).collect::<Vec<_>>();
+        assert!(page.sync_plan(&files(&["a"])).is_empty(), "no folder, no sync");
+        page.folder = Some("/m".into());
+        let plan = page.sync_plan(&files(&["a", "b"]));
+        assert_eq!(plan.add, files(&["a", "b"]));
+        let new = vec![file_clip(&mut c, "a", 1.0), file_clip(&mut c, "b", 1.0)];
+        page.apply_sync(&plan.remove, new);
+        // An effect-laden clip from elsewhere, and a hand-made order.
+        let mut other = file_clip(&mut c, "x", 1.0);
+        other.video.as_mut().unwrap().fileinfo.as_mut().unwrap().path = "/elsewhere/x.mov".into();
+        page.clips.insert(0, other);
+        page.clips.swap(1, 2);
+        let a_id = page.clips[2].id;
+        // "b" leaves, "c" comes.
+        let plan = page.sync_plan(&files(&["a", "c"]));
+        assert_eq!(plan.remove, [1]);
+        assert_eq!(plan.add, files(&["c"]));
+        page.apply_sync(&plan.remove, vec![file_clip(&mut c, "c", 1.0)]);
+        let names: Vec<_> = page.clips.iter().map(|c| c.name.value.as_str()).collect();
+        assert_eq!(names, ["x", "a", "c"]);
+        assert_eq!(page.clips[1].id, a_id, "kept clips keep their settings");
+        assert!(page.sync_plan(&files(&["a", "c"])).is_empty());
+        assert_eq!(folder_page_name("/media/Loops"), "Loops");
+        assert_eq!(folder_page_name("/"), "/");
+        // Saved with the page; older pages load without one.
+        let json = serde_json::to_string(&page).unwrap();
+        let back: BinPage = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.folder.as_deref(), Some("/m"));
+        let old: BinPage = serde_json::from_str(r#"{"id":1,"name":"p"}"#).unwrap();
+        assert!(old.folder.is_none());
     }
 
     #[test]

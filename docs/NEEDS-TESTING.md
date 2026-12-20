@@ -204,6 +204,10 @@ When a check needs sound, start at a low volume.
   - Click a bin clip: it shows in the Clip panel; add an effect and change
     its settings there while it plays.
   - Search, sort, Wall / List, thumbnail size.
+  - Folder pages: drop a folder on the bin (or right-click a page › Follow
+    a folder…), then add, remove and rename files in it from the file
+    manager: the page follows within a few seconds. Also a folder on a USB
+    drive that gets unplugged.
   - Save, reopen, undo / redo of page and clip edits. Opening the panel on a
     new composition doesn't mark it as unsaved.
 - **NDI HX sources** (phone camera apps, HX cameras, Screen Capture HX):
