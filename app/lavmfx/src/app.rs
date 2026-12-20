@@ -4479,12 +4479,15 @@ impl LavmfxApp {
                     ..Default::default()
                 },
             );
-            choice_row(
+            widgets::choice_row_hover(
                 ui,
                 "Clip Beat Snap",
                 "clipbeatsnap",
                 &mut self.comp.clipbeatsnap,
                 |_| true,
+                "Clip Beat Snap: launched clips and columns wait for the next boundary of this length \
+                 (None: they start at once). Clips set to \"Composition Determined\" (the default) and \
+                 Media Bins on Trigger: Composition follow it.",
             );
         });
         if let Some(a) = self.comp.audio.as_mut().filter(|_| self.view.audio_controls) {
