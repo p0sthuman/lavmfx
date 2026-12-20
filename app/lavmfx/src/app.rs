@@ -2398,6 +2398,30 @@ impl LavmfxApp {
         }
     }
 
+    /// Which layer each staged clip (Media Bin / timeline launch) is on:
+    /// (index in `timeline.staged`, layer), playing, opening or fading out.
+    fn staged_layers(&self) -> Vec<(usize, usize)> {
+        let stage = lavmfx_core::timeline::STAGE_DECK;
+        let mut out = Vec::new();
+        for li in 0..self.comp.layers.len() {
+            let slots = [
+                self.playing.get(li).and_then(Option::as_ref).map(|p| p.slot),
+                self.opening.get(li).and_then(Option::as_ref).map(|o| o.slot),
+                self.outgoing
+                    .get(li)
+                    .and_then(Option::as_ref)
+                    .and_then(|o| o.pb.as_ref())
+                    .map(|p| p.slot),
+            ];
+            for s in slots.into_iter().flatten().filter(|s| s.deck == stage) {
+                if !out.iter().any(|&(k, _)| k == s.col) {
+                    out.push((s.col, li));
+                }
+            }
+        }
+        out
+    }
+
     /// Video opacity of the clip playing on layer `li` (1 when none).
     fn clip_opacity(&self, li: usize) -> f32 {
         let Some(s) = self.playing.get(li).and_then(Option::as_ref).map(|p| p.slot) else {
@@ -5274,6 +5298,7 @@ impl eframe::App for LavmfxApp {
             layers: self.audio.layers(self.comp.layers.len()).iter().map(gate).collect(),
             beat: self.beat_now,
             signals: Some(&self.signal_frame),
+            staged_layers: self.staged_layers(),
         });
         prof::mark("drive");
         self.tick_playback();
