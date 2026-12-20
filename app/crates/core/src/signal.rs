@@ -10,6 +10,8 @@
 //! Saved in the composition ([`crate::Composition::signals`]); each node's
 //! output this frame is runtime state and isn't saved.
 //!
+//! LFO nodes ([`NodeKind::Lfo`], [`lfo`]) make waves over seconds or beats.
+//!
 //! Formula nodes ([`NodeKind::Expr`], language in [`expr`]) read other
 //! signals by name. Each frame they are evaluated after the nodes they read;
 //! a formula that reads itself through others (a cycle), or names a signal
@@ -18,6 +20,7 @@
 pub mod api;
 pub mod expr;
 pub mod inputs;
+pub mod lfo;
 
 use serde::{Deserialize, Serialize};
 
@@ -83,6 +86,9 @@ pub enum NodeKind {
     Value { value: RangeParam },
     /// A formula over other signals ([`expr`]).
     Expr { formula: String },
+    /// A wave over seconds or beats ([`lfo`]); its settings are parameters
+    /// (`/composition/signals/<name>/length`, `phase`, `width`, `restart`).
+    Lfo(Box<lfo::Lfo>),
 }
 
 impl NodeKind {
@@ -98,19 +104,22 @@ impl NodeKind {
         match self {
             NodeKind::Value { .. } => "Value",
             NodeKind::Expr { .. } => "Formula",
+            NodeKind::Lfo(_) => "LFO",
         }
     }
 }
 
 /// What nodes can read this frame.
 #[derive(Debug, Clone, Copy, Default)]
-pub struct SignalCtx {
+pub struct SignalCtx<'a> {
     /// Seconds since the last frame.
     pub dt: f64,
     /// Composition beats (clock).
     pub beats: f64,
     /// Composition tempo (BPM).
     pub tempo: f64,
+    /// Event parameters pressed since the last frame ([`crate::trigger`]).
+    pub fired: &'a [Id],
 }
 
 /// Every node's output this frame, for parameters to read. Sorted by id.
@@ -231,6 +240,17 @@ impl Signals {
         }
     }
 
+    /// Every node's range parameters (value, LFO settings), for the drive.
+    pub fn range_params_mut(&mut self) -> impl Iterator<Item = &mut RangeParam> {
+        self.nodes.iter_mut().flat_map(|n| -> Vec<&mut RangeParam> {
+            match &mut n.kind {
+                NodeKind::Value { value } => vec![value],
+                NodeKind::Expr { .. } => vec![],
+                NodeKind::Lfo(l) => vec![&mut l.length, &mut l.phase, &mut l.width],
+            }
+        })
+    }
+
     /// Remove node `id`; `false` if there's none.
     pub fn remove(&mut self, id: Id) -> bool {
         let before = self.nodes.len();
@@ -264,7 +284,7 @@ impl Signals {
     }
 
     /// Advance every node one frame and collect the outputs.
-    pub fn step(&mut self, ctx: &SignalCtx) -> SignalFrame {
+    pub fn step(&mut self, ctx: &SignalCtx<'_>) -> SignalFrame {
         self.resolve();
         let order = self.order();
         let env = Env {
@@ -278,8 +298,20 @@ impl Signals {
         // Up to this many referenced values live on the stack.
         let mut buf = [0.0f64; 32];
         for i in order {
+            // A recording LFO reads its source's latest output (this frame's
+            // if it came first, else last frame's).
+            let rec_src = match &self.nodes[i].kind {
+                NodeKind::Lfo(l) => l.rec.as_ref().map(|r| self.node(r.source).map(|n| n.out)),
+                _ => None,
+            };
+            let seed = lfo::seed(self.nodes[i].id);
+            if let NodeKind::Lfo(l) = &mut self.nodes[i].kind {
+                self.nodes[i].out = l.step(ctx, seed, rec_src.flatten());
+                continue;
+            }
             let out = match &self.nodes[i].kind {
                 NodeKind::Value { value } => value.value,
+                NodeKind::Lfo(_) => unreachable!("stepped above"),
                 NodeKind::Expr { .. } => {
                     let n = &self.nodes[i];
                     match (&n.rt.compiled, &n.rt.error) {
@@ -476,7 +508,7 @@ mod tests {
         let fr = s.step(&SignalCtx {
             tempo: 120.0,
             beats: 1.0,
-            dt: 0.0,
+            ..Default::default()
         });
         assert_eq!(fr.get(f), Some(61.0));
     }
@@ -633,6 +665,66 @@ mod tests {
         let back: Composition = serde_json::from_str(&json).unwrap();
         assert_eq!(back.signals.value_of(id), Some(0.4));
         assert_eq!(back.signals.node(id).unwrap().name, "Value 1");
+    }
+
+    #[test]
+    fn lfos_save_settings_not_time() {
+        let mut c = Composition::new("T", 1, 1);
+        let mut h = History::default();
+        h.reset(&c);
+        let lfo = lfo::Lfo::new(&mut c.ids);
+        let id = c.signals.add(&mut c.ids, NodeKind::Lfo(Box::new(lfo)));
+        assert_eq!(c.signals.node(id).unwrap().name, "LFO 1");
+        assert!(h.commit(&c));
+        let key = undo_key(&c);
+        let f = c.signals.step(&SignalCtx {
+            beats: 2.0,
+            ..Default::default()
+        });
+        assert_eq!(f.get(id), Some(1.0), "sine over 4 beats, at the top half-way");
+        assert_eq!(undo_key(&c), key, "running isn't an edit");
+        let json = serde_json::to_string(&c).unwrap();
+        assert!(!json.contains("rt_t"), "time isn't saved");
+        let back: Composition = serde_json::from_str(&json).unwrap();
+        let NodeKind::Lfo(l) = &back.signals.node(id).unwrap().kind else {
+            panic!("an LFO")
+        };
+        assert_eq!(l.length.value, 4.0);
+        assert_eq!(l.t, 0.0, "loads from the start");
+        // A param write by address keeps the running time.
+        let sel = crate::control::Selection::default();
+        crate::control::apply(
+            &mut c,
+            &sel,
+            "/composition/signals/lfo1/phase",
+            &crate::control::Value::Float(0.5),
+        );
+        let NodeKind::Lfo(l) = &c.signals.node(id).unwrap().kind else {
+            unreachable!()
+        };
+        assert_eq!(l.t, 0.5);
+        assert_eq!(l.phase.value, 0.5);
+    }
+
+    #[test]
+    fn lfo_settings_follow_signals() {
+        let mut c = Composition::new("T", 1, 1);
+        let v = c.signals.add_value(&mut c.ids, 1.0);
+        let lfo = lfo::Lfo::new(&mut c.ids);
+        let id = c.signals.add(&mut c.ids, NodeKind::Lfo(Box::new(lfo)));
+        let NodeKind::Lfo(l) = &mut c.signals.node_mut(id).unwrap().kind else {
+            unreachable!()
+        };
+        l.width.inputs.get_or_insert_with(Default::default).bind(v);
+        let f = c.signals.step(&SignalCtx::default());
+        c.drive(&crate::drive::DriveFrame {
+            signals: Some(&f),
+            ..Default::default()
+        });
+        let NodeKind::Lfo(l) = &c.signals.node(id).unwrap().kind else {
+            unreachable!()
+        };
+        assert_eq!(l.width.value, 1.0, "bound to Value 1");
     }
 
     #[test]

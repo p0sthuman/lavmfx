@@ -278,6 +278,9 @@ pub struct LavmfxApp {
     beat_now: bool,
     /// Signal bus outputs this frame (stepped before the parameter drive).
     pub(crate) signal_frame: lavmfx_core::signal::SignalFrame,
+    /// Event parameters pressed since the last frame ([`lavmfx_core::trigger`]),
+    /// read once here for the signal bus and Slice Chase.
+    pub(crate) fired: Vec<lavmfx_core::Id>,
     /// Autopilot changes waiting for the next detected beat:
     /// (layer, column, clip, beats after which it changes anyway).
     beat_launch: Vec<(usize, usize, lavmfx_core::Id, f64)>,
@@ -447,6 +450,7 @@ impl LavmfxApp {
             beat_seen: 0,
             beat_now: false,
             signal_frame: Default::default(),
+            fired: Vec::new(),
             beat_launch: Vec::new(),
             cue_seek: Vec::new(),
             remote: Default::default(),
@@ -655,6 +659,39 @@ impl LavmfxApp {
                                 let inp = l.master.inputs.get_or_insert_with(Default::default);
                                 inp.bind(v);
                                 inp.bind(f);
+                            }
+                            app.selected_layer = Some(0);
+                        }
+                        // `=lfo`: the Signals panel with a sine LFO driving layer 1's master,
+                        // a square with its width, and (on top) a drawn curve recording the sine.
+                        Ok("lfo") => {
+                            if let Some(p) = app.dock.find_tab(&dock::Tab::Clip) {
+                                app.dock[p.surface][p.node].append_tab(dock::Tab::Signals);
+                            }
+                            dock::focus_tab(&mut app.dock, dock::Tab::Signals);
+                            use lavmfx_core::signal::NodeKind;
+                            use lavmfx_core::signal::lfo::{Lfo, Unit, Wave};
+                            let ids = &mut app.comp.ids;
+                            let s = &mut app.comp.signals;
+                            let l = Lfo::new(ids);
+                            let sine = s.add(ids, NodeKind::Lfo(Box::new(l)));
+                            let mut sq = Lfo::new(ids);
+                            sq.wave = Wave::Square;
+                            sq.unit = Unit::Seconds;
+                            sq.length.set(0.5);
+                            sq.width.set(0.3);
+                            s.add(ids, NodeKind::Lfo(Box::new(sq)));
+                            let mut cv = Lfo::new(ids);
+                            cv.wave = Wave::Curve;
+                            cv.curve.move_point(1, 1.0, 0.2);
+                            cv.curve.insert(0.3, 0.9);
+                            cv.length.set(8.0);
+                            cv.record(sine);
+                            s.add(ids, NodeKind::Lfo(Box::new(cv)));
+                            // The recording one first, so the shot shows its curve editor.
+                            s.reorder(2, 0);
+                            if let Some(l) = app.comp.layers.first_mut() {
+                                l.master.inputs.get_or_insert_with(Default::default).bind(sine);
                             }
                             app.selected_layer = Some(0);
                         }
@@ -5220,10 +5257,12 @@ impl eframe::App for LavmfxApp {
         self.tick_beat();
         let gate = |s: &lavmfx_core::fft::Spectrum| lavmfx_core::fft::gate_spectrum(s, thr);
         // Signals first: parameters read this frame's outputs.
+        self.fired = lavmfx_core::trigger::take();
         self.signal_frame = self.comp.signals.step(&lavmfx_core::signal::SignalCtx {
             dt: self.last_dt,
             beats: self.clock.beats(),
             tempo: self.comp.tempo_controller.tempo.value,
+            fired: &self.fired,
         });
         self.comp.drive(&lavmfx_core::drive::DriveFrame {
             dt: self.last_dt,

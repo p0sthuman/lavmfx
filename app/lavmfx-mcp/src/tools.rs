@@ -425,10 +425,12 @@ fn tools() -> Vec<Tool> {
         Tool {
             name: "get_signals",
             title: "Signals",
-            description: "The signal bus: named values and formulas that parameters can follow. Each has a name, \
-                type (value or formula), its value (0..1) or formula, this frame's output 'out', an 'error' when \
-                a formula can't run (it outputs 0), and for values the control address to set it \
-                (set_parameter works on it too).",
+            description: "The signal bus: named values, formulas and LFOs that parameters can follow. Each has a \
+                name, type (value, formula or lfo), its value (0..1) or formula, this frame's output 'out', an \
+                'error' when a formula can't run (it outputs 0), and for values and LFOs the control address \
+                (set_parameter works on a value's address, and on an LFO's <address>/length, /phase, /width; \
+                trigger <address>/restart). LFOs also list wave, unit, mode, length, phase, width and a \
+                'recording' {signal, done 0..1} while one runs.",
             read_only: true,
             schema: no_args,
         },
@@ -436,8 +438,12 @@ fn tools() -> Vec<Tool> {
             name: "edit_signals",
             title: "Edit signals and bind them to parameters",
             description: "Edit the signal bus (undoable). Signals are named by name (case, spaces and _ ignored).\n\
-                add {type: value | formula, name?, value? (0..1), formula?} → {name};\n\
-                remove {name}; set {name, value? | formula?, rename?};\n\
+                add {type: value | formula | lfo, name?, value? (0..1), formula?, LFO keys?} → {name};\n\
+                remove {name}; set {name, value? | formula?, rename?, LFO keys?};\n\
+                LFO keys: wave (sine, triangle, saw up, saw down, square, random, smooth random, curve), \
+                unit (beats: on the clock's grid; seconds), mode (loop, bounce, once: plays after a restart), \
+                length (0.01..64 beats or seconds), phase (0..1 offset), width (0..1: triangle peak, square on \
+                time), restart: true, record: signal name (one cycle of it becomes the curve; null stops);\n\
                 bind {address (a range parameter), signal, combine? (Last Changed, Add, Multiply, Max, Min), \
                 transform? {invert, lo, hi (0..1 of the parameter's range the signal covers), steps, smooth \
                 (seconds), deadband, formula (parameter units: $VAL, $MIN, $MAX)}} → {inputs};\n\
@@ -450,7 +456,16 @@ fn tools() -> Vec<Tool> {
             schema: || {
                 json!({ "type": "object", "required": ["action"], "properties": {
                     "action": { "type": "string", "enum": ["add", "remove", "set", "bind", "unbind"] },
-                    "type": { "type": "string", "enum": ["value", "formula"] },
+                    "type": { "type": "string", "enum": ["value", "formula", "lfo"] },
+                    "wave": { "type": "string", "enum": ["sine", "triangle", "saw up", "saw down", "square",
+                        "random", "smooth random", "curve"] },
+                    "unit": { "type": "string", "enum": ["beats", "seconds"] },
+                    "mode": { "type": "string", "enum": ["loop", "bounce", "once"] },
+                    "length": { "type": "number", "minimum": 0.01, "maximum": 64 },
+                    "phase": { "type": "number", "minimum": 0, "maximum": 1 },
+                    "width": { "type": "number", "minimum": 0, "maximum": 1 },
+                    "restart": { "type": "boolean" },
+                    "record": { "type": ["string", "null"] },
                     "name": { "type": "string" },
                     "value": { "type": "number", "minimum": 0, "maximum": 1 },
                     "formula": { "type": "string" },
