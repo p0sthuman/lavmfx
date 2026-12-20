@@ -654,6 +654,11 @@ impl Composition {
         self.master.drive_step(&i);
         self.speed.drive_step(&i);
         self.crossfader.phase.drive_step(&i);
+        // Signal settings (an LFO's length…) too; the bus already ran this
+        // frame, so they apply from the next one.
+        for p in self.signals.range_params_mut() {
+            p.drive_step(&i);
+        }
         drive_audio(self.audio.as_mut(), &i);
         if let Some(v) = &mut self.video {
             v.opacity.drive_step(&i);

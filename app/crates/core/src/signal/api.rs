@@ -4,15 +4,21 @@
 //!
 //! | Path | Body | Answer |
 //! |---|---|---|
-//! | `add` | `{"type": "value" \| "formula", "name"?, "value"?, "formula"?}` | `{"name"}` |
+//! | `add` | `{"type": "value" \| "formula" \| "lfo", "name"?, "value"?, "formula"?, LFO keys?}` | `{"name"}` |
 //! | `remove` | `{"name"}` | `{}` |
-//! | `set` | `{"name", "value"?, "formula"?, "rename"?}` | `{"name"}` |
+//! | `set` | `{"name", "value"?, "formula"?, "rename"?, LFO keys?}` | `{"name"}` |
+//!
+//! LFO keys: `wave` (sine, triangle, saw up, saw down, square, random,
+//! smooth random, curve), `unit` (beats, seconds), `mode` (loop, bounce,
+//! once), `length`, `phase`, `width` (numbers), `restart: true`,
+//! `record: "<signal>"` (one cycle into the curve; `null` or `""` stops).
 //! | `bind` | `{"address", "signal", "combine"?, "transform"?}` | `{"inputs"}` |
 //! | `unbind` | `{"address", "signal"?}` (none = all) | `{"inputs"}` |
 
 use serde_json::{Value as J, json};
 
 use super::inputs::{Combine, ParamInputs, Transform};
+use super::lfo::{Lfo, LoopMode, Unit, Wave};
 use super::{NodeKind, Signals};
 use crate::control::{self, Selection, norm};
 use crate::model::Composition;
@@ -68,6 +74,22 @@ pub fn view(s: &Signals) -> J {
                         o["type"] = "formula".into();
                         o["formula"] = formula.clone().into();
                     }
+                    NodeKind::Lfo(l) => {
+                        o["type"] = "lfo".into();
+                        o["wave"] = l.wave.name().into();
+                        o["unit"] = l.unit.name().into();
+                        o["mode"] = l.mode.name().into();
+                        o["length"] = l.length.value.into();
+                        o["phase"] = l.phase.value.into();
+                        o["width"] = l.width.value.into();
+                        o["address"] = format!("/composition/signals/{}", norm(&n.name)).into();
+                        if let Some(r) = &l.rec {
+                            o["recording"] = json!({
+                                "signal": s.node(r.source).map(|n| n.name.clone()),
+                                "done": r.done.min(1.0),
+                            });
+                        }
+                    }
                 }
                 if let Some(e) = n.error() {
                     o["error"] = e.into();
@@ -110,9 +132,11 @@ fn add(comp: &mut Composition, body: &J) -> Result<J, ApiError> {
         "formula" => NodeKind::Expr {
             formula: text(body, "formula")?.unwrap_or("0").to_owned(),
         },
-        t => return Err(bad(format!("unknown type '{t}' (value, formula)"))),
+        "lfo" => NodeKind::Lfo(Box::new(Lfo::new(&mut ids))),
+        t => return Err(bad(format!("unknown type '{t}' (value, formula, lfo)"))),
     };
     let id = s.add(&mut ids, kind);
+    lfo_keys(&mut s, id, body)?;
     if let Some(name) = text(body, "name")? {
         s.rename(id, name).map_err(|e| bad(format!("name '{name}': {e}")))?;
     }
@@ -140,12 +164,72 @@ fn set(comp: &mut Composition, body: &J) -> Result<J, ApiError> {
         *formula = f.to_owned();
         s.check_formula(id, f).map_err(bad)?;
     }
+    lfo_keys(&mut s, id, body)?;
     if let Some(name) = text(body, "rename")? {
         s.rename(id, name).map_err(|e| bad(format!("name '{name}': {e}")))?;
     }
     let name = s.node(id).map(|n| n.name.clone()).unwrap_or_default();
+    if body.get("restart").and_then(J::as_bool) == Some(true)
+        && let Some(NodeKind::Lfo(l)) = s.node(id).map(|n| &n.kind)
+    {
+        // Fired like the parameter (a press, not an edit).
+        crate::trigger::fire(l.restart.id);
+    }
     comp.signals = s;
     Ok(json!({ "name": name }))
+}
+
+/// `name` in `all` (case, spaces and `_` ignored).
+fn by_name<T: Copy>(all: &[(T, &str)], key: &str, name: &str) -> Result<T, ApiError> {
+    all.iter()
+        .find(|(_, n)| norm(n) == norm(name))
+        .map(|(t, _)| *t)
+        .ok_or_else(|| {
+            let names: Vec<String> = all.iter().map(|(_, n)| n.to_lowercase()).collect();
+            bad(format!("unknown {key} '{name}' ({})", names.join(", ")))
+        })
+}
+
+/// The LFO keys of `body` onto node `id` (refused on other kinds).
+fn lfo_keys(s: &mut Signals, id: crate::Id, body: &J) -> Result<(), ApiError> {
+    const KEYS: [&str; 8] = ["wave", "unit", "mode", "length", "phase", "width", "restart", "record"];
+    if !KEYS.iter().any(|k| body.get(*k).is_some()) {
+        return Ok(());
+    }
+    let record = match body.get("record") {
+        None => None,
+        Some(J::Null) => Some(None),
+        Some(J::String(n)) if n.is_empty() => Some(None),
+        Some(J::String(n)) => Some(Some(find(s, n)?)),
+        Some(_) => return Err(bad("'record' must be a signal name")),
+    };
+    let Some(NodeKind::Lfo(l)) = s.node_mut(id).map(|n| &mut n.kind) else {
+        return Err(bad(format!("{} are only for lfo signals", KEYS.join(", "))));
+    };
+    if let Some(w) = text(body, "wave")? {
+        l.wave = by_name(&Wave::ALL, "wave", w)?;
+    }
+    if let Some(u) = text(body, "unit")? {
+        l.unit = by_name(&Unit::ALL, "unit", u)?;
+    }
+    if let Some(m) = text(body, "mode")? {
+        l.mode = by_name(&LoopMode::ALL, "mode", m)?;
+    }
+    for (key, p) in [
+        ("length", &mut l.length),
+        ("phase", &mut l.phase),
+        ("width", &mut l.width),
+    ] {
+        if let Some(v) = num(body, key)? {
+            p.set(v);
+        }
+    }
+    match record {
+        Some(Some(src)) => l.record(src),
+        Some(None) => l.rec = None,
+        None => {}
+    }
+    Ok(())
 }
 
 /// What a parameter's inputs look like over the API.
@@ -281,7 +365,10 @@ mod tests {
         let mut c = Composition::new("T", 1, 1);
         ok(&mut c, "add", json!({ "type": "value" }));
         let before = c.clone();
-        assert_eq!(err(&mut c, "add", json!({ "type": "lfo" })).0, 400);
+        assert_eq!(err(&mut c, "add", json!({ "type": "noise" })).0, 400);
+        assert_eq!(err(&mut c, "add", json!({ "type": "lfo", "wave": "zigzag" })).0, 400);
+        assert_eq!(err(&mut c, "add", json!({ "type": "lfo", "record": "ghost" })).0, 404);
+        assert_eq!(err(&mut c, "set", json!({ "name": "value 1", "wave": "sine" })).0, 400);
         assert_eq!(err(&mut c, "add", json!({ "type": "value", "name": "value_1" })).0, 400);
         assert_eq!(
             err(&mut c, "add", json!({ "type": "formula", "formula": "nope" })).0,
@@ -292,6 +379,54 @@ mod tests {
         assert_eq!(err(&mut c, "remove", json!({})).0, 400);
         assert_eq!(err(&mut c, "nope", json!({})).0, 404);
         assert_eq!(c, before);
+    }
+
+    #[test]
+    fn lfos() {
+        let mut c = Composition::new("T", 1, 1);
+        ok(&mut c, "add", json!({ "type": "value", "name": "Src", "value": 0.5 }));
+        let r = ok(
+            &mut c,
+            "add",
+            json!({ "type": "lfo", "wave": "saw_up", "unit": "Seconds", "mode": "bounce", "length": 2 }),
+        );
+        assert_eq!(r["name"], "LFO 1");
+        let v = &view(&c.signals)[1];
+        assert_eq!(v["type"], "lfo");
+        assert_eq!(v["wave"], "Saw Up");
+        assert_eq!(v["unit"], "Seconds");
+        assert_eq!(v["mode"], "Bounce");
+        assert_eq!(v["length"], 2.0);
+        assert_eq!(v["address"], "/composition/signals/lfo1");
+        ok(&mut c, "set", json!({ "name": "lfo 1", "record": "src", "width": 0.2 }));
+        let v = &view(&c.signals)[1];
+        assert_eq!(v["recording"]["signal"], "Src");
+        assert_eq!(v["width"], 0.2);
+        ok(&mut c, "set", json!({ "name": "lfo 1", "record": null }));
+        assert!(view(&c.signals)[1].get("recording").is_none());
+        // Its settings are parameters (OSC, MIDI, cues…).
+        let sel = Selection::default();
+        assert_eq!(
+            control::apply(
+                &mut c,
+                &sel,
+                "/composition/signals/lfo1/length",
+                &control::Value::Int(8)
+            ),
+            control::Outcome::Changed
+        );
+        assert_eq!(view(&c.signals)[1]["length"], 8.0);
+        // Restart over REST and over its address: a press, not an edit (the
+        // press queue is shared by tests running at once, so it isn't read).
+        let before = crate::history::undo_key(&c);
+        ok(&mut c, "set", json!({ "name": "lfo 1", "restart": true }));
+        control::apply(
+            &mut c,
+            &sel,
+            "/composition/signals/lfo1/restart",
+            &control::Value::Bool(true),
+        );
+        assert_eq!(crate::history::undo_key(&c), before);
     }
 
     #[test]

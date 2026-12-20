@@ -1683,8 +1683,9 @@ fn drive_controls(ui: &mut egui::Ui, p: &mut lavmfx_core::RangeParam) {
             std::mem::swap(&mut d.from, &mut d.to);
         }
     });
-    if d.envelope.is_some() {
-        envelope_editor(ui, d, id);
+    let phase = d.phase;
+    if let Some(env) = d.envelope.as_mut() {
+        envelope_editor(ui, env, phase, id, LABEL_W + 3.0);
     }
 }
 
@@ -1886,17 +1887,23 @@ pub fn thresh_knob(ui: &mut egui::Ui, t: &mut f64, label: &str) -> egui::Respons
 /// Drag points; double-click empty space adds one, double-click or
 /// right-click a point removes it (the ends stay); click selects for the
 /// readout row (Phase · Value · Curve of the segment after it).
-fn envelope_editor(ui: &mut egui::Ui, d: &mut lavmfx_core::drive::Drive, pid: lavmfx_core::Id) {
+/// `phase` marks the live position; `indent` is the space left of it.
+pub fn envelope_editor(
+    ui: &mut egui::Ui,
+    env: &mut lavmfx_core::drive::Envelope,
+    phase: f64,
+    pid: lavmfx_core::Id,
+    indent: f32,
+) {
     use lavmfx_core::drive::{Curve, EnvPoint, Envelope};
-    let phase = d.phase.clamp(0.0, 1.0);
-    let Some(env) = d.envelope.as_mut() else { return };
+    let phase = phase.clamp(0.0, 1.0);
     let sel_id = ui.make_persistent_id(("env-sel", pid));
     let drag_id = ui.make_persistent_id(("env-drag", pid));
     let mut sel: Option<usize> = ui.data(|m| m.get_temp(sel_id)).flatten();
     let mut dragging: Option<usize> = ui.data(|m| m.get_temp(drag_id)).flatten();
 
     ui.horizontal(|ui| {
-        ui.add_space(LABEL_W + 3.0);
+        ui.add_space(indent);
         ui.vertical(|ui| {
             let w = (ui.available_width() - 4.0).max(120.0);
             let h = (w * 0.4).clamp(70.0, 150.0);

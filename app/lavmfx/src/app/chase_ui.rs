@@ -79,7 +79,7 @@ impl LavmfxApp {
     /// layer alone (their draws are taken out of `f`) and dim whole slices
     /// on the outputs instead (`Outputs::slice_levels`).
     pub(super) fn apply_chase(&mut self, f: &mut lavmfx_render::FxFrame) {
-        let fired = lavmfx_core::trigger::take();
+        let fired = std::mem::take(&mut self.fired);
         let infos = chase::slice_infos(&self.outputs.setup);
         let key = chase::link_key(&infos);
         if self.chase.link != Some(key) {

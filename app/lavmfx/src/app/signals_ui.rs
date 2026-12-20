@@ -12,6 +12,7 @@ use std::sync::Arc;
 use eframe::egui::{self, RichText, vec2};
 use lavmfx_core::Id;
 use lavmfx_core::signal::inputs::{Combine, Transform};
+use lavmfx_core::signal::lfo::{self, Lfo, LoopMode, Unit, Wave};
 use lavmfx_core::signal::{NodeKind, Signals};
 
 use super::{LavmfxApp, theme, widgets};
@@ -358,6 +359,16 @@ impl LavmfxApp {
                     .signals
                     .add(&mut self.comp.ids, NodeKind::Expr { formula: "0".into() });
             }
+            if ui
+                .button("+ LFO")
+                .on_hover_text(
+                    "A repeating wave over beats or seconds: sine, triangle, saw, square, random or a drawn curve",
+                )
+                .clicked()
+            {
+                let l = Lfo::new(&mut self.comp.ids);
+                self.comp.signals.add(&mut self.comp.ids, NodeKind::Lfo(Box::new(l)));
+            }
         });
         if self.comp.signals.is_empty() {
             ui.label(
@@ -440,6 +451,10 @@ impl LavmfxApp {
                 NodeKind::Expr { formula } => {
                     formula_field(ui, &snapshot, id, formula);
                 }
+                NodeKind::Lfo(l) => {
+                    let address = format!("/composition/signals/{}", lavmfx_core::control::norm(&node.name));
+                    lfo_body(ui, &snapshot, id, l, &address);
+                }
             }
             if let Some(e) = node.error() {
                 ui.horizontal(|ui| {
@@ -453,6 +468,168 @@ impl LavmfxApp {
             self.comp.signals.remove(id);
         }
     }
+}
+
+/// A combo over a fixed list of `(value, name)`.
+fn enum_combo<T: Copy + PartialEq>(
+    ui: &mut egui::Ui,
+    salt: impl std::hash::Hash + std::fmt::Debug,
+    hover: &str,
+    v: &mut T,
+    all: &[(T, &str)],
+    width: f32,
+) {
+    let shown = all.iter().find(|(t, _)| t == v).map_or("?", |(_, n)| n);
+    egui::ComboBox::from_id_salt(salt)
+        .width(width)
+        .truncate()
+        .selected_text(shown)
+        .show_ui(ui, |ui| {
+            for (t, n) in all {
+                ui.selectable_value(v, *t, *n);
+            }
+        })
+        .response
+        .on_hover_text(hover);
+}
+
+/// An LFO's settings: wave, unit, mode, restart, recording, its parameters
+/// and the wave (the curve editor for Curve).
+fn lfo_body(ui: &mut egui::Ui, bus: &Signals, id: Id, l: &mut Lfo, address: &str) {
+    let pal = theme::pal(ui);
+    ui.horizontal_wrapped(|ui| {
+        ui.add_space(14.0);
+        ui.spacing_mut().item_spacing.x = 3.0;
+        enum_combo(ui, ("lfo-wave", id), "Wave shape", &mut l.wave, &Wave::ALL, 96.0);
+        enum_combo(
+            ui,
+            ("lfo-unit", id),
+            "Length in beats (on the clock's beat grid) or in seconds",
+            &mut l.unit,
+            &Unit::ALL,
+            62.0,
+        );
+        let mode_before = l.mode;
+        enum_combo(
+            ui,
+            ("lfo-mode", id),
+            "Loop · Bounce: there and back · Once: plays after Restart, then holds",
+            &mut l.mode,
+            &LoopMode::ALL,
+            58.0,
+        );
+        let restart = ui.button("Restart").on_hover_text(format!(
+            "Back to the start of the cycle · OSC / MIDI: {address}/restart"
+        ));
+        if restart.clicked() || (l.mode == LoopMode::Once && mode_before != LoopMode::Once) {
+            lavmfx_core::trigger::fire(l.restart.id);
+        }
+        super::shortcuts::learn_target(ui, restart.rect, super::shortcuts::LearnTarget::Param(l.restart.id));
+    });
+    ui.horizontal(|ui| {
+        ui.add_space(14.0);
+        ui.spacing_mut().item_spacing.x = 4.0;
+        match &l.rec {
+            Some(r) => {
+                let name = bus.node(r.source).map_or("?", |n| n.name.as_str());
+                ui.add(
+                    egui::ProgressBar::new(r.done.clamp(0.0, 1.0) as f32)
+                        .desired_width(90.0)
+                        .text(RichText::new("rec").small()),
+                );
+                ui.add(
+                    egui::Label::new(RichText::new(format!("Recording {name}")).small().color(pal.danger)).truncate(),
+                );
+                if ui
+                    .small_button("Stop")
+                    .on_hover_text("Stop without changing the curve")
+                    .clicked()
+                {
+                    l.rec = None;
+                }
+            }
+            None => {
+                ui.menu_button(RichText::new("Record ▾").small(), |ui| {
+                    ui.label(RichText::new("One cycle of a signal becomes the curve").small().weak());
+                    let mut any = false;
+                    for n in bus.nodes.iter().filter(|n| n.id != id) {
+                        any = true;
+                        if ui.button(&n.name).clicked() {
+                            l.record(n.id);
+                            ui.close();
+                        }
+                    }
+                    if !any {
+                        ui.label(RichText::new("Add another signal first").small().weak());
+                    }
+                })
+                .response
+                .on_hover_text("Sample another signal over one cycle of this LFO into its curve");
+            }
+        }
+    });
+    let unit = match l.unit {
+        Unit::Beats => "One cycle in beats",
+        Unit::Seconds => "One cycle in seconds",
+    };
+    let row = |ui: &mut egui::Ui, label: &str, p: &mut lavmfx_core::RangeParam, hover: &str| {
+        // Lengths span 0.01 to 64: a log slider gives every octave room.
+        let wheel = (label == "Length").then_some(widgets::Wheel::Log { smallest: 0.01 });
+        widgets::param_row(
+            ui,
+            label,
+            p,
+            widgets::RowOpts {
+                animate: true,
+                wheel,
+                hover,
+                ..Default::default()
+            },
+        );
+    };
+    row(ui, "Length", &mut l.length, unit);
+    row(ui, "Phase", &mut l.phase, "Where in the cycle it starts (0..1)");
+    if l.wave.has_width() {
+        let hover = if l.wave == Wave::Square {
+            "Part of the cycle it's on"
+        } else {
+            "Where the peak is"
+        };
+        row(ui, "Width", &mut l.width, hover);
+    }
+    let phase = l.phase_now();
+    if l.wave == Wave::Curve {
+        widgets::envelope_editor(ui, &mut l.curve, phase, l.restart.id, 14.0);
+    } else {
+        wave_preview(ui, l, lfo::seed(id), phase);
+    }
+}
+
+/// The wave over one cycle with the live phase.
+fn wave_preview(ui: &mut egui::Ui, l: &Lfo, seed: u64, phase: f64) {
+    let t = theme::cur();
+    ui.horizontal(|ui| {
+        ui.add_space(14.0);
+        let w = (ui.available_width() - 4.0).max(60.0);
+        let (rect, _) = ui.allocate_exact_size(vec2(w, 34.0), egui::Sense::hover());
+        let p = ui.painter_at(rect.expand(3.0));
+        p.rect_filled(rect, 2.0, t.field);
+        let cycle = l.cycle();
+        let at = |x: f64| {
+            egui::pos2(
+                rect.left() + x as f32 * rect.width(),
+                rect.bottom() - l.wave_at(x, cycle, seed) as f32 * rect.height(),
+            )
+        };
+        let line: Vec<egui::Pos2> = (0..=96).map(|k| at(k as f64 / 96.0)).collect();
+        p.add(egui::Shape::line(line, (1.5, t.accent)));
+        let x = rect.left() + phase as f32 * rect.width();
+        p.line_segment(
+            [egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())],
+            (1.0, t.text_weak),
+        );
+        p.circle_filled(at(phase), 3.0, t.text_strong);
+    });
 }
 
 /// The name, double-click to rename (refused names show why).

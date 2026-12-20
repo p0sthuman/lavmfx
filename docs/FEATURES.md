@@ -91,6 +91,11 @@ Status words used below:
   own slider, MIDI or OSC move counts too), or they add, multiply, or take
   the max / min. Each input has invert, range, steps, smoothing, a dead
   band, a curve and a formula. Saved with the composition. *new*
+- **LFO signals**: sine, triangle, saw, square, random, smooth random or a
+  drawn curve, over beats (on the clock's grid) or seconds; loop, bounce or
+  once with a Restart button; length, phase and width are parameters (OSC,
+  MIDI, drives, other signals). Record one cycle of another signal into the
+  curve. *new*
 - **BPM Rate** drive: the value follows the tempo between a minimum and a
   maximum BPM. *new*
 - FFT from an audio input, from clips, from a layer or from the composition,
