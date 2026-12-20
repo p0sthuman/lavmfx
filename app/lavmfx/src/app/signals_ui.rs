@@ -35,6 +35,9 @@ pub struct SignalInfo {
     /// It runs on time (an LFO, a timed sequencer or its track): input rows
     /// offer /2 and ×2.
     pub speed: bool,
+    /// The colour track a colour parameter takes from it (itself, or a
+    /// sequencer's first colour track).
+    pub colour_track: Option<Id>,
 }
 
 #[derive(Clone, Default)]
@@ -83,6 +86,7 @@ pub fn publish(ctx: &egui::Context, s: &Signals, links: &[SignalLink]) {
             out: o.out,
             colour: o.colour,
             speed: s.has_speed(o.id),
+            colour_track: s.colour_track(o.id),
         })
         .collect();
     ctx.data_mut(|d| d.insert_temp(registry_id(), Registry(Arc::new(list))));
@@ -204,31 +208,81 @@ fn push_link_edit(ctx: &egui::Context, e: LinkEdit) {
     ctx.data_mut(|d| d.get_temp_mut_or_default::<LinkEdits>(link_edits_id()).0.push(e));
 }
 
-/// A colour parameter row as a drop target: a dragged colour track binds
-/// on release (other signals aren't colours and are left alone).
+/// A colour parameter row as a drop target: a dragged colour track, or a
+/// sequencer with one, binds on release. Other signals aren't colours: the
+/// row says so instead of taking them.
 pub fn color_drop(ui: &egui::Ui, rect: egui::Rect, p: &mut lavmfx_core::param::ColorParam) {
     let ctx = ui.ctx();
     let Some(d) = egui::DragAndDrop::payload::<SignalDrag>(ctx) else {
         return;
     };
-    if !registry(ctx).iter().any(|s| s.id == d.0 && s.colour.is_some()) {
-        return;
-    }
     let over = ctx.pointer_hover_pos().is_some_and(|q| rect.contains(q)) && ui.clip_rect().intersects(rect);
     if !over {
         return;
     }
+    let pal = theme::pal(ui);
+    let track = registry(ctx).iter().find(|s| s.id == d.0).and_then(|s| s.colour_track);
+    let Some(track) = track else {
+        ui.painter().rect_stroke(
+            rect.expand(1.0),
+            2.0,
+            egui::Stroke::new(1.0, pal.text_weak),
+            egui::StrokeKind::Inside,
+        );
+        ui.painter().text(
+            rect.right_top() + vec2(-4.0, 2.0),
+            egui::Align2::RIGHT_TOP,
+            "colours follow a sequencer's colour track",
+            egui::FontId::proportional(10.0),
+            pal.text_weak,
+        );
+        return;
+    };
     ui.painter().rect_stroke(
         rect.expand(1.0),
         2.0,
-        egui::Stroke::new(1.5, theme::pal(ui).drop),
+        egui::Stroke::new(1.5, pal.drop),
         egui::StrokeKind::Inside,
     );
-    if ui.input(|i| i.pointer.any_released())
-        && let Some(d) = super::effects_ui::take::<SignalDrag>(ctx)
-    {
-        p.inputs.get_or_insert_with(Default::default).bind(d.0);
+    if ui.input(|i| i.pointer.any_released()) && super::effects_ui::take::<SignalDrag>(ctx).is_some() {
+        p.inputs.get_or_insert_with(Default::default).bind(track);
     }
+}
+
+/// The gear next to a colour swatch: the colour's signal inputs (lit while
+/// a track drives it).
+pub fn color_gear(ui: &mut egui::Ui, p: &mut lavmfx_core::param::ColorParam) {
+    let pal = theme::pal(ui);
+    let (rect, r) = ui.allocate_exact_size(vec2(14.0, ui.spacing().interact_size.y), egui::Sense::click());
+    let col = if p.has_inputs() {
+        pal.accent
+    } else if r.hovered() {
+        pal.text_strong
+    } else {
+        pal.text_weak.gamma_multiply(0.6)
+    };
+    widgets::paint_gear(ui.painter(), rect.center(), 5.5, col, pal.panel);
+    let r = r.on_hover_text("Follow a sequencer's colour track (or drag the track's ≡ onto this row)");
+    egui::Popup::menu(&r).show(|ui| color_menu(ui, p));
+}
+
+/// A new colour sequencer asked for from a colour parameter's menu.
+#[derive(Clone, Copy, Default)]
+struct ColourSeqRequest(Id);
+
+/// The track made for it, bound when the parameter's row is drawn next.
+#[derive(Clone, Copy, Default)]
+struct PendingColourBind {
+    param: Id,
+    track: Id,
+}
+
+fn colour_seq_request_id() -> egui::Id {
+    egui::Id::unique("lavmfx-colour-seq-request")
+}
+
+fn pending_colour_bind_id() -> egui::Id {
+    egui::Id::unique("lavmfx-pending-colour-bind")
 }
 
 /// Right-click menu of a colour parameter: follow a colour track.
@@ -257,17 +311,31 @@ pub fn color_menu(ui: &mut egui::Ui, p: &mut lavmfx_core::param::ColorParam) {
         }
     }
     if !any {
-        ui.label(
-            RichText::new("No colour tracks yet: add a Sequencer in the Signals panel, then a Colour track")
-                .small()
-                .weak(),
-        );
+        ui.label(RichText::new("No colour tracks yet").small().weak());
+    }
+    if ui
+        .button("New sequencer with a colour track")
+        .on_hover_text("Adds a sequencer whose colour track (a rainbow to start with) drives this colour")
+        .clicked()
+    {
+        let id = p.id;
+        ui.ctx()
+            .data_mut(|d| d.insert_temp(colour_seq_request_id(), ColourSeqRequest(id)));
+        ui.close();
     }
 }
 
 /// One line per colour track a colour parameter follows: name (lit while
 /// it sets the colour), swatch, on / off, unbind.
 pub fn color_rows(ui: &mut egui::Ui, p: &mut lavmfx_core::param::ColorParam) {
+    let pending = ui
+        .ctx()
+        .data(|d| d.get_temp::<PendingColourBind>(pending_colour_bind_id()));
+    if let Some(b) = pending.filter(|b| b.param == p.id) {
+        p.inputs.get_or_insert_with(Default::default).bind(b.track);
+        ui.ctx()
+            .data_mut(|d| d.remove_temp::<PendingColourBind>(pending_colour_bind_id()));
+    }
     let Some(inp) = p.inputs.as_mut() else { return };
     let list = registry(ui.ctx());
     let pal = theme::pal(ui);
@@ -936,6 +1004,23 @@ impl LavmfxApp {
 }
 
 impl LavmfxApp {
+    /// After the panels: a colour parameter's "New sequencer with a colour
+    /// track" adds one, shows it in the Signal Editor, and has the
+    /// parameter bind it when its row is drawn next.
+    pub(super) fn colour_seq_request(&mut self, ctx: &egui::Context) {
+        let Some(ColourSeqRequest(param)) =
+            ctx.data_mut(|d| d.remove_temp::<ColourSeqRequest>(colour_seq_request_id()))
+        else {
+            return;
+        };
+        let track = self.comp.signals.add_colour_sequencer(&mut self.comp.ids);
+        ctx.data_mut(|d| d.insert_temp(pending_colour_bind_id(), PendingColourBind { param, track }));
+        self.selected_signal = self.comp.signals.track(track).map(|(q, _)| q);
+        super::dock::open_signal_editor(&mut self.dock);
+        let name = self.comp.signals.name_of(track).unwrap_or("Track").to_owned();
+        self.status = format!("{name} drives the colour: edit its steps in the Signal Editor");
+    }
+
     /// After the panels: the link edits widgets asked for.
     pub(super) fn signal_link_edits(&mut self, ctx: &egui::Context) {
         let Some(LinkEdits(edits)) = ctx.data_mut(|d| d.remove_temp::<LinkEdits>(link_edits_id())) else {

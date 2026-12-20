@@ -426,6 +426,33 @@ impl Signals {
         id
     }
 
+    /// Add a sequencer with one colour track, a rainbow over its steps (for
+    /// a colour parameter to follow); returns the track's id.
+    pub fn add_colour_sequencer(&mut self, ids: &mut IdGen) -> Id {
+        let q = seq::Sequencer::new(ids);
+        let node = self.add(ids, NodeKind::Sequencer(Box::new(q)));
+        let track = self.add_track(ids, node, seq::TrackKind::Colour).unwrap_or_default();
+        if let Some(q) = self.sequencer_mut(node) {
+            let steps = q.steps;
+            if let Some(t) = q.track_mut(track) {
+                t.fill(seq::Fill::Ramp, steps, 0);
+            }
+        }
+        track
+    }
+
+    /// The colour track a colour parameter takes from signal `id`: the
+    /// track itself, or a sequencer's first colour track.
+    pub fn colour_track(&self, id: Id) -> Option<Id> {
+        if let Some((_, t)) = self.track(id) {
+            return (t.kind == seq::TrackKind::Colour).then_some(id);
+        }
+        match &self.node(id)?.kind {
+            NodeKind::Sequencer(q) => q.tracks.iter().find(|t| t.kind == seq::TrackKind::Colour).map(|t| t.id),
+            _ => None,
+        }
+    }
+
     /// Add a track of `kind` to sequencer `seq_id`, with a free name;
     /// returns its signal id (None if `seq_id` isn't a sequencer).
     pub fn add_track(&mut self, ids: &mut IdGen, seq_id: Id, kind: seq::TrackKind) -> Option<Id> {
@@ -768,6 +795,22 @@ mod tests {
     use super::*;
     use crate::history::{History, undo_key};
     use crate::model::Composition;
+
+    #[test]
+    fn colour_sequencer_and_colour_tracks() {
+        let mut ids = IdGen::new();
+        let mut s = Signals::default();
+        let v = s.add_value(&mut ids, 0.5);
+        let plain = s.add_sequencer(&mut ids);
+        let track = s.add_colour_sequencer(&mut ids);
+        let (q, t) = s.track(track).unwrap();
+        assert_eq!(t.kind, seq::TrackKind::Colour);
+        assert_ne!(t.colours.first(), t.colours.last(), "a rainbow, not all white");
+        assert_eq!(s.colour_track(q), Some(track), "the sequencer: its colour track");
+        assert_eq!(s.colour_track(track), Some(track));
+        assert_eq!(s.colour_track(plain), None, "only a number track");
+        assert_eq!(s.colour_track(v), None);
+    }
 
     #[test]
     fn speed_of_lfos_and_timed_sequencers() {
