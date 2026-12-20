@@ -407,7 +407,7 @@ fn empty_monitor(ui: &mut egui::Ui, text: &str) {
 }
 
 /// "Layer 2", with its name when it has its own ("Layer 2 · Drums").
-fn numbered(kind: &str, i: usize, name: Option<&String>) -> String {
+pub(super) fn numbered(kind: &str, i: usize, name: Option<&String>) -> String {
     let n = format!("{kind} {}", i + 1);
     match name {
         None => format!("{n} (gone)"),
