@@ -47,7 +47,7 @@ impl BinRun {
 
 impl LavmfxApp {
     /// The bin clip playing (or opening) on layer `li`, if any.
-    fn bin_clip_on(&self, li: usize) -> Option<Id> {
+    pub(super) fn bin_clip_on(&self, li: usize) -> Option<Id> {
         let opening = self.opening.get(li).and_then(Option::as_ref).map(|o| o.slot);
         opening
             .or_else(|| self.playing.get(li).and_then(Option::as_ref).map(|p| p.slot))
@@ -233,10 +233,10 @@ impl LavmfxApp {
             b.set_targets(&layer.into_iter().collect::<Vec<_>>());
             b.preload = true;
         }
-        super::dock::open_bin_tab(&mut self.dock, (self.comp.bins.len() - 1) as u8);
-        if std::env::var_os("LAVMFX_SCREENSHOT_BIN_LIST").is_some() {
-            self.bin_views.entry(self.comp.bins.len() - 1).or_default().list = true;
-        }
+        super::dock::open_bin_tab(&mut self.dock, 0);
+        let view = self.bin_views.entry(0).or_default();
+        view.bin = self.comp.bins.len() - 1;
+        view.list = std::env::var_os("LAVMFX_SCREENSHOT_BIN_LIST").is_some();
         log::info!("LAVMFX_SCREENSHOT_BIN: bin {id} with {} file(s)", added.len());
         if let Some(&clip) = added.first() {
             self.trigger_bin(id, clip);

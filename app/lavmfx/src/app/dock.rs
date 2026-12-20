@@ -558,13 +558,7 @@ impl TabViewer for Viewer<'_> {
     }
 
     fn title(&mut self, tab: &mut Tab) -> WidgetText {
-        match tab {
-            Tab::Bin(n) => match self.app.comp.bins.get(usize::from(*n)) {
-                Some(b) => b.name.clone().into(),
-                None => tab.title().into(),
-            },
-            _ => tab.title().into(),
-        }
+        tab.title().into()
     }
 
     fn ui(&mut self, ui: &mut Ui, tab: &mut Tab) {
@@ -589,11 +583,14 @@ impl TabViewer for Viewer<'_> {
             Tab::Timeline => self.app.timeline_panel(ui),
             Tab::Signals => self.app.signals_panel(ui),
             Tab::Bin(n) => self.app.bin_panel(ui, usize::from(*n)),
-            Tab::Clip => self.app.clip_panel(ui),
+            // Also shows a Media Bin clip, and takes effects dropped on it.
+            Tab::Clip => self.app.clip_tab(ui, rect),
         }
         super::widgets::set_fold_scope(ui.ctx(), None);
         // Effects dropped anywhere on a panel join that panel's chain.
-        if let Some(t) = self.app.panel_fx_target(*tab) {
+        if *tab != Tab::Clip
+            && let Some(t) = self.app.panel_fx_target(*tab)
+        {
             super::effects_ui::panel_drop(ui, &mut self.app.comp, t, rect);
         }
         super::prof::mark(match tab {
