@@ -1413,16 +1413,26 @@ fn drive_menu(ui: &mut egui::Ui, p: &mut lavmfx_core::RangeParam) {
         _ => r.on_hover_text("Parameter animation and signal inputs"),
     };
     let current = p.drive.as_ref().map_or(Source::Basic, |d| d.source);
+    // Basic = nothing moves the parameter: no animation and no signal input.
+    let plain = current == Source::Basic && !p.has_inputs();
     egui::Popup::menu(&r).show(|ui| {
         ui.set_min_width(150.0);
         for (src, name) in Source::ALL {
-            let label = if src == current {
+            let on = if src == Source::Basic { plain } else { src == current };
+            let label = if on {
                 format!("●  {name}")
             } else {
                 format!("    {name}")
             };
-            if ui.button(label).clicked() {
+            let mut b = ui.button(label);
+            if src == Source::Basic {
+                b = b.on_hover_text("Plain value: stops the animation and removes the signal inputs");
+            }
+            if b.clicked() {
                 p.set_source(src);
+                if src == Source::Basic {
+                    p.inputs = None;
+                }
                 ui.close();
             }
         }
