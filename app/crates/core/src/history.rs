@@ -100,6 +100,12 @@ pub fn undo_json(c: &Composition) -> J {
     c.select_deck(0);
     let mut v = serde_json::to_value(&c).unwrap_or_default();
     strip(&mut v);
+    // The page a Media Bin shows is a view change, like the selection.
+    if let Some(bins) = v.get_mut("bins").and_then(J::as_array_mut) {
+        for b in bins.iter_mut().filter_map(J::as_object_mut) {
+            b.remove("page");
+        }
+    }
     v
 }
 

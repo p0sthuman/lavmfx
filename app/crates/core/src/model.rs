@@ -56,6 +56,11 @@ pub struct Composition {
     #[serde(default, skip_serializing_if = "crate::timeline::Timeline::is_empty")]
     pub timeline: crate::timeline::Timeline,
 
+    /// Media Bins: pages of clips apart from the grid, played on the
+    /// layers each bin targets (not part of the REST schema).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bins: Vec<crate::bin::MediaBin>,
+
     /// Fixtures' plain DMX channels (dimmer, strobe, pan…) as parameters, so
     /// cues, timeline lanes, OSC / MIDI and drives can move them:
     /// `/composition/dmx/<fixture>/channels/<channel>`. Mirrors the Advanced

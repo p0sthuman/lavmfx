@@ -23,7 +23,8 @@ pub struct MediaFile {
 }
 
 impl Composition {
-    /// Every clip of every deck (the active deck's and the stashed ones).
+    /// Every clip of every deck (the active deck's and the stashed ones)
+    /// and of every Media Bin.
     pub fn all_clips_mut(&mut self) -> impl Iterator<Item = &mut Clip> {
         let active = self.layers.iter_mut().flat_map(|l| l.clips.iter_mut());
         let stashed = self
@@ -31,7 +32,11 @@ impl Composition {
             .iter_mut()
             .filter_map(|d| d.stash.as_mut())
             .flat_map(|s| s.clips.iter_mut().flatten());
-        active.chain(stashed)
+        let bins = self
+            .bins
+            .iter_mut()
+            .flat_map(|b| b.pages.iter_mut().flat_map(|p| p.clips.iter_mut()));
+        active.chain(stashed).chain(bins)
     }
 
     pub fn all_clips(&self) -> impl Iterator<Item = &Clip> {
@@ -41,7 +46,11 @@ impl Composition {
             .iter()
             .filter_map(|d| d.stash.as_ref())
             .flat_map(|s| s.clips.iter().flatten());
-        active.chain(stashed)
+        let bins = self
+            .bins
+            .iter()
+            .flat_map(|b| b.pages.iter().flat_map(|p| p.clips.iter()));
+        active.chain(stashed).chain(bins)
     }
 
     /// The files clips play, by path (sorted), with their use count.

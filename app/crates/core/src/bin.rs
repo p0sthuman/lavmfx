@@ -1,0 +1,803 @@
+//! Media Bin: clips kept on pages apart from the clip grid, played on layers
+//! the bin targets.
+//!
+//! A [`MediaBin`] holds pages of ordinary [`Clip`]s (with their own effects
+//! and settings, as in the grid) that aren't tied to a layer row. Triggering
+//! a bin clip plays it on one of the bin's target layers; the [`Voice`] mode
+//! picks which ([`MediaBin::pick_layer`]). A composition can have several
+//! bins ([`Composition::bins`]), each shown in its own dock panel.
+//!
+//! This module is the model and its edits only. Playback (staged clips,
+//! quantised launch, preload) lives in the app. Every edit here is a plain
+//! change to the composition, so the snapshot history undoes it like any
+//! other edit.
+
+use std::cmp::Ordering;
+
+use serde::{Deserialize, Serialize};
+
+use crate::defaults::CLIP_BEAT_SNAP;
+use crate::id::{Id, IdGen};
+use crate::model::{Clip, Composition};
+
+/// Which target layer a triggered clip plays on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum Voice {
+    /// The selected layer, whatever the targets are.
+    #[default]
+    Selected,
+    /// Always the first target: each launch replaces the last.
+    Mono,
+    /// The targets in turn, one per launch.
+    Cycle,
+    /// A target that isn't playing a bin clip; when all are, the one that
+    /// started longest ago.
+    Poly,
+}
+
+impl Voice {
+    pub const ALL: [Voice; 4] = [Voice::Selected, Voice::Mono, Voice::Cycle, Voice::Poly];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Voice::Selected => "Selected",
+            Voice::Mono => "Mono",
+            Voice::Cycle => "Cycle",
+            Voice::Poly => "Poly",
+        }
+    }
+
+    /// By name, case ignored.
+    pub fn from_name(s: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|v| v.name().eq_ignore_ascii_case(s.trim()))
+    }
+}
+
+/// How a page's clips can be sorted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SortKey {
+    /// By name, numbers compared by value (`2` before `10`).
+    Name,
+    /// By file path (generators last).
+    Path,
+    /// Shortest first (clips without a length last).
+    Duration,
+}
+
+/// One page of a bin.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BinPage {
+    pub id: Id,
+    pub name: String,
+    #[serde(default)]
+    pub clips: Vec<Clip>,
+}
+
+impl BinPage {
+    pub fn new(ids: &mut IdGen, name: &str) -> Self {
+        Self {
+            id: ids.alloc(),
+            name: name.to_string(),
+            clips: Vec::new(),
+        }
+    }
+}
+
+/// A bin: pages of clips, the layers it plays on and how.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MediaBin {
+    pub id: Id,
+    pub name: String,
+    /// Never empty after [`MediaBin::new`] (an empty list loads as one page).
+    pub pages: Vec<BinPage>,
+    /// Index of the page shown and triggered from.
+    pub page: usize,
+    /// Layers the bin plays on, by layer id, in order.
+    pub targets: Vec<Id>,
+    pub voice: Voice,
+    /// Take a clip off its layer when it plays to its end (instead of
+    /// looping or holding the last frame as its own setting says).
+    pub auto_eject: bool,
+    /// Launches wait for this beat boundary: a [`CLIP_BEAT_SNAP`] option;
+    /// "Composition Determined" follows the composition's Beat Snap.
+    pub quantise: String,
+    /// Open the files of the shown page ahead, so a launch starts at once.
+    pub preload: bool,
+    /// Next target for [`Voice::Cycle`] (runtime, not saved).
+    #[serde(skip)]
+    pub cycle: usize,
+}
+
+impl Default for MediaBin {
+    fn default() -> Self {
+        Self {
+            id: 0,
+            name: String::new(),
+            pages: Vec::new(),
+            page: 0,
+            targets: Vec::new(),
+            voice: Voice::default(),
+            auto_eject: false,
+            quantise: CLIP_BEAT_SNAP[0].to_string(),
+            preload: false,
+            cycle: 0,
+        }
+    }
+}
+
+/// A clip's place in a bin: (page index, clip index).
+pub type Slot = (usize, usize);
+
+impl MediaBin {
+    /// An empty bin with one page.
+    pub fn new(ids: &mut IdGen, name: &str) -> Self {
+        Self {
+            id: ids.alloc(),
+            name: name.to_string(),
+            pages: vec![BinPage::new(ids, "Page 1")],
+            ..Default::default()
+        }
+    }
+
+    /// Fix what an edited or hand-written file may have broken: at least one
+    /// page, the page index in range, a known quantise option, no doubled
+    /// targets.
+    pub fn repair(&mut self, ids: &mut IdGen) {
+        if self.pages.is_empty() {
+            self.pages.push(BinPage::new(ids, "Page 1"));
+        }
+        self.page = self.page.min(self.pages.len() - 1);
+        if !CLIP_BEAT_SNAP.contains(&self.quantise.as_str()) {
+            self.quantise = CLIP_BEAT_SNAP[0].to_string();
+        }
+        let mut seen = Vec::new();
+        self.targets.retain(|t| {
+            let new = !seen.contains(t);
+            seen.push(*t);
+            new
+        });
+    }
+
+    pub fn current(&self) -> Option<&BinPage> {
+        self.pages.get(self.page)
+    }
+
+    /// Number of clips over all pages.
+    pub fn clip_count(&self) -> usize {
+        self.pages.iter().map(|p| p.clips.len()).sum()
+    }
+
+    pub fn clip(&self, (p, c): Slot) -> Option<&Clip> {
+        self.pages.get(p)?.clips.get(c)
+    }
+
+    pub fn clip_mut(&mut self, (p, c): Slot) -> Option<&mut Clip> {
+        self.pages.get_mut(p)?.clips.get_mut(c)
+    }
+
+    /// Where the clip with this id is.
+    pub fn find(&self, id: Id) -> Option<Slot> {
+        self.pages
+            .iter()
+            .enumerate()
+            .find_map(|(p, page)| page.clips.iter().position(|c| c.id == id).map(|c| (p, c)))
+    }
+
+    // ---------------------------------------------------------------- pages
+
+    /// Add a page after the last; its index. The name is "Page n" when empty.
+    pub fn add_page(&mut self, ids: &mut IdGen, name: &str) -> usize {
+        let name = if name.trim().is_empty() {
+            self.free_page_name()
+        } else {
+            name.trim().to_string()
+        };
+        self.pages.push(BinPage::new(ids, &name));
+        self.pages.len() - 1
+    }
+
+    /// "Page n" with the lowest n no page uses.
+    fn free_page_name(&self) -> String {
+        (1..)
+            .map(|n| format!("Page {n}"))
+            .find(|s| !self.pages.iter().any(|p| p.name == *s))
+            .unwrap_or_default()
+    }
+
+    /// Remove a page and its clips. The last page stays (a bin always has
+    /// one); false when refused or out of range.
+    pub fn remove_page(&mut self, i: usize) -> bool {
+        if i >= self.pages.len() || self.pages.len() == 1 {
+            return false;
+        }
+        self.pages.remove(i);
+        if self.page > i || self.page >= self.pages.len() {
+            self.page = self.page.saturating_sub(1);
+        }
+        true
+    }
+
+    /// Rename a page; false for an empty name or a page out of range.
+    pub fn rename_page(&mut self, i: usize, name: &str) -> bool {
+        let name = name.trim();
+        match self.pages.get_mut(i) {
+            Some(p) if !name.is_empty() => {
+                p.name = name.to_string();
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Move page `from` to index `to`; the shown page stays the same page.
+    pub fn move_page(&mut self, from: usize, to: usize) -> bool {
+        let n = self.pages.len();
+        if from >= n || to >= n {
+            return false;
+        }
+        let shown = self.pages[self.page.min(n - 1)].id;
+        let p = self.pages.remove(from);
+        self.pages.insert(to, p);
+        self.page = self.pages.iter().position(|p| p.id == shown).unwrap_or(0);
+        true
+    }
+
+    /// Show page `i` (clamped).
+    pub fn set_page(&mut self, i: usize) {
+        self.page = i.min(self.pages.len().saturating_sub(1));
+    }
+
+    /// Step the shown page by `d`, wrapping around.
+    pub fn step_page(&mut self, d: isize) {
+        let n = self.pages.len() as isize;
+        if n > 0 {
+            self.page = (self.page as isize + d).rem_euclid(n) as usize;
+        }
+    }
+
+    // ---------------------------------------------------------------- clips
+
+    /// Put a copy of `clip` (fresh ids) on page `page` at `at` (clamped to
+    /// the end); its slot. Empty slots aren't added.
+    pub fn insert_copy(&mut self, ids: &mut IdGen, page: usize, at: usize, clip: &Clip) -> Option<Slot> {
+        if clip.is_empty() {
+            return None;
+        }
+        let dup = clip.duplicate(ids);
+        self.insert(page, at, dup)
+    }
+
+    /// Put `clip` itself (ids kept: it must already be unique in the
+    /// composition) on page `page` at `at` (clamped); its slot.
+    pub fn insert(&mut self, page: usize, at: usize, mut clip: Clip) -> Option<Slot> {
+        let p = self.pages.get_mut(page)?;
+        clip.selected = None;
+        clip.connected = None;
+        let at = at.min(p.clips.len());
+        p.clips.insert(at, clip);
+        Some((page, at))
+    }
+
+    /// Take a clip out of the bin.
+    pub fn remove(&mut self, slot: Slot) -> Option<Clip> {
+        let p = self.pages.get_mut(slot.0)?;
+        (slot.1 < p.clips.len()).then(|| p.clips.remove(slot.1))
+    }
+
+    /// Move a clip to `to` (another page too). On the same page, `to.1`
+    /// is the index after the move. Its new slot.
+    pub fn move_clip(&mut self, from: Slot, to: Slot) -> Option<Slot> {
+        if to.0 >= self.pages.len() || self.clip(from).is_none() {
+            return None;
+        }
+        let clip = self.remove(from)?;
+        self.insert(to.0, to.1, clip)
+    }
+
+    /// Sort a page's clips (stable).
+    pub fn sort_page(&mut self, page: usize, key: SortKey, descending: bool) -> bool {
+        let Some(p) = self.pages.get_mut(page) else {
+            return false;
+        };
+        p.clips.sort_by(|a, b| {
+            let o = compare(a, b, key);
+            if descending { o.reverse() } else { o }
+        });
+        true
+    }
+
+    /// Indices of a page's clips whose name or file path contains every
+    /// word of `query` (case ignored); all of them for an empty query.
+    pub fn search(&self, page: usize, query: &str) -> Vec<usize> {
+        let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
+        let Some(p) = self.pages.get(page) else {
+            return Vec::new();
+        };
+        p.clips
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| {
+                let hay = format!("{} {}", c.name.value, c.video_path().unwrap_or_default()).to_lowercase();
+                words.iter().all(|w| hay.contains(w.as_str()))
+            })
+            .map(|(i, _)| i)
+            .collect()
+    }
+
+    // -------------------------------------------------------------- targets
+
+    /// Set the target layers (doubles dropped, order kept).
+    pub fn set_targets(&mut self, targets: &[Id]) {
+        self.targets.clear();
+        for t in targets {
+            if !self.targets.contains(t) {
+                self.targets.push(*t);
+            }
+        }
+        self.cycle = 0;
+    }
+
+    /// Add or remove one target layer.
+    pub fn toggle_target(&mut self, layer: Id) {
+        match self.targets.iter().position(|t| *t == layer) {
+            Some(i) => {
+                self.targets.remove(i);
+            }
+            None => self.targets.push(layer),
+        }
+    }
+
+    /// Set the quantise option; false (nothing changed) for an unknown one.
+    pub fn set_quantise(&mut self, option: &str) -> bool {
+        match CLIP_BEAT_SNAP.iter().find(|o| o.eq_ignore_ascii_case(option.trim())) {
+            Some(o) => {
+                self.quantise = o.to_string();
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// The layer the next launch plays on.
+    ///
+    /// `layers` are the composition's layer ids (targets of deleted layers
+    /// are skipped), `selected` the selected layer, `started` when a layer's
+    /// current bin clip was launched (`None`: no bin clip on it). Advances
+    /// the Cycle position. `None` when there's nowhere to play.
+    pub fn pick_layer(
+        &mut self,
+        layers: &[Id],
+        selected: Option<Id>,
+        started: impl Fn(Id) -> Option<u64>,
+    ) -> Option<Id> {
+        let live: Vec<Id> = self.targets.iter().copied().filter(|t| layers.contains(t)).collect();
+        match self.voice {
+            Voice::Selected => selected.filter(|s| layers.contains(s)),
+            _ if live.is_empty() => selected.filter(|s| layers.contains(s)),
+            Voice::Mono => live.first().copied(),
+            Voice::Cycle => {
+                let t = live[self.cycle % live.len()];
+                self.cycle = (self.cycle + 1) % live.len();
+                Some(t)
+            }
+            Voice::Poly => live
+                .iter()
+                .copied()
+                .find(|t| started(*t).is_none())
+                .or_else(|| live.iter().copied().min_by_key(|t| started(*t).unwrap_or(0))),
+        }
+    }
+}
+
+/// Names compared with numbers by value: "clip 2" before "clip 10".
+fn natural_cmp(a: &str, b: &str) -> Ordering {
+    let (mut a, mut b) = (a.chars().peekable(), b.chars().peekable());
+    loop {
+        match (a.peek().copied(), b.peek().copied()) {
+            (None, None) => return Ordering::Equal,
+            (None, Some(_)) => return Ordering::Less,
+            (Some(_), None) => return Ordering::Greater,
+            (Some(x), Some(y)) if x.is_ascii_digit() && y.is_ascii_digit() => {
+                let take = |it: &mut std::iter::Peekable<std::str::Chars>| {
+                    let mut s = String::new();
+                    while let Some(c) = it.peek().copied().filter(char::is_ascii_digit) {
+                        s.push(c);
+                        it.next();
+                    }
+                    s
+                };
+                let (na, nb) = (take(&mut a), take(&mut b));
+                let (ta, tb) = (na.trim_start_matches('0'), nb.trim_start_matches('0'));
+                let o = ta.len().cmp(&tb.len()).then_with(|| ta.cmp(tb));
+                if o != Ordering::Equal {
+                    return o;
+                }
+            }
+            (Some(x), Some(y)) => {
+                let o = x.to_lowercase().cmp(y.to_lowercase());
+                if o != Ordering::Equal {
+                    return o;
+                }
+                a.next();
+                b.next();
+            }
+        }
+    }
+}
+
+fn duration_ms(c: &Clip) -> Option<f64> {
+    let v = c.video.as_ref()?.fileinfo.as_ref()?.duration_ms;
+    (v > 0.0).then_some(v)
+}
+
+fn compare(a: &Clip, b: &Clip, key: SortKey) -> Ordering {
+    // `None` (no path / no length) sorts after every value.
+    fn some_first<T>(a: Option<T>, b: Option<T>, f: impl Fn(T, T) -> Ordering) -> Ordering {
+        match (a, b) {
+            (Some(x), Some(y)) => f(x, y),
+            (Some(_), None) => Ordering::Less,
+            (None, Some(_)) => Ordering::Greater,
+            (None, None) => Ordering::Equal,
+        }
+    }
+    match key {
+        SortKey::Name => natural_cmp(&a.name.value, &b.name.value),
+        SortKey::Path => some_first(a.video_path(), b.video_path(), natural_cmp),
+        SortKey::Duration => some_first(duration_ms(a), duration_ms(b), |x, y| x.total_cmp(&y)),
+    }
+}
+
+impl Composition {
+    pub fn bin(&self, id: Id) -> Option<&MediaBin> {
+        self.bins.iter().find(|b| b.id == id)
+    }
+
+    pub fn bin_mut(&mut self, id: Id) -> Option<&mut MediaBin> {
+        self.bins.iter_mut().find(|b| b.id == id)
+    }
+
+    /// Add an empty bin ("Bin n" when `name` is empty); its id.
+    pub fn add_bin(&mut self, name: &str) -> Id {
+        let name = if name.trim().is_empty() {
+            (1..)
+                .map(|n| format!("Bin {n}"))
+                .find(|s| !self.bins.iter().any(|b| b.name == *s))
+                .unwrap_or_default()
+        } else {
+            name.trim().to_string()
+        };
+        let bin = MediaBin::new(&mut self.ids, &name);
+        let id = bin.id;
+        self.bins.push(bin);
+        id
+    }
+
+    pub fn remove_bin(&mut self, id: Id) -> bool {
+        let n = self.bins.len();
+        self.bins.retain(|b| b.id != id);
+        self.bins.len() != n
+    }
+
+    /// Add a page to bin `id` ([`MediaBin::add_page`]); its index.
+    pub fn add_bin_page(&mut self, id: Id, name: &str) -> Option<usize> {
+        let b = self.bins.iter_mut().find(|b| b.id == id)?;
+        Some(b.add_page(&mut self.ids, name))
+    }
+
+    /// Copy `clip` into bin `id` ([`MediaBin::insert_copy`]); its slot.
+    pub fn insert_bin_copy(&mut self, id: Id, page: usize, at: usize, clip: &Clip) -> Option<Slot> {
+        let b = self.bins.iter_mut().find(|b| b.id == id)?;
+        b.insert_copy(&mut self.ids, page, at, clip)
+    }
+
+    /// A bin clip by id: (bin index, slot).
+    pub fn find_bin_clip(&self, id: Id) -> Option<(usize, Slot)> {
+        self.bins
+            .iter()
+            .enumerate()
+            .find_map(|(b, bin)| bin.find(id).map(|s| (b, s)))
+    }
+
+    /// Drop bin targets whose layer is gone and repair every bin (after a
+    /// load or a layer delete).
+    pub fn repair_bins(&mut self) {
+        let layers: Vec<Id> = self.layers.iter().map(|l| l.id).collect();
+        let mut ids = std::mem::take(&mut self.ids);
+        for b in &mut self.bins {
+            b.repair(&mut ids);
+            b.targets.retain(|t| layers.contains(t));
+        }
+        self.ids = ids;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{FrameRate, VideoFileInfo};
+
+    fn file_clip(c: &mut Composition, name: &str, ms: f64) -> Clip {
+        let mut clip = Clip::empty(&mut c.ids);
+        let info = VideoFileInfo {
+            path: format!("/m/{name}.mov"),
+            exists: true,
+            duration: String::new(),
+            duration_ms: ms,
+            framerate: FrameRate { num: 30, denom: 1 },
+            width: 1,
+            height: 1,
+        };
+        clip.load_video(&mut c.ids, name, info);
+        clip
+    }
+
+    fn names(b: &MediaBin, page: usize) -> Vec<String> {
+        b.pages[page].clips.iter().map(|c| c.name.value.clone()).collect()
+    }
+
+    fn comp() -> Composition {
+        Composition::new("Test", 3, 2)
+    }
+
+    #[test]
+    fn new_bin_has_a_page_and_free_names() {
+        let mut c = comp();
+        let a = c.add_bin("");
+        let b = c.add_bin("");
+        assert_eq!(c.bin(a).unwrap().name, "Bin 1");
+        assert_eq!(c.bin(b).unwrap().name, "Bin 2");
+        assert_eq!(c.bin(a).unwrap().pages.len(), 1);
+        assert!(c.remove_bin(a));
+        assert!(!c.remove_bin(a));
+        assert_eq!(c.add_bin(" "), c.bins[1].id);
+        assert_eq!(c.bins[1].name, "Bin 1");
+    }
+
+    #[test]
+    fn pages_add_remove_rename_move() {
+        let mut c = comp();
+        let mut b = MediaBin::new(&mut c.ids, "B");
+        assert_eq!(b.add_page(&mut c.ids, ""), 1);
+        assert_eq!(b.pages[1].name, "Page 2");
+        b.add_page(&mut c.ids, "Loops");
+        assert!(b.rename_page(0, " Intro "));
+        assert!(!b.rename_page(0, "  "));
+        assert!(!b.rename_page(9, "x"));
+        assert_eq!(b.pages[0].name, "Intro");
+
+        b.set_page(2);
+        assert!(b.move_page(2, 0));
+        assert_eq!(b.pages[0].name, "Loops");
+        assert_eq!(b.page, 0, "the shown page follows its move");
+
+        b.set_page(2);
+        assert!(b.remove_page(0));
+        assert_eq!(b.page, 1, "the shown page stays the same page");
+        assert!(b.remove_page(1));
+        assert_eq!(b.page, 0);
+        assert!(!b.remove_page(0), "the last page stays");
+
+        b.add_page(&mut c.ids, "");
+        b.add_page(&mut c.ids, "");
+        b.step_page(-1);
+        assert_eq!(b.page, 2);
+        b.step_page(1);
+        assert_eq!(b.page, 0);
+        b.set_page(99);
+        assert_eq!(b.page, 2);
+    }
+
+    #[test]
+    fn clips_insert_move_remove() {
+        let mut c = comp();
+        let mut b = MediaBin::new(&mut c.ids, "B");
+        b.add_page(&mut c.ids, "");
+        let a = file_clip(&mut c, "a", 1000.0);
+        assert_eq!(b.insert_copy(&mut c.ids, 0, 9, &a), Some((0, 0)));
+        assert_ne!(b.pages[0].clips[0].id, a.id, "a copy gets fresh ids");
+        let x = file_clip(&mut c, "x", 1.0);
+        b.insert(0, 0, x.clone());
+        assert_eq!(names(&b, 0), ["x", "a"]);
+        assert_eq!(b.find(x.id), Some((0, 0)));
+        let empty = Clip::empty(&mut c.ids);
+        assert!(b.insert_copy(&mut c.ids, 0, 0, &empty).is_none());
+        assert!(b.insert(5, 0, x.clone()).is_none());
+
+        assert_eq!(b.move_clip((0, 0), (0, 1)), Some((0, 1)));
+        assert_eq!(names(&b, 0), ["a", "x"]);
+        assert_eq!(b.move_clip((0, 1), (1, 0)), Some((1, 0)));
+        assert_eq!(names(&b, 1), ["x"]);
+        assert!(b.move_clip((0, 5), (1, 0)).is_none());
+        assert!(b.move_clip((0, 0), (7, 0)).is_none());
+        assert_eq!(b.clip_count(), 2, "failed moves lose nothing");
+
+        assert_eq!(b.remove((1, 0)).map(|c| c.id), Some(x.id));
+        assert!(b.remove((1, 0)).is_none());
+    }
+
+    #[test]
+    fn sort_and_search() {
+        let mut c = comp();
+        let mut b = MediaBin::new(&mut c.ids, "B");
+        for (n, ms) in [("clip 10", 3000.0), ("Clip 2", 1000.0), ("beach", 2000.0)] {
+            let clip = file_clip(&mut c, n, ms);
+            b.insert(0, usize::MAX, clip);
+        }
+        let mut g = Clip::empty(&mut c.ids);
+        assert!(g.load_source(&mut c.ids, "Gradient"));
+        b.insert(0, usize::MAX, g);
+
+        b.sort_page(0, SortKey::Name, false);
+        assert_eq!(names(&b, 0), ["beach", "Clip 2", "clip 10", "Gradient"]);
+        b.sort_page(0, SortKey::Duration, false);
+        assert_eq!(names(&b, 0), ["Clip 2", "beach", "clip 10", "Gradient"]);
+        b.sort_page(0, SortKey::Name, true);
+        assert_eq!(names(&b, 0), ["Gradient", "clip 10", "Clip 2", "beach"]);
+        b.sort_page(0, SortKey::Path, false);
+        assert_eq!(names(&b, 0).last().unwrap(), "Gradient", "no path sorts last");
+        assert!(!b.sort_page(3, SortKey::Name, false));
+
+        b.sort_page(0, SortKey::Name, false);
+        assert_eq!(b.search(0, "CLIP"), [1, 2]);
+        assert_eq!(b.search(0, "clip mov 1"), [2]);
+        assert_eq!(b.search(0, "/m/beach"), [0]);
+        assert_eq!(b.search(0, "  ").len(), 4);
+        assert!(b.search(2, "").is_empty());
+    }
+
+    #[test]
+    fn natural_order() {
+        assert_eq!(natural_cmp("a2", "a10"), Ordering::Less);
+        assert_eq!(natural_cmp("a010", "a10"), Ordering::Equal);
+        assert_eq!(natural_cmp("B", "a"), Ordering::Greater);
+        assert_eq!(natural_cmp("a", "a1"), Ordering::Less);
+    }
+
+    #[test]
+    fn voice_modes_pick_layers() {
+        let mut c = comp();
+        let layers: Vec<Id> = c.layers.iter().map(|l| l.id).collect();
+        let (l1, l2, l3) = (layers[0], layers[1], layers[2]);
+        let mut b = MediaBin::new(&mut c.ids, "B");
+        let idle = |_: Id| None;
+
+        // Selected ignores the targets.
+        b.set_targets(&[l1, l2]);
+        assert_eq!(b.pick_layer(&layers, Some(l3), idle), Some(l3));
+        assert_eq!(b.pick_layer(&layers, None, idle), None);
+
+        b.voice = Voice::Mono;
+        assert_eq!(b.pick_layer(&layers, Some(l3), idle), Some(l1));
+        assert_eq!(b.pick_layer(&layers, Some(l3), idle), Some(l1));
+
+        b.voice = Voice::Cycle;
+        let picks: Vec<_> = (0..5).map(|_| b.pick_layer(&layers, None, idle).unwrap()).collect();
+        assert_eq!(picks, [l1, l2, l1, l2, l1]);
+
+        // Poly: a free target first, else the oldest launch.
+        b.voice = Voice::Poly;
+        b.set_targets(&[l1, l2, l3]);
+        let busy = |t: Id| if t == l1 { Some(5) } else { None };
+        assert_eq!(b.pick_layer(&layers, None, busy), Some(l2));
+        let all = |t: Id| {
+            Some(if t == l1 {
+                9
+            } else if t == l2 {
+                3
+            } else {
+                7
+            })
+        };
+        assert_eq!(b.pick_layer(&layers, None, all), Some(l2));
+
+        // Deleted target layers are skipped; with none left, the selected layer.
+        let only_l3 = [l3];
+        assert_eq!(b.pick_layer(&only_l3, None, idle), Some(l3));
+        b.set_targets(&[l1]);
+        assert_eq!(b.pick_layer(&only_l3, Some(l3), idle), Some(l3));
+    }
+
+    #[test]
+    fn targets_and_quantise() {
+        let mut c = comp();
+        let mut b = MediaBin::new(&mut c.ids, "B");
+        b.set_targets(&[3, 1, 3]);
+        assert_eq!(b.targets, [3, 1]);
+        b.toggle_target(3);
+        b.toggle_target(7);
+        assert_eq!(b.targets, [1, 7]);
+        assert_eq!(b.quantise, "Composition Determined");
+        assert!(b.set_quantise("1 bar"));
+        assert_eq!(b.quantise, "1 Bar");
+        assert!(!b.set_quantise("3 bars"));
+        assert_eq!(b.quantise, "1 Bar");
+        assert_eq!(Voice::from_name(" poly"), Some(Voice::Poly));
+        assert_eq!(Voice::from_name("stereo"), None);
+    }
+
+    #[test]
+    fn repair_after_load() {
+        let mut c = comp();
+        let l1 = c.layers[0].id;
+        let id = c.add_bin("");
+        let b = c.bin_mut(id).unwrap();
+        b.pages.clear();
+        b.page = 4;
+        b.quantise = "Whenever".into();
+        b.targets = vec![l1, 999, l1];
+        c.repair_bins();
+        let b = c.bin(id).unwrap();
+        assert_eq!(b.pages.len(), 1);
+        assert_eq!(b.page, 0);
+        assert_eq!(b.quantise, "Composition Determined");
+        assert_eq!(b.targets, [l1]);
+    }
+
+    #[test]
+    fn saved_and_loaded() {
+        let mut c = comp();
+        let json = serde_json::to_string(&c).unwrap();
+        assert!(!json.contains("\"bins\""), "no bins, nothing written");
+
+        let id = c.add_bin("Loops");
+        let clip = file_clip(&mut c, "a", 500.0);
+        let b = c.bin_mut(id).unwrap();
+        b.insert(0, 0, clip);
+        b.voice = Voice::Cycle;
+        b.auto_eject = true;
+        b.cycle = 3;
+        let json = serde_json::to_string(&c).unwrap();
+        let back: Composition = serde_json::from_str(&json).unwrap();
+        let mut expect = c.bins.clone();
+        expect[0].cycle = 0;
+        assert_eq!(back.bins, expect, "everything but the runtime Cycle position");
+        assert_eq!(c.find_bin_clip(c.bins[0].pages[0].clips[0].id), Some((0, (0, 0))));
+
+        // A file from before bins, and a bin written with fields missing.
+        let mut v: serde_json::Value = serde_json::from_str(&json).unwrap();
+        v["bins"] = serde_json::json!([{ "id": 5, "name": "Old" }]);
+        let mut old: Composition = serde_json::from_value(v.clone()).unwrap();
+        old.repair_bins();
+        assert_eq!(old.bins[0].pages.len(), 1);
+        assert_eq!(old.bins[0].voice, Voice::Selected);
+        v.as_object_mut().unwrap().remove("bins");
+        let old: Composition = serde_json::from_value(v).unwrap();
+        assert!(old.bins.is_empty());
+    }
+
+    #[test]
+    fn edits_undo_but_page_turns_dont() {
+        use crate::history::History;
+        let mut c = comp();
+        let mut h = History::default();
+        h.reset(&c);
+        let id = c.add_bin("");
+        assert!(h.commit(&c), "adding a bin is a step");
+        let clip = file_clip(&mut c, "a", 500.0);
+        assert_eq!(c.insert_bin_copy(id, 0, 0, &clip), Some((0, 0)));
+        assert_eq!(c.add_bin_page(id, ""), Some(1));
+        assert_eq!(c.add_bin_page(id + 1000, ""), None);
+        assert!(h.commit(&c), "adding a clip and a page is a step");
+        c.bin_mut(id).unwrap().set_page(1);
+        assert!(!h.commit(&c), "showing another page isn't");
+        c.bin_mut(id).unwrap().voice = Voice::Poly;
+        assert!(h.commit(&c));
+
+        let prev = h.undo(&c).unwrap();
+        assert_eq!(prev.bin(id).unwrap().voice, Voice::Selected);
+        let prev = h.undo(&prev).unwrap();
+        assert_eq!(prev.bin(id).unwrap().clip_count(), 0);
+        let prev = h.undo(&prev).unwrap();
+        assert!(prev.bins.is_empty());
+    }
+
+    #[test]
+    fn media_manager_sees_bin_clips() {
+        let mut c = comp();
+        let id = c.add_bin("");
+        let clip = file_clip(&mut c, "only-in-bin", 500.0);
+        c.bin_mut(id).unwrap().insert(0, 0, clip);
+        assert!(c.media_files().iter().any(|f| f.path.ends_with("only-in-bin.mov")));
+    }
+}
