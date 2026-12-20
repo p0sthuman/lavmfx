@@ -261,6 +261,8 @@ pub struct LavmfxApp {
     /// Beat detection: the input's onset count last frame; a beat this frame.
     beat_seen: u64,
     beat_now: bool,
+    /// Signal bus outputs this frame (stepped before the parameter drive).
+    pub(crate) signal_frame: lavmfx_core::signal::SignalFrame,
     /// Autopilot changes waiting for the next detected beat:
     /// (layer, column, clip, beats after which it changes anyway).
     beat_launch: Vec<(usize, usize, lavmfx_core::Id, f64)>,
@@ -423,6 +425,7 @@ impl LavmfxApp {
             tap_flash: None,
             beat_seen: 0,
             beat_now: false,
+            signal_frame: Default::default(),
             beat_launch: Vec::new(),
             cue_seek: Vec::new(),
             remote: Default::default(),
@@ -5145,6 +5148,12 @@ impl eframe::App for LavmfxApp {
         widgets::set_fft_channels(self.audio.external_channels());
         self.tick_beat();
         let gate = |s: &lavmfx_core::fft::Spectrum| lavmfx_core::fft::gate_spectrum(s, thr);
+        // Signals first: parameters read this frame's outputs.
+        self.signal_frame = self.comp.signals.step(&lavmfx_core::signal::SignalCtx {
+            dt: self.last_dt,
+            beats: self.clock.beats(),
+            tempo: self.comp.tempo_controller.tempo.value,
+        });
         self.comp.drive(&lavmfx_core::drive::DriveFrame {
             dt: self.last_dt,
             beats: self.clock.beats(),

@@ -46,6 +46,11 @@ pub struct Composition {
     #[serde(default, skip_serializing_if = "crate::showcues::CueList::is_empty")]
     pub cuelist: crate::showcues::CueList,
 
+    /// Signal bus: named values from LFOs, sequencers, panels, formulas…
+    /// that parameters can follow (not part of the REST schema).
+    #[serde(default, skip_serializing_if = "crate::signal::Signals::is_empty")]
+    pub signals: crate::signal::Signals,
+
     /// Show timeline: media on tracks against show time (not part of the
     /// REST schema).
     #[serde(default, skip_serializing_if = "crate::timeline::Timeline::is_empty")]
