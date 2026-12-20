@@ -89,8 +89,34 @@ pub fn key_label(s: &KeyShortcut) -> String {
     if s.shift {
         t.push_str("Shift+");
     }
-    t.push_str(s.key.symbol_or_name());
+    t.push_str(&key_name(s.key));
     t
+}
+
+/// A key as text the UI font can show: its symbol when that's plain ASCII
+/// ("/", "1"), else its name ("Left", "Backspace").
+pub fn key_name(k: Key) -> String {
+    let sym = k.symbol_or_name();
+    if sym.is_ascii() {
+        return sym.to_owned();
+    }
+    let name = k.name();
+    name.strip_prefix("Arrow").unwrap_or(name).to_owned()
+}
+
+#[cfg(test)]
+mod key_name_tests {
+    use super::*;
+
+    #[test]
+    fn keys_print_in_ascii() {
+        for k in Key::ALL {
+            assert!(key_name(*k).is_ascii(), "{k:?} → {}", key_name(*k));
+        }
+        assert_eq!(key_name(Key::ArrowLeft), "Left");
+        assert_eq!(key_name(Key::Slash), "/");
+        assert_eq!(key_name(Key::A), "A");
+    }
 }
 
 /// Everything in `shortcuts.json`.
