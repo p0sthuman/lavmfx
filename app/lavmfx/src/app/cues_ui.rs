@@ -82,8 +82,10 @@ impl LavmfxApp {
             self.cue_state.look_job = None;
             let sel = self.control_selection();
             let look = showcues::capture(&mut self.comp, &sel, &addresses);
+            let chains = showcues::base_look_chains(&self.comp, &sel);
             let i = self.comp.cuelist.add(look);
             self.comp.cuelist.cues[i].name = "Base look".into();
+            self.comp.cuelist.cues[i].chains = chains;
             self.status = format!("Base look stored ({} values)", self.comp.cuelist.cues[i].values.len());
         }
     }
@@ -167,9 +169,18 @@ impl LavmfxApp {
             if !addrs.is_empty() {
                 let sel = self.control_selection();
                 let got = showcues::capture(&mut self.comp, &sel, &addrs);
+                // Effects touched (a value, or added / removed / moved): the
+                // cue keeps that owner's whole chain as it is now.
+                let owners = showcues::chain_owners(&addrs);
+                let chains = showcues::capture_chains(&self.comp, &sel, &owners);
                 let cue = &mut self.comp.cuelist.cues[ci];
                 for e in got {
                     cue.set(&e.address, e.value);
+                }
+                for c in chains {
+                    let owner = c.owner.clone();
+                    cue.set_chain(c);
+                    cue.prune_effect_values(&owner, |a| values.contains_key(a));
                 }
             }
         }
