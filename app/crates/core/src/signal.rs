@@ -9,8 +9,17 @@
 //!
 //! Saved in the composition ([`crate::Composition::signals`]); each node's
 //! output this frame is runtime state and isn't saved.
+//!
+//! Formula nodes ([`NodeKind::Expr`], language in [`expr`]) read other
+//! signals by name. Each frame they are evaluated after the nodes they read;
+//! a formula that reads itself through others (a cycle), or names a signal
+//! that doesn't exist, outputs 0 and reports why ([`SignalNode::error`]).
+
+pub mod expr;
 
 use serde::{Deserialize, Serialize};
+
+use self::expr::{Env, ExprError, Program};
 
 use crate::control::{norm, skip_runtime};
 use crate::id::{Id, IdGen};
@@ -31,6 +40,31 @@ pub struct SignalNode {
     /// Output this frame (not saved; kept through param round trips).
     #[serde(default, rename = "rt_out", skip_serializing_if = "skip_runtime")]
     pub out: f64,
+    #[serde(skip)]
+    rt: NodeRuntime,
+}
+
+/// Compiled formula and last error (runtime; never part of equality).
+#[derive(Debug, Clone, Default)]
+struct NodeRuntime {
+    /// Source the program was compiled from, and the result.
+    compiled: Option<(String, Result<Program, ExprError>)>,
+    /// Signal node index per program ref, resolved this frame.
+    deps: Vec<Option<usize>>,
+    error: Option<String>,
+}
+
+impl PartialEq for NodeRuntime {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl SignalNode {
+    /// Why this node outputs 0 instead of its formula (last frame), if so.
+    pub fn error(&self) -> Option<&str> {
+        self.rt.error.as_deref()
+    }
 }
 
 /// What a node does. Tagged by `type` so new kinds can be added without
@@ -40,6 +74,8 @@ pub struct SignalNode {
 pub enum NodeKind {
     /// A value set by hand (or by OSC / MIDI through its address).
     Value { value: f64 },
+    /// A formula over other signals ([`expr`]).
+    Expr { formula: String },
 }
 
 impl NodeKind {
@@ -47,6 +83,7 @@ impl NodeKind {
     pub fn stem(&self) -> &'static str {
         match self {
             NodeKind::Value { .. } => "Value",
+            NodeKind::Expr { .. } => "Formula",
         }
     }
 }
@@ -92,8 +129,8 @@ pub enum NameError {
     Empty,
     /// Another node already has this name (compared as addresses compare).
     Taken,
-    /// Names must start with a letter and hold letters, digits, spaces and
-    /// `_` only, so formulas can use them.
+    /// Names must start with an ASCII letter and hold ASCII letters, digits,
+    /// spaces and `_` only, so formulas and addresses can use them.
     Invalid,
 }
 
@@ -110,7 +147,8 @@ impl std::fmt::Display for NameError {
 /// `true` if `name` can name a signal (see [`NameError::Invalid`]).
 pub fn valid_name(name: &str) -> bool {
     let mut chars = name.trim().chars();
-    chars.next().is_some_and(char::is_alphabetic) && chars.all(|c| c.is_alphanumeric() || c == ' ' || c == '_')
+    chars.next().is_some_and(|c| c.is_ascii_alphabetic())
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == ' ' || c == '_')
 }
 
 impl Signals {
@@ -149,6 +187,7 @@ impl Signals {
             name,
             kind,
             out: 0.0,
+            rt: NodeRuntime::default(),
         });
         id
     }
@@ -186,15 +225,144 @@ impl Signals {
     }
 
     /// Advance every node one frame and collect the outputs.
-    pub fn step(&mut self, _ctx: &SignalCtx) -> SignalFrame {
-        for n in &mut self.nodes {
-            n.out = match &n.kind {
+    pub fn step(&mut self, ctx: &SignalCtx) -> SignalFrame {
+        self.resolve();
+        let order = self.order();
+        let env = Env {
+            min: 0.0,
+            max: 1.0,
+            beats: ctx.beats,
+            tempo: ctx.tempo,
+            dt: ctx.dt,
+            ..Env::default()
+        };
+        // Up to this many referenced values live on the stack.
+        let mut buf = [0.0f64; 32];
+        for i in order {
+            let out = match &self.nodes[i].kind {
                 NodeKind::Value { value } => *value,
+                NodeKind::Expr { .. } => {
+                    let n = &self.nodes[i];
+                    match (&n.rt.compiled, &n.rt.error) {
+                        (Some((_, Ok(p))), None) => {
+                            let k = n.rt.deps.len();
+                            let read = |d: &Option<usize>| d.map_or(0.0, |j| self.nodes[j].out);
+                            if k <= buf.len() {
+                                for (b, d) in buf.iter_mut().zip(&n.rt.deps) {
+                                    *b = read(d);
+                                }
+                                p.eval(&env, &buf[..k])
+                            } else {
+                                let vals: Vec<f64> = n.rt.deps.iter().map(read).collect();
+                                p.eval(&env, &vals)
+                            }
+                        }
+                        _ => 0.0,
+                    }
+                }
             };
+            self.nodes[i].out = out;
         }
         let mut values: Vec<(Id, f64)> = self.nodes.iter().map(|n| (n.id, n.out)).collect();
         values.sort_unstable_by_key(|(i, _)| *i);
         SignalFrame { values }
+    }
+
+    /// Compile changed formulas and find the nodes they read.
+    fn resolve(&mut self) {
+        let index: std::collections::HashMap<String, usize> =
+            self.nodes.iter().enumerate().map(|(i, n)| (norm(&n.name), i)).collect();
+        for n in &mut self.nodes {
+            let NodeKind::Expr { formula } = &n.kind else {
+                n.rt = NodeRuntime::default();
+                continue;
+            };
+            if n.rt.compiled.as_ref().is_none_or(|(src, _)| src != formula) {
+                n.rt.compiled = Some((formula.clone(), Program::compile(formula)));
+            }
+            n.rt.error = None;
+            n.rt.deps.clear();
+            match &n.rt.compiled {
+                Some((_, Ok(p))) => {
+                    for r in p.refs() {
+                        let d = index.get(r).copied();
+                        if d.is_none() && n.rt.error.is_none() {
+                            n.rt.error = Some(format!("no signal called '{r}'"));
+                        }
+                        n.rt.deps.push(d);
+                    }
+                }
+                Some((_, Err(e))) => n.rt.error = Some(e.to_string()),
+                None => {}
+            }
+        }
+    }
+
+    /// Evaluation order: every node after the nodes its formula reads.
+    /// Nodes in a cycle get an error (and output 0).
+    fn order(&mut self) -> Vec<usize> {
+        #[derive(Clone, Copy, PartialEq)]
+        enum Mark {
+            New,
+            Open,
+            Done,
+        }
+        fn visit(
+            i: usize,
+            nodes: &[SignalNode],
+            mark: &mut [Mark],
+            stack: &mut Vec<usize>,
+            out: &mut Vec<usize>,
+            cyc: &mut Vec<usize>,
+        ) {
+            match mark[i] {
+                Mark::Done => return,
+                Mark::Open => {
+                    // Everyone from `i` up the stack is in the loop.
+                    if let Some(p) = stack.iter().position(|&s| s == i) {
+                        cyc.extend_from_slice(&stack[p..]);
+                    }
+                    return;
+                }
+                Mark::New => {}
+            }
+            mark[i] = Mark::Open;
+            stack.push(i);
+            for d in nodes[i].rt.deps.iter().flatten() {
+                visit(*d, nodes, mark, stack, out, cyc);
+            }
+            stack.pop();
+            mark[i] = Mark::Done;
+            out.push(i);
+        }
+        let n = self.nodes.len();
+        let mut mark = vec![Mark::New; n];
+        let (mut stack, mut out, mut cyc) = (Vec::new(), Vec::with_capacity(n), Vec::new());
+        for i in 0..n {
+            visit(i, &self.nodes, &mut mark, &mut stack, &mut out, &mut cyc);
+        }
+        for i in cyc {
+            let me = self.nodes[i].name.clone();
+            self.nodes[i].rt.error = Some(format!("'{me}' depends on itself"));
+        }
+        out
+    }
+
+    /// Would node `id` with `formula` work? The error the node would show
+    /// (bad syntax, an unknown signal, a cycle), checked before an edit is
+    /// accepted.
+    pub fn check_formula(&self, id: Id, formula: &str) -> Result<(), String> {
+        let mut t = self.clone();
+        let node = t.node_mut(id).ok_or("no such signal")?;
+        node.kind = NodeKind::Expr {
+            formula: formula.to_owned(),
+        };
+        t.resolve();
+        t.order();
+        match t.node(id).and_then(SignalNode::error) {
+            Some(e) => Err(e.to_owned()),
+            None => Ok(()),
+        }
     }
 }
 
@@ -242,7 +410,106 @@ mod tests {
         assert_eq!(s.rename(b, ""), Err(NameError::Empty));
         assert_eq!(s.rename(b, "1st"), Err(NameError::Invalid));
         assert_eq!(s.rename(b, "a+b"), Err(NameError::Invalid));
+        assert_eq!(
+            s.rename(b, "Düzey"),
+            Err(NameError::Invalid),
+            "ASCII only, as addresses compare"
+        );
         assert_eq!(s.by_name("kicklevel").map(|n| n.id), Some(a));
+    }
+
+    fn formula(f: &str) -> NodeKind {
+        NodeKind::Expr { formula: f.into() }
+    }
+
+    #[test]
+    fn formulas_read_other_signals_in_any_order() {
+        let mut ids = IdGen::new();
+        let mut s = Signals::default();
+        // Listed before the nodes it reads: still evaluated after them.
+        let f = s.add(&mut ids, formula("value_1 * 2 + Formula_2"));
+        let g = s.add(&mut ids, formula("value1 + 0.25"));
+        let v = s.add(&mut ids, value(0.25));
+        assert_eq!(s.node(g).unwrap().name, "Formula 2");
+        let fr = s.step(&SignalCtx::default());
+        assert_eq!(fr.get(v), Some(0.25));
+        assert_eq!(fr.get(g), Some(0.5));
+        assert_eq!(fr.get(f), Some(1.0));
+        assert!(s.node(f).unwrap().error().is_none());
+        // Same frame after an edit: the program is recompiled.
+        s.node_mut(f).unwrap().kind = formula("$TEMPO / 2 + $beats");
+        let fr = s.step(&SignalCtx {
+            tempo: 120.0,
+            beats: 1.0,
+            dt: 0.0,
+        });
+        assert_eq!(fr.get(f), Some(61.0));
+    }
+
+    #[test]
+    fn bad_formulas_output_zero_with_a_reason() {
+        let mut ids = IdGen::new();
+        let mut s = Signals::default();
+        let a = s.add(&mut ids, formula("1 +"));
+        let b = s.add(&mut ids, formula("nothing_here + 1"));
+        let fr = s.step(&SignalCtx::default());
+        assert_eq!(fr.get(a), Some(0.0));
+        assert!(s.node(a).unwrap().error().unwrap().contains("unexpected end"));
+        assert_eq!(fr.get(b), Some(0.0));
+        assert_eq!(s.node(b).unwrap().error(), Some("no signal called 'nothinghere'"));
+        // Renaming a node can repair a formula.
+        let v = s.add(&mut ids, value(0.5));
+        s.rename(v, "Nothing Here").unwrap();
+        assert_eq!(s.step(&SignalCtx::default()).get(b), Some(1.5));
+        assert!(s.node(b).unwrap().error().is_none());
+    }
+
+    #[test]
+    fn cycles_are_refused() {
+        let mut ids = IdGen::new();
+        let mut s = Signals::default();
+        let a = s.add(&mut ids, formula("1"));
+        let b = s.add(&mut ids, formula("formula_1 + 1"));
+        let c = s.add(&mut ids, formula("formula_2 * 2"));
+        assert_eq!(s.step(&SignalCtx::default()).get(c), Some(4.0));
+        assert_eq!(
+            s.check_formula(a, "formula_3 + 1"),
+            Err("'Formula 1' depends on itself".into())
+        );
+        assert_eq!(
+            s.check_formula(a, "formula_1"),
+            Err("'Formula 1' depends on itself".into())
+        );
+        assert!(s.check_formula(a, "2 +").unwrap_err().contains("unexpected end"));
+        assert_eq!(s.check_formula(a, "5"), Ok(()));
+        assert_eq!(s.check_formula(999, "5"), Err("no such signal".into()));
+        // A cycle made anyway (e.g. by a file) stops the loop, not the bus.
+        s.node_mut(a).unwrap().kind = formula("formula_3");
+        let v = s.add(&mut ids, value(0.7));
+        let fr = s.step(&SignalCtx::default());
+        for id in [a, b, c] {
+            assert_eq!(fr.get(id), Some(0.0));
+            assert!(s.node(id).unwrap().error().unwrap().contains("depends on itself"));
+        }
+        assert_eq!(fr.get(v), Some(0.7));
+    }
+
+    #[test]
+    fn formulas_with_many_inputs() {
+        let mut ids = IdGen::new();
+        let mut s = Signals::default();
+        let names: Vec<String> = (0..40)
+            .map(|_| {
+                let id = s.add(&mut ids, value(1.0));
+                s.node(id).unwrap().name.replace(' ', "_")
+            })
+            .collect();
+        let f = s.add(&mut ids, formula(&names.join(" + ")));
+        assert_eq!(
+            s.step(&SignalCtx::default()).get(f),
+            Some(40.0),
+            "more inputs than the stack buffer"
+        );
     }
 
     #[test]
