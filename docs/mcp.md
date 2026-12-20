@@ -100,6 +100,7 @@ Media Bins have commands under `/composition/bins/<bin>/` (the bin's number
 or name): `clips/<slot>/connect` plays a slot of the page the bin shows,
 `pages/<page>/clips/<slot>/connect` a slot of any page, `pages/<page>/select`
 shows a page, `connectnextclip`, `connectprevclip`, `connectrandomclip`,
+`clear` (stops the bin's clips on their layers),
 `selectnextpage`, `selectprevpage`. `clip` and `page` take a value: a number
 from 1 (or a name) picks that slot or page, 0..1 sweeps over them (a fader
 plays each slot once as it passes), a bare press steps to the next. Removing a clip leaves its slot empty, so a pad

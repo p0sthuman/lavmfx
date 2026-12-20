@@ -52,11 +52,11 @@ Status words used below:
   and sort. A page can follow a folder. A click plays a clip on target
   layers: the selected layer, always the first, each in turn, or a free one.
   Launches can start at once or wait for the beat. < > ? play the previous,
-  next or a random clip. Autopilot plays the next, previous or a random
+  next or a random clip; × stops the bin's clips. Autopilot plays the next, previous or a random
   clip of the page on the same layer once a clip has played its Loops
   (a layer's own Autopilot works on bin clips too). Removed clips leave empty slots, so pads mapped to
   slots (MIDI, keys, OSC, REST, MCP) stay on the same clips, with LED
-  feedback. The bar's layer, voice, trigger, autopilot, < > ?, Auto-eject and Preload
+  feedback. The bar's layer, voice, trigger, autopilot, < > ? ×, Auto-eject and Preload
   take MIDI / key learn, OSC, and signals: drop a signal on < > ? and each
   rise presses it; on a switch or list its value sets it. Drag clips
   between the bin, the grid and layer headers. *new*

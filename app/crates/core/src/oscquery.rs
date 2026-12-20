@@ -96,6 +96,7 @@ pub fn tree(comp: &Composition) -> J {
             ("connectprevclip", "Play the previous clip of the shown page"),
             ("connectnextclip", "Play the next clip of the shown page"),
             ("connectrandomclip", "Play a random clip of the shown page"),
+            ("clear", "Stop this bin's clips on their layers"),
             ("selectprevpage", "Show the previous page"),
             ("selectnextpage", "Show the next page"),
         ] {

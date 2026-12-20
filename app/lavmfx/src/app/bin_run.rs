@@ -176,6 +176,9 @@ impl LavmfxApp {
             BinCmd::Step(step) => {
                 self.bin_step(bin_id, step);
             }
+            BinCmd::Clear => {
+                self.bin_clear(bin_id);
+            }
             BinCmd::Random => {
                 self.bin_random(bin_id);
             }
@@ -234,6 +237,19 @@ impl LavmfxApp {
         let c = self.comp.bin(bin_id)?.random(last, seed)?;
         self.trigger_bin(bin_id, c);
         Some(c)
+    }
+
+    /// Stop every layer playing (or opening) a clip of bin `bin_id`, and
+    /// drop the bin's waiting launches: the bin's ×.
+    pub(crate) fn bin_clear(&mut self, bin_id: Id) {
+        self.bin_run.queue.retain(|q| q.1 != bin_id);
+        let Some(b) = self.comp.bin(bin_id) else { return };
+        let mine: Vec<usize> = (0..self.playing.len())
+            .filter(|&li| self.bin_clip_on(li).is_some_and(|c| b.find(c).is_some()))
+            .collect();
+        for li in mine {
+            self.stop_layer(li);
+        }
     }
 
     /// Clips of bin `bin_id` waiting for their quantise boundary.
