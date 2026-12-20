@@ -372,6 +372,35 @@ impl Signals {
         })
     }
 
+    /// The node whose speed sets signal `id`'s: an LFO, or a sequencer that
+    /// runs on time (for itself or one of its tracks).
+    fn timed_node(&self, id: Id) -> Option<Id> {
+        let node = self.track(id).map_or(id, |(q, _)| q);
+        match &self.node(node)?.kind {
+            NodeKind::Lfo(_) => Some(node),
+            NodeKind::Sequencer(q) if q.advance.timed() => Some(node),
+            _ => None,
+        }
+    }
+
+    /// Whether [`scale_speed`](Self::scale_speed) does anything for `id`.
+    pub fn has_speed(&self, id: Id) -> bool {
+        self.timed_node(id).is_some()
+    }
+
+    /// Speed signal `id` up by `factor` (2: twice as fast, 0.5: half): an
+    /// LFO's length or its sequencer's step length (a track's: the
+    /// sequencer's). False when it has no speed.
+    pub fn scale_speed(&mut self, id: Id, factor: f64) -> bool {
+        let Some(node) = self.timed_node(id) else { return false };
+        match &mut self.node_mut(node).map(|n| &mut n.kind) {
+            Some(NodeKind::Lfo(l)) => l.scale_speed(factor),
+            Some(NodeKind::Sequencer(q)) => q.scale_speed(factor),
+            _ => return false,
+        }
+        true
+    }
+
     /// Sequencer node `id`.
     pub fn sequencer_mut(&mut self, id: Id) -> Option<&mut seq::Sequencer> {
         match &mut self.node_mut(id)?.kind {
@@ -739,6 +768,35 @@ mod tests {
     use super::*;
     use crate::history::{History, undo_key};
     use crate::model::Composition;
+
+    #[test]
+    fn speed_of_lfos_and_timed_sequencers() {
+        let mut ids = IdGen::new();
+        let mut s = Signals::default();
+        let v = s.add_value(&mut ids, 0.5);
+        let wave = NodeKind::Lfo(Box::new(lfo::Lfo::new(&mut ids)));
+        let l = s.add(&mut ids, wave);
+        let q = s.add_sequencer(&mut ids);
+        let track = match &s.node(q).unwrap().kind {
+            NodeKind::Sequencer(q) => q.tracks[0].id,
+            _ => unreachable!(),
+        };
+        let lfo_len = |s: &Signals| match &s.node(l).unwrap().kind {
+            NodeKind::Lfo(l) => l.length.value,
+            _ => unreachable!(),
+        };
+        let step_len = |s: &mut Signals| s.sequencer_mut(q).unwrap().length.value;
+        assert!(!s.has_speed(v) && !s.scale_speed(v, 2.0), "a value has no speed");
+        let before = lfo_len(&s);
+        assert!(s.scale_speed(l, 2.0));
+        assert_eq!(lfo_len(&s), before / 2.0);
+        let before = step_len(&mut s);
+        assert!(s.has_speed(track), "a track: its sequencer's speed");
+        assert!(s.scale_speed(track, 0.5));
+        assert_eq!(step_len(&mut s), before * 2.0);
+        s.sequencer_mut(q).unwrap().advance = seq::Advance::Manual;
+        assert!(!s.has_speed(track), "a manual sequencer has none");
+    }
 
     #[test]
     fn add_names_and_step() {
