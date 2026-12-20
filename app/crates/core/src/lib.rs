@@ -8,6 +8,7 @@ pub mod audiofx;
 pub mod autopilot;
 pub mod bezier_mask;
 pub mod bin;
+pub mod bin_api;
 pub mod chase;
 pub mod clipboard;
 pub mod clock;

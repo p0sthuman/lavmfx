@@ -47,6 +47,14 @@ Status words used below:
 - Layer autopilot: plays the next, previous or a random clip after N loops,
   on the bar. It can wait for a detected beat, and it counts SMPTE-driven
   time. *stable / new*
+- **Media Bin** (View › Panels › Media Bin): collections of clips outside
+  the grid, in bins and pages, shown as thumbnails or a list, with search
+  and sort. A page can follow a folder. A click plays a clip on target
+  layers: the selected layer, always the first, each in turn, or a free one.
+  Launches can start at once or wait for the beat. < > ? play the previous,
+  next or a random clip. Removed clips leave empty slots, so pads mapped to
+  slots (MIDI, keys, OSC, REST, MCP) stay on the same clips, with LED
+  feedback. Drag clips between the bin, the grid and layer headers. *new*
 - Media Manager: lists every file a composition uses and marks the missing
   ones. You can relink them one by one, search a folder for them, or swap a
   path prefix. *stable*

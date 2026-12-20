@@ -118,7 +118,11 @@ fn tools() -> Vec<Tool> {
             description: "Send a button press to a control address: '/composition/layers/2/clips/3/connect', \
                 '/composition/columns/4/connect', '/composition/layers/1/clear', '/composition/disconnectall', \
                 '/composition/decks/2/select', '/composition/tempocontroller/tempotap', \
-                '/composition/tempocontroller/resync', '/composition/connectnextcolumn'. A boolean parameter toggles.",
+                '/composition/tempocontroller/resync', '/composition/connectnextcolumn', Media Bin slots \
+                '/composition/bins/1/clips/3/connect' (slot 3 of the page bin 1 shows) or \
+                '/composition/bins/1/pages/2/clips/3/connect', '/composition/bins/1/connectnextclip' \
+                (prev, random), '/composition/bins/1/pages/2/select', '/composition/bins/1/selectnextpage'. \
+                A boolean parameter toggles.",
             read_only: false,
             schema: || {
                 json!({ "type": "object", "required": ["address"], "properties": {
@@ -459,6 +463,51 @@ fn tools() -> Vec<Tool> {
             },
         },
         Tool {
+            name: "get_bins",
+            title: "Media Bins",
+            description: "The Media Bins: clip collections that launch onto layers. Each bin has its number, name, \
+                control address, shown page, voice (Selected: the selected layer; Mono: always the first target \
+                layer; Cycle: the target layers in turn; Poly: a free target layer), trigger (Immediately, \
+                Composition, or a beat length the launch waits for), target layers, auto_eject, preload, and \
+                its pages. A page lists its clips by slot (null = an empty slot: removed clips leave one, so \
+                slot numbers stay put for controllers), with name, file and playing. Play a slot with trigger \
+                '/composition/bins/<bin>/clips/<slot>/connect'.",
+            read_only: true,
+            schema: no_args,
+        },
+        Tool {
+            name: "edit_bins",
+            title: "Edit Media Bins",
+            description: "Edit the Media Bins (undoable). bin: number (from 1) or name; page: number, default the \
+                shown page; slots: numbers from 1.\n\
+                new {name?} → {bin}; remove {bin};\n\
+                set {bin, name?, voice? (Selected, Mono, Cycle, Poly), trigger? (Immediately, Composition, \
+                8 Bars … 1/4 Bar), layers? (layer numbers), auto_eject?, preload?, page? (the page shown)};\n\
+                add_page {bin, name?} → {page}; remove_page {bin, page};\n\
+                add_files {bin, page?, files (media file paths)} → {page, slots, skipped};\n\
+                copy_clip {bin, page?, layer, column} (a grid clip) → {page, slot};\n\
+                remove_clips {bin, page?, slots} (leaves empty slots) → {removed};\n\
+                close_gaps {bin, page?} (closes up the empty slots; later slots move) → {closed}.",
+            read_only: false,
+            schema: || {
+                json!({ "type": "object", "required": ["action"], "properties": {
+                    "action": { "type": "string", "enum": BIN_EDITS },
+                    "bin": { "type": ["integer", "string"] },
+                    "name": { "type": "string" },
+                    "page": { "type": "integer", "minimum": 1 },
+                    "voice": { "type": "string", "enum": ["Selected", "Mono", "Cycle", "Poly"] },
+                    "trigger": { "type": "string" },
+                    "layers": { "type": "array", "items": { "type": "integer", "minimum": 1 } },
+                    "auto_eject": { "type": "boolean" },
+                    "preload": { "type": "boolean" },
+                    "files": { "type": "array", "items": { "type": "string" } },
+                    "layer": { "type": "integer", "minimum": 1 },
+                    "column": { "type": "integer", "minimum": 1 },
+                    "slots": { "type": "array", "items": { "type": "integer", "minimum": 1 } }
+                }})
+            },
+        },
+        Tool {
             name: "get_timeline",
             title: "Show timeline",
             description: "The show timeline: tracks (each plays on a layer, 1-based) holding clips (id, source: \
@@ -574,6 +623,19 @@ const DESTRUCTIVE: [&str; 7] = [
 ];
 
 /// `tools/list` result.
+/// `edit_bins` actions, each a `bins/<action>` endpoint.
+const BIN_EDITS: &[&str] = &[
+    "new",
+    "remove",
+    "set",
+    "add_page",
+    "remove_page",
+    "add_files",
+    "copy_clip",
+    "remove_clips",
+    "close_gaps",
+];
+
 pub fn list() -> J {
     let tools: Vec<J> = tools()
         .into_iter()
@@ -793,6 +855,18 @@ fn run(api: &dyn Api, name: &str, args: &J) -> Result<String, String> {
                 o.remove("action");
             }
             lav("POST", &format!("signals/{action}"), Some(&body))
+        }
+        "get_bins" => lav("GET", "bins", None),
+        "edit_bins" => {
+            let action = str_arg(args, "action")?;
+            if !BIN_EDITS.contains(&action) {
+                return Err(format!("unknown action '{action}' ({})", BIN_EDITS.join(", ")));
+            }
+            let mut body = args.clone();
+            if let Some(o) = body.as_object_mut() {
+                o.remove("action");
+            }
+            lav("POST", &format!("bins/{action}"), Some(&body))
         }
         "edit_timeline" => {
             let action = str_arg(args, "action")?;
@@ -1163,6 +1237,35 @@ mod tests {
         let body = seen[0].2.as_ref().unwrap();
         assert!(body.get("action").is_none(), "the action picks the path, it isn't sent");
         assert_eq!(body["name"], "Fader");
+    }
+
+    #[test]
+    fn bin_tools() {
+        let api = fake(|_| (200, r#"{"bin":2}"#.into()));
+        assert_eq!(
+            call(&api, "edit_bins", &json!({ "action": "new", "name": "Loops" }))["isError"],
+            false
+        );
+        call(
+            &api,
+            "edit_bins",
+            &json!({ "action": "add_files", "bin": 2, "files": ["/m/a.mov"] }),
+        );
+        call(&api, "get_bins", &json!({}));
+        assert_eq!(call(&api, "edit_bins", &json!({ "action": "zap" }))["isError"], true);
+        let seen = api.seen.borrow();
+        let paths: Vec<(&str, &str)> = seen.iter().map(|(m, p, _)| (m.as_str(), p.as_str())).collect();
+        assert_eq!(
+            paths,
+            [
+                ("POST", "/api/v1/lavmfx/bins/new"),
+                ("POST", "/api/v1/lavmfx/bins/add_files"),
+                ("GET", "/api/v1/lavmfx/bins"),
+            ]
+        );
+        let body = seen[1].2.as_ref().unwrap();
+        assert!(body.get("action").is_none());
+        assert_eq!(body["files"][0], "/m/a.mov");
     }
 
     #[test]

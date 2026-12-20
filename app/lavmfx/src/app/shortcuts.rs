@@ -393,8 +393,22 @@ impl LavmfxApp {
         let sel = self.control_selection();
         let deck = self.comp.active_deck();
         let mut out = Vec::new();
+        let bin_playing = self.bin_clips_playing();
         for (i, s) in self.shortcuts.midi.iter().enumerate() {
-            let v = if let Some(rest) = s.address.strip_suffix("/connect") {
+            let lamp = s
+                .address
+                .contains("bins")
+                .then(|| control::bin_lamp(&self.comp, &s.address))
+                .flatten();
+            let v = if let Some(lamp) = lamp {
+                // A bin slot lit while its clip plays, a page while shown.
+                let on = match lamp {
+                    control::BinLamp::Clip(id) => bin_playing.contains(&id),
+                    control::BinLamp::Page { bin, page } => self.comp.bin(bin).is_some_and(|b| b.page == page),
+                    control::BinLamp::Off => false,
+                };
+                if on { 1.0 } else { 0.0 }
+            } else if let Some(rest) = s.address.strip_suffix("/connect") {
                 // /composition/layers/L/clips/C
                 let parts: Vec<&str> = rest.split('/').collect();
                 match parts.as_slice() {

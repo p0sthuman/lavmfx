@@ -32,6 +32,9 @@
 //! | POST | `timeline/<edit>` | see `lavmfx_core::timeline_api` | `{"track"}`, `{"id"}`, … |
 //! | GET  | `signals` | | the signal bus: name, type, value / formula, output, error, address |
 //! | POST | `signals/<edit>` | see `lavmfx_core::signal::api` (add, remove, set, bind, unbind) | `{"name"}`, `{"inputs"}` |
+//! | GET  | `bins` | | the Media Bins: settings, pages, clips per slot (`null` = an empty slot), playing |
+//! | POST | `bins/add_files` | `{"bin", "page"?, "files"}` | `{"page", "slots", "skipped"}`; files that can't be read are skipped |
+//! | POST | `bins/<edit>` | see `lavmfx_core::bin_api` (new, remove, set, add_page, remove_page, copy_clip, remove_clips, close_gaps) | `{"bin"}`, `{"page"}`, … |
 //!
 //! Layers, columns and effect indices are 1-based, as in control addresses.
 //! Every change to the composition goes through the undo history like a
@@ -324,8 +327,55 @@ impl LavmfxApp {
                     Err((code, msg)) => r.respond(code, "text/plain", msg.into_bytes()),
                 }
             }
+            ("GET", "bins") => {
+                let playing = self.bin_clips_playing();
+                r.json(&lavmfx_core::bin_api::view(&self.comp, &playing))
+            }
+            ("POST", "bins/add_files") => self.api_bin_files(r, &body),
+            ("POST", p) if p.starts_with("bins/") => {
+                match lavmfx_core::bin_api::edit(&mut self.comp, &p["bins/".len()..], &body) {
+                    Ok(v) => {
+                        self.changed();
+                        r.json(&v)
+                    }
+                    Err((code, msg)) => r.respond(code, "text/plain", msg.into_bytes()),
+                }
+            }
             _ => not_found(r, "unknown lavmfx endpoint"),
         }
+    }
+
+    /// `bins/add_files`: media files added at the end of a bin page.
+    fn api_bin_files(&mut self, r: HttpRequest, body: &J) {
+        use lavmfx_core::bin_api;
+        let (bi, page) = match bin_api::bin_index(&self.comp, body)
+            .and_then(|bi| Ok((bi, bin_api::page_index(&self.comp.bins[bi], body)?)))
+        {
+            Ok(x) => x,
+            Err((code, msg)) => return r.respond(code, "text/plain", msg.into_bytes()),
+        };
+        let Some(files) = body
+            .get("files")
+            .and_then(J::as_array)
+            .and_then(|f| f.iter().map(J::as_str).collect::<Option<Vec<_>>>())
+        else {
+            return bad(r, "'files' (a list of media file paths) is needed");
+        };
+        let bin_id = self.comp.bins[bi].id;
+        let mut slots = Vec::new();
+        let mut skipped = Vec::new();
+        for f in files {
+            let p = Path::new(f);
+            let added = p.is_file().then(|| self.add_file_to_bin(bin_id, page, p)).flatten();
+            match added.and_then(|id| self.comp.bins[bi].find(id)) {
+                Some((_, slot)) => slots.push(slot + 1),
+                None => skipped.push(f),
+            }
+        }
+        if !slots.is_empty() {
+            self.changed();
+        }
+        r.json(&json!({ "page": page + 1, "slots": slots, "skipped": skipped }))
     }
 
     /// Record an undo step for a change made here.

@@ -16,6 +16,7 @@ use lavmfx_core::Id;
 use lavmfx_core::bin::{SortKey, Voice};
 use lavmfx_core::defaults::CLIP_BEAT_SNAP;
 
+use super::shortcuts::{LearnTarget, learn_target};
 use super::{LavmfxApp, dock, theme, widgets};
 
 /// A bin clip being dragged.
@@ -159,6 +160,17 @@ enum Act {
     AutoEject(bool),
     Preload(bool),
     Sort(SortKey, bool),
+}
+
+/// Control address of bin `n` (0-based): `/composition/bins/<n+1>`.
+fn bin_address(n: usize) -> String {
+    format!("/composition/bins/{}", n + 1)
+}
+
+/// Address of slot `i` of the page bin `n` shows (0-based both): a pad
+/// mapped to it plays whatever the shown page has there.
+fn slot_address(n: usize, i: usize) -> String {
+    format!("{}/clips/{}/connect", bin_address(n), i + 1)
 }
 
 /// A trigger option as the bin shows it: "None" launches at once.
@@ -460,12 +472,19 @@ impl LavmfxApp {
                     "When a launch starts: at once, or on the next beat boundary \
                      (Composition: the composition's Clip Beat Snap)",
                 );
-            for (text, act, hover) in [
-                ("<", Act::Step(-1), "Play the previous clip of the page"),
-                (">", Act::Step(1), "Play the next clip of the page"),
-                ("?", Act::Random, "Play a random clip of the page"),
+            for (text, act, hover, seg) in [
+                (
+                    "<",
+                    Act::Step(-1),
+                    "Play the previous clip of the page",
+                    "connectprevclip",
+                ),
+                (">", Act::Step(1), "Play the next clip of the page", "connectnextclip"),
+                ("?", Act::Random, "Play a random clip of the page", "connectrandomclip"),
             ] {
-                if ui.button(text).on_hover_text(hover).clicked() {
+                let r = ui.button(text).on_hover_text(hover);
+                learn_target(ui, r.rect, LearnTarget::Address(format!("{}/{seg}", bin_address(n))));
+                if r.clicked() {
                     acts.push(act);
                 }
             }
@@ -512,7 +531,7 @@ impl LavmfxApp {
         let pal = theme::pal(ui);
         let dragging_clip = egui::DragAndDrop::has_payload_of_type::<BinClipDrag>(ui.ctx());
         let pos = ui.ctx().pointer_latest_pos();
-        ui.horizontal_wrapped(|ui| {
+        let row = ui.horizontal_wrapped(|ui| {
             for (i, page) in bin.pages.iter().enumerate() {
                 if let Some((pi, name)) = &mut view.page_rename
                     && *pi == i
@@ -544,6 +563,11 @@ impl LavmfxApp {
                     None => r,
                 };
                 self.bin_drops.cur.tabs.push((r.rect, bin_id, i));
+                learn_target(
+                    ui,
+                    r.rect,
+                    LearnTarget::Address(format!("{}/pages/{}/select", bin_address(n), i + 1)),
+                );
                 if dragging_clip && pos.is_some_and(|p| r.rect.contains(p)) {
                     ui.painter()
                         .rect_stroke(r.rect, 3.0, egui::Stroke::new(2.0, pal.drop), egui::StrokeKind::Inside);
@@ -597,6 +621,9 @@ impl LavmfxApp {
                 acts.push(Act::AddPage);
             }
         });
+        // In learn mode the row's free space maps a fader to the pages (`…/page`).
+        let row = row.response.rect.with_max_x(ui.max_rect().right());
+        learn_target(ui, row, LearnTarget::Address(format!("{}/page", bin_address(n))));
     }
 
     fn bin_clips(&mut self, ui: &mut egui::Ui, n: usize, view: &mut BinView, acts: &mut Vec<Act>) {
@@ -641,6 +668,8 @@ impl LavmfxApp {
         // The empty space between and after the tiles: a click there selects
         // nothing, a right-click opens the page menu.
         let bg = ui.interact(area, ui.scope_id().with(("bin-area", n)), Sense::click());
+        // In learn mode the free space maps a fader to the slots (`…/clip`).
+        learn_target(ui, area, LearnTarget::Address(format!("{}/clip", bin_address(n))));
         egui::ScrollArea::vertical()
             .id_salt(("bin-scroll", n))
             .auto_shrink([false, false])
@@ -852,6 +881,7 @@ impl LavmfxApp {
                         tile_rects.push((rect, i));
                         if ui.is_rect_visible(rect) {
                             let (r, id) = draw_clip(ui, rect, i, thumbs);
+                            learn_target(ui, rect, LearnTarget::Address(slot_address(n, i)));
                             handle(r, id, i, acts, &mut sels);
                         }
                     }
@@ -864,6 +894,7 @@ impl LavmfxApp {
                             tile_rects.push((rect, i));
                             if ui.is_rect_visible(rect) {
                                 let (r, id) = draw_clip(ui, rect, i, thumbs);
+                                learn_target(ui, rect, LearnTarget::Address(slot_address(n, i)));
                                 handle(r, id, i, acts, &mut sels);
                             }
                         }
