@@ -2785,3 +2785,16 @@ fn paint_meter_icon(p: &egui::Painter, rect: egui::Rect, icon: MeterIcon, fg: Co
         }
     }
 }
+
+/// Focus an inline text field (a rename) on the first frame it shows, not
+/// every frame: one that takes focus each frame never loses it on Enter or
+/// a click elsewhere, and keeps typing away from every other field.
+pub fn focus_first_frame(ui: &egui::Ui, r: &egui::Response) {
+    let key = r.id.with("focus-first-frame");
+    let frame = ui.ctx().cumulative_frame_nr();
+    let last: Option<u64> = ui.data(|d| d.get_temp(key));
+    if last.is_none_or(|f| f + 1 < frame) {
+        r.request_focus();
+    }
+    ui.data_mut(|d| d.insert_temp(key, frame));
+}

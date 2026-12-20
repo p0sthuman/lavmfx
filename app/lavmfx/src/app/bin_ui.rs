@@ -350,7 +350,7 @@ impl LavmfxApp {
                     && *ri == i
                 {
                     let r = ui.add(egui::TextEdit::singleline(name).desired_width(100.0));
-                    r.request_focus();
+                    widgets::focus_first_frame(ui, &r);
                     if r.lost_focus() {
                         if ui.input(|i| !i.key_pressed(egui::Key::Escape)) {
                             acts.push(Act::RenameBin(i, name.clone()));
@@ -552,7 +552,7 @@ impl LavmfxApp {
                     && *pi == i
                 {
                     let r = ui.add(egui::TextEdit::singleline(name).desired_width(90.0));
-                    r.request_focus();
+                    widgets::focus_first_frame(ui, &r);
                     if r.lost_focus() {
                         if ui.input(|i| !i.key_pressed(egui::Key::Escape)) {
                             acts.push(Act::RenamePage(i, name.clone()));

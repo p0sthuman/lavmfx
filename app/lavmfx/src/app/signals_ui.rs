@@ -2087,7 +2087,7 @@ fn name_field(ui: &mut egui::Ui, bus: &Signals, id: Id, name: &mut String, salt:
         return r.clicked();
     };
     let r = ui.add(egui::TextEdit::singleline(&mut text).desired_width(width));
-    r.request_focus();
+    widgets::focus_first_frame(ui, &r);
     let mut test = bus.clone();
     let check = test.rename(id, &text);
     let done = r.lost_focus();
