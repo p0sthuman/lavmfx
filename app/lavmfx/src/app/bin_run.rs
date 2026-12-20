@@ -360,6 +360,24 @@ impl LavmfxApp {
         view.bin = self.comp.bins.len() - 1;
         view.list = std::env::var_os("LAVMFX_SCREENSHOT_BIN_LIST").is_some();
         log::info!("LAVMFX_SCREENSHOT_BIN: bin {id} with {} file(s)", added.len());
+        // `LAVMFX_SCREENSHOT_BIN_SIGNAL=1`: a Value signal at 25 % bound to the
+        // launched bin clip's opacity, the bin clip shown in the Clip panel.
+        if std::env::var_os("LAVMFX_SCREENSHOT_BIN_SIGNAL").is_some()
+            && let Some(&clip) = added.first()
+        {
+            let v = self.comp.signals.add_value(&mut self.comp.ids, 0.25);
+            let bind = |c: &mut lavmfx_core::Clip| {
+                if let Some(o) = c.video.as_mut().map(|x| &mut x.track.opacity) {
+                    o.inputs.get_or_insert_with(Default::default).bind(v);
+                }
+            };
+            if let Some((b, (p, i))) = self.comp.find_bin_clip(clip) {
+                bind(&mut self.comp.bins[b].pages[p].clips[i]);
+            }
+            self.selected_clip = None;
+            self.selected_bin_clip = Some(clip);
+            super::dock::focus_tab(&mut self.dock, super::dock::Tab::Clip);
+        }
         if let Some(&clip) = added.first() {
             self.trigger_bin(id, clip);
         }

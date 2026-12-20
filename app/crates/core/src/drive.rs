@@ -583,6 +583,10 @@ pub struct DriveFrame<'a> {
     pub beat: bool,
     /// Signal bus outputs this frame.
     pub signals: Option<&'a crate::signal::SignalFrame>,
+    /// Which layer plays each staged clip (Media Bin and timeline launches):
+    /// (index in `timeline.staged`, layer index). Their Layer FFT and
+    /// Transition Phase come from that layer, as for a grid clip.
+    pub staged_layers: Vec<(usize, usize)>,
 }
 
 impl Default for DriveFrame<'_> {
@@ -597,6 +601,7 @@ impl Default for DriveFrame<'_> {
             layers: Vec::new(),
             beat: false,
             signals: None,
+            staged_layers: Vec::new(),
         }
     }
 }
@@ -677,6 +682,12 @@ impl Composition {
                 drive_fx(&mut v.effects, &i);
             }
         }
+        // A layer's own inputs (its clips read these too).
+        let on_layer = |li: usize| Inputs {
+            transition: f.transitions.get(li).copied().unwrap_or(0.0),
+            layer: f.layers.get(li).copied().unwrap_or(fft::SILENT),
+            ..base
+        };
         for (li, l) in self.layers.iter_mut().enumerate() {
             let transition = f.transitions.get(li).copied().unwrap_or(0.0);
             let layer = f.layers.get(li).copied().unwrap_or(fft::SILENT);
@@ -707,12 +718,19 @@ impl Composition {
         // timeline launches play staged copies, and clips of another deck
         // keep playing after a deck switch. Bin clips themselves too, so the
         // Clip panel (which shows the bin's clip) moves with its copy.
-        for c in &mut self.timeline.staged {
-            drive_clip(c, &base);
+        let layer_of_staged = |k: usize| f.staged_layers.iter().find(|(s, _)| *s == k).map(|(_, l)| *l);
+        let mut staged_ids = Vec::new();
+        for (k, c) in self.timeline.staged.iter_mut().enumerate() {
+            let li = layer_of_staged(k);
+            staged_ids.push((c.id, li));
+            drive_clip(c, &li.map_or(base, on_layer));
         }
         for b in &mut self.bins {
             for c in b.pages.iter_mut().flat_map(|p| &mut p.clips) {
-                drive_clip(c, &base);
+                // The bin's clip reads the layer its copy plays on (shown in
+                // the Clip panel next to what's heard and seen).
+                let li = staged_ids.iter().find(|(id, _)| *id == c.id).and_then(|(_, l)| *l);
+                drive_clip(c, &li.map_or(base, on_layer));
             }
         }
         for d in &mut self.decks {
@@ -958,6 +976,55 @@ mod tests {
         let json = serde_json::to_string(&c).unwrap();
         let back: Composition = serde_json::from_str(&json).unwrap();
         assert_eq!(back.master.drive.unwrap().fft.preset(), Some(fft::Preset::High));
+    }
+
+    /// Grid clips and Media Bin clips (the bin's clip and the staged copy a
+    /// layer plays) both read the layer they play on.
+    #[test]
+    fn grid_and_bin_clips_read_their_layer() {
+        let mut c = Composition::new("t", 2, 1);
+        let info = crate::model::VideoFileInfo {
+            path: "/m/x.mov".into(),
+            exists: true,
+            duration: "00:00:02.00".into(),
+            duration_ms: 2000.0,
+            framerate: crate::model::FrameRate { num: 30, denom: 1 },
+            width: 64,
+            height: 36,
+        };
+        let mut clip = c.layers[0].clips[0].clone();
+        clip.load_video(&mut c.ids, "x", info);
+        clip.video.as_mut().unwrap().track.opacity.set_source(Source::LayerFft);
+        c.layers[0].clips[0] = clip.clone();
+        let bin = c.add_bin("");
+        clip.id = c.ids.alloc();
+        let bin_clip = clip.id;
+        c.bin_mut(bin).unwrap().pages[0].clips.push(clip);
+        let k = crate::bin::stage(&mut c, bin_clip).unwrap();
+        let (mut a, mut b) = (fft::SILENT, fft::SILENT);
+        a[1] = 0.8;
+        b[1] = 0.4;
+        let f = DriveFrame {
+            dt: 0.1,
+            layers: vec![a, b],
+            // The bin clip plays on layer 2.
+            staged_layers: vec![(k, 1)],
+            ..Default::default()
+        };
+        c.drive(&f);
+        let opacity = |c: &crate::model::Clip| c.video.as_ref().unwrap().track.opacity.value;
+        assert!(
+            (opacity(&c.layers[0].clips[0]) - 0.8).abs() < 1e-6,
+            "grid clip: layer 1"
+        );
+        assert!(
+            (opacity(&c.timeline.staged[k]) - 0.4).abs() < 1e-6,
+            "staged copy: layer 2"
+        );
+        assert!(
+            (opacity(&c.bins[0].pages[0].clips[0]) - 0.4).abs() < 1e-6,
+            "bin clip: where its copy plays"
+        );
     }
 
     #[test]
