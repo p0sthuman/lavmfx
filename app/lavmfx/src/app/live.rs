@@ -256,7 +256,7 @@ pub fn probe_keys(started: Instant, raw: &mut egui::RawInput) {
 }
 
 /// Beats per Beat Snap option ("None" = 0).
-fn snap_beats(name: &str) -> f64 {
+pub(super) fn snap_beats(name: &str) -> f64 {
     match name {
         "8 Bars" => 32.0,
         "4 Bars" => 16.0,
