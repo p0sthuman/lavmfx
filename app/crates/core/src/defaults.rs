@@ -245,6 +245,7 @@ impl Composition {
             chase: Default::default(),
             cuelist: Default::default(),
             signals: Default::default(),
+            signal_links: Vec::new(),
             timeline: Default::default(),
             bins: Vec::new(),
             dmx: Vec::new(),

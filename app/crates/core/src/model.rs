@@ -51,6 +51,11 @@ pub struct Composition {
     #[serde(default, skip_serializing_if = "crate::signal::Signals::is_empty")]
     pub signals: crate::signal::Signals,
 
+    /// Signals that press buttons or set settings by control address
+    /// (not part of the REST schema).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub signal_links: Vec<crate::signal::links::SignalLink>,
+
     /// Show timeline: media on tracks against show time (not part of the
     /// REST schema).
     #[serde(default, skip_serializing_if = "crate::timeline::Timeline::is_empty")]

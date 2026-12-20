@@ -191,6 +191,36 @@ impl LavmfxApp {
                     b.step_page(d);
                 }
             }
+            cmd => {
+                use lavmfx_core::bin::Voice;
+                use lavmfx_core::control::TargetSet;
+                let Some(b) = self.comp.bin_mut(bin_id) else { return };
+                match cmd {
+                    BinCmd::Voice(v) => b.voice = v,
+                    BinCmd::Trigger(o) => {
+                        b.set_quantise(o);
+                    }
+                    // One layer: the bin plays there (Selected would ignore it).
+                    BinCmd::Targets(TargetSet::Only(l)) => {
+                        b.targets = vec![l];
+                        if b.voice == Voice::Selected {
+                            b.voice = Voice::Mono;
+                        }
+                    }
+                    BinCmd::Targets(TargetSet::Selected) => {
+                        b.targets.clear();
+                        b.voice = Voice::Selected;
+                    }
+                    BinCmd::Target { layer, on } => {
+                        if on != b.targets.contains(&layer) {
+                            b.toggle_target(layer);
+                        }
+                    }
+                    BinCmd::AutoEject(on) => b.auto_eject = on,
+                    BinCmd::Preload(on) => b.preload = on,
+                    _ => {}
+                }
+            }
         }
     }
 

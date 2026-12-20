@@ -103,7 +103,11 @@ shows a page, `connectnextclip`, `connectprevclip`, `connectrandomclip`,
 `selectnextpage`, `selectprevpage`. `clip` and `page` take a value: a number
 from 1 (or a name) picks that slot or page, 0..1 sweeps over them (a fader
 plays each slot once as it passes), a bare press steps to the next. Removing a clip leaves its slot empty, so a pad
-mapped to a slot keeps playing the same clip.
+mapped to a slot keeps playing the same clip. The bin's bar has addresses
+too: `voice` and `trigger` (a number from 1, a name, 0..1 over the options,
+a press: the next), `layer` (play on one layer: a number, 0 or "selected"
+for the selected layer), `layers/<n>` (tick layer n), `autoeject` and
+`preload` (on / off; a press flips them).
 
 ## The REST endpoints behind it
 

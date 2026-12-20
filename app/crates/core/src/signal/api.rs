@@ -28,7 +28,11 @@
 //! | `unbind` | `{"address", "signal"?}` (none = all) | `{"inputs"}` |
 //!
 //! A colour track binds to a colour parameter the same way; the parameter
-//! then follows the track's colour.
+//! then follows the track's colour. An address that isn't a parameter (a
+//! command or setting, e.g. `/composition/bins/1/connectnextclip` or
+//! `…/autoeject`) gets a link ([`super::links`]): `"mode": "press"` presses
+//! it each time the signal rises through 0.5, `"follow"` (default) sends
+//! the signal's value when it changes. The answer is then `{"link"}`.
 //!
 //! Gesture loopers: `add {"type": "looper", looper keys?}`. Looper keys:
 //! `source` (`"input"`: its own fader; a signal's name; or a parameter's
@@ -614,6 +618,9 @@ fn bind(comp: &mut Composition, sel: &Selection, body: &J) -> Result<J, ApiError
             .map(|inputs| json!({ "inputs": inputs }))
             .ok_or_else(|| bad("a colour parameter follows colour tracks only"));
     }
+    if control::with_range(comp, sel, address, |_| ((), false)).is_none() {
+        return link(comp, sel, address, signal, body);
+    }
     control::with_range(comp, sel, address, |p| {
         let inp = p.inputs.get_or_insert_with(Default::default);
         inp.bind(signal);
@@ -631,9 +638,29 @@ fn bind(comp: &mut Composition, sel: &Selection, body: &J) -> Result<J, ApiError
     .ok_or_else(|| missing(format!("no range parameter at {address}")))
 }
 
+/// Link `signal` to a command / setting address (one that answers a press).
+fn link(comp: &mut Composition, sel: &Selection, address: &str, signal: crate::Id, body: &J) -> Result<J, ApiError> {
+    use super::links::{self, LinkMode};
+    let mode = match text(body, "mode")?.map(norm).as_deref() {
+        None | Some("follow") => LinkMode::Follow,
+        Some("press") => LinkMode::Press,
+        Some(m) => return Err(bad(format!("unknown mode '{m}' (press, follow)"))),
+    };
+    let mut probe = comp.clone();
+    if control::apply(&mut probe, sel, address, &control::Value::Trigger) == control::Outcome::Unknown {
+        return Err(missing(format!("no parameter or command at {address}")));
+    }
+    links::link(&mut comp.signal_links, signal, address, mode);
+    let mode = if mode == LinkMode::Press { "press" } else { "follow" };
+    Ok(json!({ "link": { "address": address, "mode": mode } }))
+}
+
 fn unbind(comp: &mut Composition, sel: &Selection, body: &J) -> Result<J, ApiError> {
     let address = need(body, "address")?;
     let signal = text(body, "signal")?.map(|n| find(&comp.signals, n)).transpose()?;
+    if super::links::unlink(&mut comp.signal_links, address, signal) > 0 {
+        return Ok(json!({ "unlinked": true }));
+    }
     let signals = comp.signals.clone();
     if let Some(inputs) = control::with_color(comp, sel, address, |p| {
         if let Some(inp) = p.inputs.as_mut() {
@@ -936,6 +963,43 @@ mod tests {
     }
 
     #[test]
+    fn bind_links_commands_and_settings() {
+        let mut c = Composition::new("T", 2, 1);
+        c.add_bin("Bin 1");
+        ok(&mut c, "add", json!({ "type": "value", "name": "Gate" }));
+        let r = ok(
+            &mut c,
+            "bind",
+            json!({ "address": "/composition/bins/1/connectnextclip", "signal": "gate", "mode": "press" }),
+        );
+        assert_eq!(r["link"]["mode"], "press");
+        ok(
+            &mut c,
+            "bind",
+            json!({ "address": "/composition/bins/1/autoeject", "signal": "gate" }),
+        );
+        assert_eq!(c.signal_links.len(), 2);
+        assert_eq!(c.signal_links[1].mode, super::super::links::LinkMode::Follow);
+        let e = edit(
+            &mut c,
+            &Selection::default(),
+            "bind",
+            &json!({ "address": "/composition/nothing/here", "signal": "gate" }),
+        );
+        assert_eq!(e.unwrap_err().0, 404);
+        let e = edit(
+            &mut c,
+            &Selection::default(),
+            "bind",
+            &json!({ "address": "/composition/bins/1/next", "signal": "gate", "mode": "hold" }),
+        );
+        assert_eq!(e.unwrap_err().0, 400);
+        let r = ok(&mut c, "unbind", json!({ "address": "/composition/bins/1/autoeject" }));
+        assert_eq!(r["unlinked"], true);
+        assert_eq!(c.signal_links.len(), 1);
+    }
+
+    #[test]
     fn bind_and_unbind_parameters() {
         let mut c = Composition::new("T", 2, 1);
         ok(&mut c, "add", json!({ "type": "value", "name": "A", "value": 0.25 }));
@@ -978,14 +1042,14 @@ mod tests {
             err(&mut c, "bind", json!({ "address": "/composition/x", "signal": "a" })).0,
             404
         );
+        // A switch isn't a range: it gets a link (the signal turns it on from 0.5).
         assert_eq!(
-            err(
+            ok(
                 &mut c,
                 "bind",
                 json!({ "address": "/composition/layers/1/bypassed", "signal": "a" })
-            )
-            .0,
-            404
+            )["link"]["mode"],
+            "follow"
         );
         assert_eq!(
             err(

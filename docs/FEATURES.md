@@ -54,7 +54,10 @@ Status words used below:
   Launches can start at once or wait for the beat. < > ? play the previous,
   next or a random clip. Removed clips leave empty slots, so pads mapped to
   slots (MIDI, keys, OSC, REST, MCP) stay on the same clips, with LED
-  feedback. Drag clips between the bin, the grid and layer headers. *new*
+  feedback. The bar's layer, voice, trigger, < > ?, Auto-eject and Preload
+  take MIDI / key learn, OSC, and signals: drop a signal on < > ? and each
+  rise presses it; on a switch or list its value sets it. Drag clips
+  between the bin, the grid and layer headers. *new*
 - Media Manager: lists every file a composition uses and marks the missing
   ones. You can relink them one by one, search a folder for them, or swap a
   path prefix. *stable*

@@ -104,6 +104,17 @@ pub fn tree(comp: &Composition) -> J {
         for (seg, what) in [
             ("clip", "Play a slot of the shown page: 0..1 sweeps over the slots"),
             ("page", "Show a page: 0..1 sweeps over the pages"),
+            ("voice", "Voice: 0..1 sweeps Selected, Mono, Cycle, Poly"),
+            (
+                "trigger",
+                "Trigger: 0..1 sweeps Composition, Immediately and the beat lengths",
+            ),
+            (
+                "layer",
+                "Play on one layer: 0..1 sweeps the selected layer, then each layer",
+            ),
+            ("autoeject", "Auto-eject: on from 0.5"),
+            ("preload", "Preload: on from 0.5"),
         ] {
             let path = format!("{base}/{seg}");
             let leaf = json!({
