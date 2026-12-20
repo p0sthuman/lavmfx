@@ -244,6 +244,7 @@ impl Composition {
             tempo_controller: TempoController::new(&mut ids),
             chase: Default::default(),
             cuelist: Default::default(),
+            signals: Default::default(),
             timeline: Default::default(),
             dmx: Vec::new(),
             view_state: Default::default(),
