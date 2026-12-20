@@ -33,6 +33,8 @@ pub struct BinRun {
     /// layer whose clip started longest ago).
     launched: HashMap<Id, u64>,
     stamp: u64,
+    /// Per bin: the clip it launched last (< > ? step from it).
+    last: HashMap<Id, Id>,
     /// Files opened ahead, by bin clip id.
     ahead: HashMap<Id, Ahead>,
     /// Clips whose file failed to open ahead: not tried again while they
@@ -119,7 +121,10 @@ impl LavmfxApp {
 
     fn queue_bin(&mut self, bin_id: Id, clip: Id, layer: Option<Id>) {
         let Some(b) = self.comp.bin(bin_id) else { return };
-        if b.find(clip).is_none() {
+        if b.find(clip)
+            .and_then(|s| b.clip(s))
+            .is_none_or(lavmfx_core::Clip::is_empty)
+        {
             return;
         }
         let snap = snap_beats(b.snap_option(&self.comp.clipbeatsnap.value));
@@ -140,6 +145,27 @@ impl LavmfxApp {
             None => {}
         }
         self.bin_run.queue.push((at, bin_id, clip, layer));
+    }
+
+    /// Launch the clip `step` places from the bin's last launched one on its
+    /// shown page (gaps skipped, wrapping): < and >.
+    /// The clip launched.
+    pub(crate) fn bin_step(&mut self, bin_id: Id, step: isize) -> Option<Id> {
+        let last = self.bin_run.last.get(&bin_id).copied();
+        let c = self.comp.bin(bin_id)?.neighbour(last, step)?;
+        self.trigger_bin(bin_id, c);
+        Some(c)
+    }
+
+    /// Launch a random clip of the bin's shown page, not the last one: ?.
+    pub(crate) fn bin_random(&mut self, bin_id: Id) -> Option<Id> {
+        let last = self.bin_run.last.get(&bin_id).copied();
+        let seed = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos() as u64);
+        let c = self.comp.bin(bin_id)?.random(last, seed)?;
+        self.trigger_bin(bin_id, c);
+        Some(c)
     }
 
     /// Clips of bin `bin_id` waiting for their quantise boundary.
@@ -196,6 +222,7 @@ impl LavmfxApp {
         };
         self.bin_run.stamp += 1;
         self.bin_run.launched.insert(clip, self.bin_run.stamp);
+        self.bin_run.last.insert(bin_id, clip);
         self.ensure_layers();
         let staged = &self.comp.timeline.staged[col];
         if staged.source().is_some() {
