@@ -13,7 +13,7 @@ use std::path::PathBuf;
 
 use eframe::egui::{self, Rect, RichText, Sense, pos2, vec2};
 use lavmfx_core::Id;
-use lavmfx_core::bin::{SortKey, Voice};
+use lavmfx_core::bin::{BinAutoPilot, SortKey, Voice};
 use lavmfx_core::defaults::CLIP_BEAT_SNAP;
 
 use super::shortcuts::{LearnTarget, learn_target};
@@ -161,6 +161,7 @@ enum Act {
     OneLayer(Option<Id>),
     AutoEject(bool),
     Preload(bool),
+    AutoPilot(BinAutoPilot),
     Sort(SortKey, bool),
 }
 
@@ -504,6 +505,32 @@ impl LavmfxApp {
                      (Composition: the composition's Clip Beat Snap)",
                 );
             link(ui, &r, "trigger", Follow);
+            let r = egui::ComboBox::from_id_salt(("bin-autopilot", n))
+                .selected_text(format!("Autopilot: {}", bin.autopilot.name()))
+                .width(130.0)
+                .show_ui(ui, |ui| {
+                    for a in BinAutoPilot::ALL {
+                        let hover = match a {
+                            BinAutoPilot::Off => "No autopilot here (a layer's own Autopilot still works)",
+                            BinAutoPilot::Next => "Then the next clip of the page",
+                            BinAutoPilot::Previous => "Then the previous clip of the page",
+                            BinAutoPilot::Random => "Then a random other clip of the page",
+                        };
+                        if ui
+                            .selectable_label(bin.autopilot == a, a.name())
+                            .on_hover_text(hover)
+                            .clicked()
+                        {
+                            acts.push(Act::AutoPilot(a));
+                        }
+                    }
+                })
+                .response
+                .on_hover_text(
+                    "When a clip has played its Loops (Clip panel › Autopilot), play another clip \
+                     of its page on the same layer, on the next bar. A clip's own Action wins",
+                );
+            link(ui, &r, "autopilot", Follow);
             for (text, act, hover, seg) in [
                 (
                     "<",
@@ -1164,6 +1191,7 @@ impl LavmfxApp {
                 }
                 Act::ToggleTarget(l) => b.toggle_target(l),
                 Act::AutoEject(on) => b.auto_eject = on,
+                Act::AutoPilot(a) => b.autopilot = a,
                 Act::Preload(on) => b.preload = on,
                 Act::Sort(key, desc) => {
                     b.sort_page(page, key, desc);

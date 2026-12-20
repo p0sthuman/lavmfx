@@ -75,6 +75,55 @@ impl Voice {
     }
 }
 
+/// What a bin does when one of its clips has played its Loops (the clip's
+/// Autopilot setting): play another clip of the same page on that layer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum BinAutoPilot {
+    /// The layer's own autopilot decides (off unless it's on).
+    #[default]
+    Off,
+    Next,
+    Previous,
+    Random,
+}
+
+impl BinAutoPilot {
+    pub const ALL: [BinAutoPilot; 4] = [
+        BinAutoPilot::Off,
+        BinAutoPilot::Next,
+        BinAutoPilot::Previous,
+        BinAutoPilot::Random,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            BinAutoPilot::Off => "Off",
+            BinAutoPilot::Next => "Next",
+            BinAutoPilot::Previous => "Previous",
+            BinAutoPilot::Random => "Random",
+        }
+    }
+
+    /// By name, case ignored ("Play Next Clip" too).
+    pub fn from_name(s: &str) -> Option<Self> {
+        let s = s.trim().to_ascii_lowercase();
+        let s = s.strip_prefix("play ").unwrap_or(&s);
+        let s = s.strip_suffix(" clip").unwrap_or(s);
+        Self::ALL.into_iter().find(|v| v.name().eq_ignore_ascii_case(s))
+    }
+
+    /// The autopilot step, `None` when off.
+    pub fn step(self) -> Option<crate::autopilot::Step> {
+        use crate::autopilot::Step;
+        match self {
+            BinAutoPilot::Off => None,
+            BinAutoPilot::Next => Some(Step::Next),
+            BinAutoPilot::Previous => Some(Step::Previous),
+            BinAutoPilot::Random => Some(Step::Random),
+        }
+    }
+}
+
 /// How a page's clips can be sorted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SortKey {
@@ -190,6 +239,9 @@ pub struct MediaBin {
     pub quantise: String,
     /// Open the files of the shown page ahead, so a launch starts at once.
     pub preload: bool,
+    /// Play the next / previous / a random clip of the page when a clip
+    /// has played its Loops.
+    pub autopilot: BinAutoPilot,
     /// Next target for [`Voice::Cycle`] (runtime, not saved).
     #[serde(skip)]
     pub cycle: usize,
@@ -207,6 +259,7 @@ impl Default for MediaBin {
             auto_eject: false,
             quantise: CLIP_BEAT_SNAP[0].to_string(),
             preload: false,
+            autopilot: BinAutoPilot::Off,
             cycle: 0,
         }
     }
@@ -454,6 +507,23 @@ impl MediaBin {
             None => 0,
         };
         Some(filled[i as usize])
+    }
+
+    /// What autopilot plays after `from` on its own page: the next /
+    /// previous filled clip (wrapping), a random other one, the first or
+    /// the last. `None` when the clip isn't in the bin.
+    pub fn autopilot_pick(&self, from: Id, step: crate::autopilot::Step, seed: u64) -> Option<Id> {
+        let (page, _) = self.find(from)?;
+        let filled: Vec<usize> = self.pages[page]
+            .clips
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| !c.is_empty() && !c.is_missing())
+            .map(|(i, _)| i)
+            .collect();
+        let cur = self.find(from)?.1;
+        let i = crate::autopilot::pick(&filled, cur, step, seed)?;
+        Some(self.pages[page].clips[i].id)
     }
 
     /// A random clip of the shown page other than `from` (when there are
@@ -1256,6 +1326,38 @@ mod tests {
         b.set_page(1);
         assert_eq!(b.neighbour(None, 1), None, "an empty page");
         assert_eq!(b.random(None, 1), None);
+    }
+
+    /// Autopilot stays on the playing clip's page, whichever page is shown.
+    #[test]
+    fn autopilot_picks_on_the_clips_own_page() {
+        use crate::autopilot::Step;
+        let mut c = comp();
+        let mut b = MediaBin::new(&mut c.ids, "B");
+        for n in ["a", "b", "c"] {
+            let clip = file_clip(&mut c, n, 1.0);
+            b.insert(0, usize::MAX, clip);
+        }
+        b.add_page(&mut c.ids, "");
+        let other = file_clip(&mut c, "x", 1.0);
+        b.insert(1, usize::MAX, other);
+        b.set_page(1);
+        let id = |i: usize| b.pages[0].clips[i].id;
+        assert_eq!(b.autopilot_pick(id(0), Step::Next, 0), Some(id(1)));
+        assert_eq!(b.autopilot_pick(id(2), Step::Next, 0), Some(id(0)));
+        assert_eq!(b.autopilot_pick(id(0), Step::Previous, 0), Some(id(2)));
+        assert_eq!(b.autopilot_pick(id(2), Step::First, 0), Some(id(0)));
+        for seed in 0..20 {
+            assert_ne!(b.autopilot_pick(id(1), Step::Random, seed), Some(id(1)));
+        }
+        assert_eq!(b.autopilot_pick(9999, Step::Next, 0), None);
+        // Saved: Off by default (absent in older files), the choice kept.
+        let json = serde_json::to_value(&b).unwrap();
+        assert_eq!(json["autopilot"], "Off");
+        b.autopilot = BinAutoPilot::Random;
+        let back: MediaBin = serde_json::from_value(serde_json::to_value(&b).unwrap()).unwrap();
+        assert_eq!(back.autopilot, BinAutoPilot::Random);
+        assert_eq!(BinAutoPilot::from_name("Play Next Clip"), Some(BinAutoPilot::Next));
     }
 
     #[test]

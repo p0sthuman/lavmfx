@@ -8,7 +8,7 @@
 //! |---|---|---|
 //! | `new` | `{"name"?}` | `{"bin"}` |
 //! | `remove` | `{"bin"}` | `{}` (the last bin stays) |
-//! | `set` | `{"bin", "name"?, "voice"?, "trigger"?, "layers"?, "auto_eject"?, "preload"?, "page"?}` | `{}` |
+//! | `set` | `{"bin", "name"?, "voice"?, "trigger"?, "layers"?, "auto_eject"?, "preload"?, "autopilot"?, "page"?}` | `{}` |
 //! | `add_page` | `{"bin", "name"?}` | `{"page"}` |
 //! | `remove_page` | `{"bin", "page"}` | `{}` (the last page stays) |
 //! | `copy_clip` | `{"bin", "page"?, "layer", "column"}` (a grid clip of the active deck) | `{"page", "slot"}` |
@@ -146,6 +146,7 @@ pub fn view(comp: &Composition, playing: &[Id]) -> J {
                 "layers": b.targets.iter().filter_map(layer_no).collect::<Vec<_>>(),
                 "auto_eject": b.auto_eject,
                 "preload": b.preload,
+                "autopilot": b.autopilot.name(),
                 "pages": pages,
             })
         })
@@ -274,6 +275,13 @@ fn set(comp: &mut Composition, bi: usize, body: &J) -> Result<(), ApiError> {
         None => None,
     };
     let (eject, preload) = (flag(body, "auto_eject")?, flag(body, "preload")?);
+    let autopilot = match text(body, "autopilot")? {
+        Some(a) => Some(
+            crate::bin::BinAutoPilot::from_name(a)
+                .ok_or_else(|| bad(format!("no autopilot '{a}' (Off, Next, Previous, Random)")))?,
+        ),
+        None => None,
+    };
     let b = &mut comp.bins[bi];
     if let Some(n) = name {
         b.name = n.to_string();
@@ -295,6 +303,9 @@ fn set(comp: &mut Composition, bi: usize, body: &J) -> Result<(), ApiError> {
     }
     if let Some(p) = preload {
         b.preload = p;
+    }
+    if let Some(a) = autopilot {
+        b.autopilot = a;
     }
     Ok(())
 }
@@ -339,13 +350,14 @@ mod tests {
         edit(
             &mut c,
             "set",
-            &json!({ "bin": 2, "voice": "poly", "trigger": "Immediately", "layers": [2, 1], "page": 2 }),
+            &json!({ "bin": 2, "voice": "poly", "trigger": "Immediately", "layers": [2, 1], "page": 2, "autopilot": "random" }),
         )
         .unwrap();
         let v = view(&c, &[c.bins[1].pages[0].clips[0].id]);
         let bin = &v["bins"][1];
         assert_eq!(bin["name"], "Loops");
         assert_eq!(bin["voice"], "Poly");
+        assert_eq!(bin["autopilot"], "Random");
         assert_eq!(bin["trigger"], "Immediately");
         assert_eq!(bin["layers"], json!([2, 1]));
         assert_eq!(bin["page"], 2);

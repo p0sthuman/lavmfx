@@ -136,7 +136,7 @@ pub enum BinCmd {
     /// The next (1) / previous (-1) page.
     StepPage(isize),
     /// Settings of the bin's bar (`voice`, `trigger`, `layer`, `layers/<n>`,
-    /// `autoeject`, `preload`), resolved against the bin as it is.
+    /// `autoeject`, `preload`, `autopilot`), resolved against the bin as it is.
     Voice(crate::bin::Voice),
     /// A [`CLIP_BEAT_SNAP`](crate::defaults::CLIP_BEAT_SNAP) option.
     Trigger(&'static str),
@@ -149,6 +149,7 @@ pub enum BinCmd {
     },
     AutoEject(bool),
     Preload(bool),
+    AutoPilot(crate::bin::BinAutoPilot),
 }
 
 /// The bin's layers when one address sets them all: none (the selected
@@ -292,6 +293,14 @@ fn bin_action(comp: &Composition, segs: &[&str], v: &Value) -> Option<Outcome> {
                 V::from_name(s).and_then(|x| V::ALL.iter().position(|y| *y == x))
             });
             Some(i.map_or(Outcome::Ignored, |i| out(BinCmd::Voice(V::ALL[i]))))
+        }
+        ["autopilot"] => {
+            use crate::bin::BinAutoPilot as A;
+            let cur = A::ALL.iter().position(|x| *x == bin.autopilot).unwrap_or(0);
+            let i = pick_option(A::ALL.len(), cur, v, |s| {
+                A::from_name(s).and_then(|x| A::ALL.iter().position(|y| *y == x))
+            });
+            Some(i.map_or(Outcome::Ignored, |i| out(BinCmd::AutoPilot(A::ALL[i]))))
         }
         ["trigger" | "quantise"] => {
             use crate::defaults::CLIP_BEAT_SNAP as OPTS;
@@ -1469,6 +1478,17 @@ mod tests {
         assert_eq!(go("voice", Value::Int(1)), bin(Voice(V::Selected)));
         assert_eq!(go("voice", Value::Str("poly".into())), bin(Voice(V::Poly)));
         assert_eq!(go("voice", Value::Bool(true)), Outcome::Ignored);
+        // Autopilot: Off, Next, Previous, Random.
+        {
+            use crate::bin::BinAutoPilot as A;
+            assert_eq!(go("autopilot", Value::Trigger), bin(AutoPilot(A::Next)));
+            assert_eq!(go("autopilot", Value::Str("random".into())), bin(AutoPilot(A::Random)));
+            assert_eq!(
+                go("autopilot", Value::Str("Play Previous Clip".into())),
+                bin(AutoPilot(A::Previous))
+            );
+            assert_eq!(go("autopilot", Value::Float(0.0)), bin(AutoPilot(A::Off)));
+        }
         // Trigger: the Beat Snap options; Immediately = None.
         assert_eq!(go("trigger", Value::Trigger), bin(Trigger("None")));
         assert_eq!(go("trigger", Value::Str("Immediately".into())), bin(Trigger("None")));

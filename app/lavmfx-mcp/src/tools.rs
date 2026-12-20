@@ -530,7 +530,8 @@ fn tools() -> Vec<Tool> {
             description: "The Media Bins: clip collections that launch onto layers. Each bin has its number, name, \
                 control address, shown page, voice (Selected: the selected layer; Mono: always the first target \
                 layer; Cycle: the target layers in turn; Poly: a free target layer), trigger (Immediately, \
-                Composition, or a beat length the launch waits for), target layers, auto_eject, preload, and \
+                Composition, or a beat length the launch waits for), target layers, auto_eject, preload, \
+                autopilot (Off, Next, Previous, Random: what plays when a clip has played its Loops), and \
                 its pages. A page lists its clips by slot (null = an empty slot: removed clips leave one, so \
                 slot numbers stay put for controllers), with name, file and playing. Play a slot with trigger \
                 '/composition/bins/<bin>/clips/<slot>/connect'.",
@@ -544,7 +545,8 @@ fn tools() -> Vec<Tool> {
                 shown page; slots: numbers from 1.\n\
                 new {name?} → {bin}; remove {bin};\n\
                 set {bin, name?, voice? (Selected, Mono, Cycle, Poly), trigger? (Immediately, Composition, \
-                8 Bars … 1/4 Bar), layers? (layer numbers), auto_eject?, preload?, page? (the page shown)};\n\
+                8 Bars … 1/4 Bar), layers? (layer numbers), auto_eject?, preload?, autopilot? (Off, Next, \
+                Previous, Random), page? (the page shown)};\n\
                 add_page {bin, name?} → {page}; remove_page {bin, page};\n\
                 add_files {bin, page?, files (media file paths)} → {page, slots, skipped};\n\
                 copy_clip {bin, page?, layer, column} (a grid clip) → {page, slot};\n\
@@ -562,6 +564,7 @@ fn tools() -> Vec<Tool> {
                     "layers": { "type": "array", "items": { "type": "integer", "minimum": 1 } },
                     "auto_eject": { "type": "boolean" },
                     "preload": { "type": "boolean" },
+                    "autopilot": { "type": "string", "enum": ["Off", "Next", "Previous", "Random"] },
                     "files": { "type": "array", "items": { "type": "string" } },
                     "layer": { "type": "integer", "minimum": 1 },
                     "column": { "type": "integer", "minimum": 1 },

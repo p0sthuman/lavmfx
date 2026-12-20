@@ -683,7 +683,7 @@ impl LavmfxApp {
     /// clip on the next bar (clip Action can override). Only the deck on
     /// view; not while a clip is opening or a launch waits on the layer.
     pub(super) fn tick_autopilot(&mut self) {
-        use lavmfx_core::autopilot::{after, due_secs, due_with_overlap, pick};
+        use lavmfx_core::autopilot::{after, pick};
         let deck = self.comp.active_deck();
         let bpm = self.clock.bpm;
         for li in 0..self.playing.len() {
@@ -707,19 +707,7 @@ impl LavmfxApp {
                 continue;
             };
             let Some(step) = after(layer, clip) else { continue };
-            let still = pb.info().is_some_and(|i| i.is_still);
-            let bpm_sync = matches!(clip.transport, Some(lavmfx_core::Transport::BpmSync(_)));
-            let loops = clip.autopilot_loops();
-            let Some(due) = due_secs(loops, pb.duration(), still && !bpm_sync, bpm) else {
-                continue;
-            };
-            let due = due_with_overlap(due, loops, pb.overlap_secs());
-            // A folder clip: Loops counts passes through the folder.
-            let done = match pb.folder_passes() {
-                Some(passes) => passes >= loops,
-                None => pb.played >= due,
-            };
-            if !done {
+            if !autopilot_done(pb, clip, bpm) {
                 continue;
             }
             let filled: Vec<usize> = layer
@@ -764,6 +752,7 @@ impl LavmfxApp {
                 self.launch_deck = Some(deck);
             }
         }
+        self.tick_bin_autopilot();
     }
 
     /// Run launches whose boundary has come.
@@ -995,6 +984,23 @@ impl LavmfxApp {
 
 /// A cue jump that had to start its clip gives up after this.
 const CUE_SEEK_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+/// Whether the clip playing in `pb` has played its autopilot Loops (× its
+/// length; a still image: × 4 beats; a folder clip: passes through it).
+pub(super) fn autopilot_done(pb: &crate::playback::Playback, clip: &lavmfx_core::Clip, bpm: f64) -> bool {
+    use lavmfx_core::autopilot::{due_secs, due_with_overlap};
+    let still = pb.info().is_some_and(|i| i.is_still);
+    let bpm_sync = matches!(clip.transport, Some(lavmfx_core::Transport::BpmSync(_)));
+    let loops = clip.autopilot_loops();
+    let Some(due) = due_secs(loops, pb.duration(), still && !bpm_sync, bpm) else {
+        return false;
+    };
+    let due = due_with_overlap(due, loops, pb.overlap_secs());
+    match pb.folder_passes() {
+        Some(passes) => passes >= loops,
+        None => pb.played >= due,
+    }
+}
+
 /// Autopilot On beat: beats after the bar to wait for a detected beat before
 /// changing anyway.
 const BEAT_WAIT_BEATS: f64 = 4.0;

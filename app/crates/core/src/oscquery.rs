@@ -113,6 +113,7 @@ pub fn tree(comp: &Composition) -> J {
                 "layer",
                 "Play on one layer: 0..1 sweeps the selected layer, then each layer",
             ),
+            ("autopilot", "Autopilot: 0..1 sweeps Off, Next, Previous, Random"),
             ("autoeject", "Auto-eject: on from 0.5"),
             ("preload", "Preload: on from 0.5"),
         ] {

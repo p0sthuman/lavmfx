@@ -232,6 +232,7 @@ impl LavmfxApp {
                         }
                     }
                     BinCmd::AutoEject(on) => b.auto_eject = on,
+                    BinCmd::AutoPilot(a) => b.autopilot = a,
                     BinCmd::Preload(on) => b.preload = on,
                     _ => {}
                 }
@@ -389,6 +390,10 @@ impl LavmfxApp {
             b.voice = bin::Voice::Cycle;
             b.set_targets(&layer.into_iter().collect::<Vec<_>>());
             b.preload = true;
+            // `LAVMFX_SCREENSHOT_BIN_AUTOPILOT=1`: autopilot Next.
+            if std::env::var_os("LAVMFX_SCREENSHOT_BIN_AUTOPILOT").is_some() {
+                b.autopilot = bin::BinAutoPilot::Next;
+            }
         }
         // `LAVMFX_SCREENSHOT_BIN_FOLDER=<dir>`: a page following that folder, shown.
         if let Some(dir) = std::env::var_os("LAVMFX_SCREENSHOT_BIN_FOLDER")
@@ -450,10 +455,13 @@ impl LavmfxApp {
             if s.deck != STAGE_DECK || timeline::is_timeline_staged(s.clip) {
                 continue;
             }
-            let eject = self
-                .comp
-                .find_bin_clip(s.clip)
-                .is_some_and(|(b, _)| self.comp.bins[b].auto_eject);
+            // Autopilot playing on from this clip wins over auto-eject.
+            let eject = self.comp.find_bin_clip(s.clip).is_some_and(|(b, slot)| {
+                self.comp.bins[b].auto_eject
+                    && self.comp.bins[b]
+                        .clip(slot)
+                        .is_none_or(|c| self.bin_autopilot_step(b, li, c).is_none())
+            });
             let dur = pb.duration();
             if eject && dur > 0.0 && pb.played >= dur {
                 log::debug!("bin: clip {} played through, ejected from layer {}", s.clip, li + 1);
@@ -465,6 +473,73 @@ impl LavmfxApp {
         if !self.tl_run.playing() {
             self.unstage_unused();
         }
+    }
+
+    /// Autopilot for bin clips: a clip that has played its Loops makes way
+    /// for the next / previous / a random clip of its page, on the same
+    /// layer, on the next bar. The bin's Autopilot decides, else the
+    /// layer's; the clip's own Action overrides both.
+    pub(super) fn tick_bin_autopilot(&mut self) {
+        let bpm = self.clock.bpm;
+        for li in 0..self.playing.len() {
+            let Some(pb) = &self.playing[li] else { continue };
+            let s = pb.slot;
+            if s.deck != STAGE_DECK
+                || timeline::is_timeline_staged(s.clip)
+                || self.opening.get(li).is_some_and(Option::is_some)
+            {
+                continue;
+            }
+            let Some(layer) = self.comp.layers.get(li) else {
+                continue;
+            };
+            let lid = layer.id;
+            if self.bin_run.queue.iter().any(|q| q.3 == Some(lid)) {
+                continue;
+            }
+            let Some((bi, slot)) = self.comp.find_bin_clip(s.clip) else {
+                continue;
+            };
+            let bin = &self.comp.bins[bi];
+            let Some(clip) = bin.clip(slot) else { continue };
+            let Some(step) = self.bin_autopilot_step(bi, li, clip) else {
+                continue;
+            };
+            if !super::live::autopilot_done(pb, clip, bpm) {
+                continue;
+            }
+            let seed = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos() as u64);
+            let next = bin.autopilot_pick(s.clip, step, seed);
+            let bin_id = bin.id;
+            // Count again from here: a clip that fails to open isn't retried every frame.
+            if let Some(pb) = &mut self.playing[li] {
+                pb.played = 0.0;
+            }
+            let Some(next) = next else { continue };
+            log::debug!("bin autopilot: layer {} → clip {next}", li + 1);
+            let now = self.clock.beats();
+            let at = next_snap(now, snap_beats("1 Bar"));
+            if self.clock.paused() || at <= now {
+                self.trigger_bin_now(bin_id, next, Some(lid));
+            } else {
+                self.bin_run.queue.push((at, bin_id, next, Some(lid)));
+            }
+        }
+    }
+
+    /// The autopilot step for bin clip `clip` (of bin `bi`) on layer `li`:
+    /// the clip's Action, else the bin's Autopilot, else the layer's.
+    fn bin_autopilot_step(
+        &self,
+        bi: usize,
+        li: usize,
+        clip: &lavmfx_core::Clip,
+    ) -> Option<lavmfx_core::autopilot::Step> {
+        let base = self.comp.bins.get(bi)?.autopilot.step();
+        let base = base.or_else(|| self.comp.layers.get(li)?.autopilot_step());
+        lavmfx_core::autopilot::after_from(base, clip)
     }
 
     /// Keep the shown pages' files open ahead (bins with preload on).
