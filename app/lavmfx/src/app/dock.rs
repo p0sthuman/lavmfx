@@ -47,6 +47,35 @@ pub enum Tab {
     /// Media Bin n of the composition (by index: layouts are kept apart from
     /// compositions). Not in [`Tab::ALL`]: View › Panels lists the bins.
     Bin(u8),
+    /// Another preview monitor (n = 0 is "Preview Monitor 2"); each shows
+    /// what its picker says ([`PreviewSource`]). Not in [`Tab::ALL`].
+    PreviewMore(u8),
+}
+
+/// Extra preview monitors at most (besides the Preview Monitor).
+pub const MORE_PREVIEWS: u8 = 7;
+
+/// What a preview monitor shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum PreviewSource {
+    /// The clip whose thumbnail was clicked, played on its own.
+    #[default]
+    Clip,
+    /// Layer n (0-based) as it plays, after its effects.
+    Layer(usize),
+    /// Group n (0-based) after its effects.
+    Group(usize),
+}
+
+impl Tab {
+    /// Which preview monitor this is (0 = the Preview Monitor).
+    pub fn preview_index(self) -> Option<usize> {
+        match self {
+            Tab::Preview => Some(0),
+            Tab::PreviewMore(n) if n < MORE_PREVIEWS => Some(usize::from(n) + 1),
+            _ => None,
+        }
+    }
 }
 
 impl Tab {
@@ -89,6 +118,15 @@ impl Tab {
             Tab::Signals => "Signals",
             Tab::SignalEditor => "Signal Editor",
             Tab::Bin(_) => "Media Bin",
+            Tab::PreviewMore(n) => match n {
+                0 => "Preview Monitor 2",
+                1 => "Preview Monitor 3",
+                2 => "Preview Monitor 4",
+                3 => "Preview Monitor 5",
+                4 => "Preview Monitor 6",
+                5 => "Preview Monitor 7",
+                _ => "Preview Monitor 8",
+            },
             Tab::Clip => "Clip",
         }
     }
@@ -110,6 +148,9 @@ pub struct ViewOptions {
     /// Toolbar row under the menu (BPM, tap, FFT gain).
     #[serde(default = "yes")]
     pub toolbar: bool,
+    /// What each preview monitor shows (0: the Preview Monitor, then
+    /// Preview Monitor 2…).
+    pub preview_sources: [PreviewSource; 1 + MORE_PREVIEWS as usize],
 }
 
 fn yes() -> bool {
@@ -124,6 +165,7 @@ impl Default for ViewOptions {
             crossfader: true,
             audio_controls: true,
             toolbar: true,
+            preview_sources: Default::default(),
         }
     }
 }
@@ -406,6 +448,25 @@ pub fn open_bin_tab(dock: &mut DockState<Tab>, n: u8) {
     focus_tab(dock, tab);
 }
 
+/// Open a new preview monitor (the first free number) next to an open
+/// one, else beside the composition monitor. None when all are open.
+pub fn open_new_preview(dock: &mut DockState<Tab>) -> Option<Tab> {
+    let tab = (0..MORE_PREVIEWS).map(Tab::PreviewMore).find(|t| !is_open(dock, *t))?;
+    let near = dock
+        .iter_all_tabs()
+        .find(|(_, t)| t.preview_index().is_some())
+        .map(|(p, _)| p)
+        .or_else(|| dock.find_tab(&Tab::Monitor));
+    match near {
+        Some(p) if p.surface == egui_dock::SurfaceIndex::main() => {
+            dock.main_surface_mut().split_right(p.node, 0.5, vec![tab]);
+        }
+        _ => toggle_tab(dock, tab),
+    }
+    focus_tab(dock, tab);
+    Some(tab)
+}
+
 /// Bring the Signal Editor to the front; one that isn't open goes below the
 /// Signals list (or next to it in an undocked window), so both show at once.
 pub fn open_signal_editor(dock: &mut DockState<Tab>) {
@@ -589,7 +650,8 @@ impl TabViewer for Viewer<'_> {
         match tab {
             Tab::Clips => self.app.clip_grid(ui),
             Tab::Monitor => self.app.preview(ui),
-            Tab::Preview => self.app.preview_monitor(ui),
+            Tab::Preview => self.app.preview_monitor(ui, 0),
+            Tab::PreviewMore(_) => self.app.preview_monitor(ui, tab.preview_index().unwrap_or(1)),
             Tab::Composition => self.app.composition_panel(ui),
             Tab::Layer => self.app.layer_panel(ui),
             Tab::Group => self.app.group_tab(ui),
@@ -632,6 +694,7 @@ impl TabViewer for Viewer<'_> {
             Tab::Signals => "tab: signals",
             Tab::SignalEditor => "tab: signal editor",
             Tab::Bin(_) => "tab: bin",
+            Tab::PreviewMore(_) => "tab: preview",
             Tab::Clip => "tab: clip",
         });
     }
@@ -656,9 +719,14 @@ impl TabViewer for Viewer<'_> {
     fn scroll_bars(&self, tab: &Tab) -> [bool; 2] {
         match tab {
             // The grid scrolls itself; the monitor fits the panel.
-            Tab::Clips | Tab::Monitor | Tab::Preview | Tab::Effects | Tab::Sources | Tab::Slices | Tab::Bin(_) => {
-                [false, false]
-            }
+            Tab::Clips
+            | Tab::Monitor
+            | Tab::Preview
+            | Tab::PreviewMore(_)
+            | Tab::Effects
+            | Tab::Sources
+            | Tab::Slices
+            | Tab::Bin(_) => [false, false],
             _ => [false, true],
         }
     }

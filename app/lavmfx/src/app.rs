@@ -222,6 +222,9 @@ pub struct LavmfxApp {
     preview_fx_on: bool,
     preview_fx_keep: bool,
     preview_tex: egui::TextureId,
+    /// Per preview monitor: its texture for a layer / group it shows
+    /// (registered when first needed).
+    preview_route_tex: Vec<Option<egui::TextureId>>,
     preview: Option<Playback>,
     preview_opening: Option<Opening>,
     /// Composition-time step of the last tick (for the preview).
@@ -472,6 +475,7 @@ impl LavmfxApp {
             preview_fx_on: false,
             preview_fx_keep: false,
             preview_tex,
+            preview_route_tex: Vec::new(),
             preview: None,
             preview_opening: None,
             last_dt: 0.0,
@@ -632,6 +636,11 @@ impl LavmfxApp {
                             dock::focus_tab(&mut app.dock, dock::Tab::ExternalFft);
                         }
                         Ok("layer") => dock::focus_tab(&mut app.dock, dock::Tab::Layer),
+                        // `=previews`: a second preview monitor showing layer 1.
+                        Ok("previews") => {
+                            dock::open_new_preview(&mut app.dock);
+                            app.view.preview_sources[1] = dock::PreviewSource::Layer(0);
+                        }
                         // `=timeline`: the Timeline panel in place of the clip grid (with
                         // `LAVMFX_SCREENSHOT_TIMELINE` it shows the demo show).
                         Ok("timeline") => {
@@ -2842,6 +2851,25 @@ impl LavmfxApp {
             }
         }
         self.bins_view_menu(ui);
+        for n in 0..dock::MORE_PREVIEWS {
+            let t = dock::Tab::PreviewMore(n);
+            if dock::is_open(&self.dock, t) {
+                let mut shown = true;
+                if ui.checkbox(&mut shown, t.title()).clicked() {
+                    dock::toggle_tab(&mut self.dock, t);
+                }
+            }
+        }
+        if ui
+            .button("New Preview Monitor")
+            .on_hover_text("Another monitor; pick what it shows at its top: the clip preview, a layer or a group")
+            .clicked()
+        {
+            if dock::open_new_preview(&mut self.dock).is_none() {
+                self.status = "All preview monitors are open".into();
+            }
+            ui.close();
+        }
         ui.separator();
         if ui.checkbox(&mut self.prefs.appearance.light, "Light theme").changed() {
             let _ = self.prefs.save();
@@ -5459,6 +5487,8 @@ impl eframe::App for LavmfxApp {
         {
             extra.push(r);
         }
+        // Preview monitors showing a layer or a group.
+        extra.extend(self.preview_routes());
         self.compositor.set_extra_routes(extra);
         prof::mark("routes");
         let mut fx = self.fx_frame();
