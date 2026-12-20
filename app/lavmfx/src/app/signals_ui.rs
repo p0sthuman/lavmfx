@@ -347,9 +347,7 @@ impl LavmfxApp {
                 .on_hover_text("A value you set here or over OSC / MIDI")
                 .clicked()
             {
-                self.comp
-                    .signals
-                    .add(&mut self.comp.ids, NodeKind::Value { value: 0.0 });
+                self.comp.signals.add_value(&mut self.comp.ids, 0.0);
             }
             if ui
                 .button("+ Formula")
@@ -419,11 +417,25 @@ impl LavmfxApp {
             });
             match &mut node.kind {
                 NodeKind::Value { value } => {
-                    ui.horizontal(|ui| {
+                    let address = format!("/composition/signals/{}", lavmfx_core::control::norm(&node.name));
+                    let row = ui.horizontal(|ui| {
                         ui.add_space(14.0);
                         ui.spacing_mut().slider_width = (ui.available_width() - 70.0).max(40.0);
-                        ui.add(egui::Slider::new(value, 0.0..=1.0).max_decimals(3));
+                        let mut v = value.value;
+                        if ui
+                            .add(egui::Slider::new(&mut v, 0.0..=1.0).max_decimals(3))
+                            .on_hover_text(format!("OSC / REST: {address}"))
+                            .changed()
+                        {
+                            value.set(v);
+                        }
                     });
+                    // Keys, MIDI, DMX and pads can be learned onto it.
+                    super::shortcuts::learn_target(
+                        ui,
+                        row.response.rect,
+                        super::shortcuts::LearnTarget::Param(value.id),
+                    );
                 }
                 NodeKind::Expr { formula } => {
                     formula_field(ui, &snapshot, id, formula);

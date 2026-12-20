@@ -210,6 +210,10 @@ fn segments(address: &str, sel: &Selection) -> Option<Vec<String>> {
             _ => out.push(s),
         }
     }
+    // `/composition/signals/<name>` is short for the value node's `…/value`.
+    if out.len() == 2 && out[0] == "signals" {
+        out.push("value".into());
+    }
     Some(out)
 }
 
@@ -281,6 +285,39 @@ pub fn apply(comp: &mut Composition, sel: &Selection, address: &str, v: &Value) 
         Some(false) => Outcome::Ignored,
         None => Outcome::Unknown,
     }
+}
+
+/// `f` on the range parameter at `address` as a [`crate::RangeParam`]
+/// (drive, inputs and all), written back when `f` says it changed. `None`
+/// when there's no range parameter there.
+pub fn with_range<R>(
+    comp: &mut Composition,
+    sel: &Selection,
+    address: &str,
+    f: impl FnOnce(&mut crate::RangeParam) -> (R, bool),
+) -> Option<R> {
+    let segs = segments(address, sel)?;
+    let refs: Vec<&str> = segs.iter().map(String::as_str).collect();
+    with_param(comp, &refs, true, |m| {
+        if m.get("valuetype").and_then(J::as_str) != Some("ParamRange") {
+            return (None, false);
+        }
+        let Ok(mut p) = serde_json::from_value::<crate::RangeParam>(J::Object(m.clone())) else {
+            return (None, false);
+        };
+        let (r, changed) = f(&mut p);
+        if changed {
+            ROUND_TRIP.with(|r| r.set(true));
+            let back = serde_json::to_value(&p);
+            ROUND_TRIP.with(|r| r.set(false));
+            match back {
+                Ok(J::Object(n)) => *m = n,
+                _ => return (None, false),
+            }
+        }
+        (Some(r), changed)
+    })
+    .flatten()
 }
 
 /// Current value of the param at `address`: ranges normalised 0..1 (as OSC
