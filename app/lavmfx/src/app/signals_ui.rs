@@ -935,8 +935,23 @@ impl LavmfxApp {
         let address = node_address(node);
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
-            ui.label(RichText::new(kind_tag(&node.kind)).small().color(pal.text_weak))
-                .on_hover_text(kind_hover(&node.kind));
+            // The control address: in the hovers and the right-click menus
+            // (Control Monitor › Addresses lists them all).
+            let with_address = |r: egui::Response, what: String| {
+                let Some(a) = &address else {
+                    return r.on_hover_text(what);
+                };
+                let r = r.on_hover_text(format!("{what}\nOSC / REST: {a} (right-click: copy)"));
+                r.context_menu(|ui| {
+                    if ui.button("Copy OSC address").on_hover_text(a).clicked() {
+                        ui.ctx().copy_text(a.clone());
+                        ui.close();
+                    }
+                });
+                r
+            };
+            let tag = ui.label(RichText::new(kind_tag(&node.kind)).small().color(pal.text_weak));
+            with_address(tag, kind_hover(&node.kind).to_owned());
             name_field(ui, &snapshot, id, &mut node.name, "editor", 140.0);
             meter(
                 ui,
@@ -944,11 +959,9 @@ impl LavmfxApp {
                 node.error().is_some(),
                 (ui.available_width() - 50.0).max(40.0),
             );
-            ui.label(RichText::new(format!("{:.3}", node.out)).small().monospace());
+            let out = ui.label(RichText::new(format!("{:.3}", node.out)).small().monospace());
+            with_address(out, "Its output now".to_owned());
         });
-        if let Some(a) = &address {
-            ui.add(egui::Label::new(RichText::new(format!("OSC / REST: {a}")).small().weak()).truncate());
-        }
         ui.separator();
         match &mut node.kind {
             NodeKind::Value { value } => {
