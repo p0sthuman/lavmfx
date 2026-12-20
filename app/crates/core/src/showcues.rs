@@ -6,6 +6,11 @@
 //!
 //! (Not to be confused with a clip's cue points, [`crate::cues`].)
 //!
+//! A cue that recorded effect parameters of the composition, a group or a
+//! layer also stores that owner's whole effect chain ([`CueChain`]): recall
+//! puts the chain back as it was (effects added since go, removed ones come
+//! back), then fades the values.
+//!
 //! The fade changes the composition through [`control::apply`] like any
 //! controller, so it becomes one undo step once it has finished.
 
@@ -14,7 +19,8 @@ use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
 
 use crate::control::{self, Selection, Value};
-use crate::model::Composition;
+use crate::effects::FxTarget;
+use crate::model::{Composition, VideoEffect};
 
 /// A stored value (what [`control::read`] gives, minus the momentary kinds).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -100,6 +106,17 @@ pub struct ShowCue {
     /// Seconds to fade in (0 = cut).
     pub fade: f64,
     pub curve: Curve,
+    /// Effect chains of the owners whose effects the cue recorded.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub chains: Vec<CueChain>,
+}
+
+/// An owner's video effect chain as a cue stores it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CueChain {
+    /// `/composition`, `/composition/layergroups/n` or `/composition/layers/n`.
+    pub owner: String,
+    pub effects: Vec<VideoEffect>,
 }
 
 impl Default for ShowCue {
@@ -110,6 +127,7 @@ impl Default for ShowCue {
             values: Vec::new(),
             fade: 2.0,
             curve: Curve::Smooth,
+            chains: Vec::new(),
         }
     }
 }
@@ -130,6 +148,110 @@ impl ShowCue {
         let n = self.values.len();
         self.values.retain(|e| e.address != address);
         self.values.len() != n
+    }
+
+    /// Store `chain` (replacing what the cue had for its owner).
+    pub fn set_chain(&mut self, chain: CueChain) {
+        match self.chains.iter_mut().find(|c| c.owner == chain.owner) {
+            Some(c) => *c = chain,
+            None => self.chains.push(chain),
+        }
+    }
+
+    /// Drop values of `owner`'s effects that `exists` doesn't know any more
+    /// (the effect was removed from the chain the cue now stores).
+    pub fn prune_effect_values(&mut self, owner: &str, exists: impl Fn(&str) -> bool) {
+        self.values
+            .retain(|e| chain_owner(&e.address).as_deref() != Some(owner) || exists(&e.address));
+    }
+}
+
+/// The owner of an effect address whose chain a cue stores:
+/// `/composition/layergroups/1/video/effects/blur/params/blur` →
+/// `/composition/layergroups/1`. `None` for clips (a grid holds thousands of
+/// them, as in [`base_look`]) and for other addresses.
+pub fn chain_owner(address: &str) -> Option<String> {
+    const FX: &str = "/video/effects";
+    let i = address.find(FX)?;
+    let rest = &address[i + FX.len()..];
+    if !(rest.is_empty() || rest.starts_with('/')) || address.contains("/clips/") {
+        return None;
+    }
+    Some(address[..i].to_owned())
+}
+
+/// Owners (once each) of the effect addresses among `addresses`.
+pub fn chain_owners(addresses: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for o in addresses.iter().filter_map(|a| chain_owner(a)) {
+        if !out.contains(&o) {
+            out.push(o);
+        }
+    }
+    out
+}
+
+/// Every chain a base look stores: composition, groups, layers.
+fn all_owners(comp: &Composition) -> Vec<String> {
+    let mut out = vec!["/composition".to_owned()];
+    out.extend((1..=comp.layergroups.len()).map(|g| format!("/composition/layergroups/{g}")));
+    out.extend((1..=comp.layers.len()).map(|l| format!("/composition/layers/{l}")));
+    out
+}
+
+/// The chains of `owners` as they are now.
+pub fn capture_chains(comp: &Composition, sel: &Selection, owners: &[String]) -> Vec<CueChain> {
+    owners
+        .iter()
+        .filter_map(|o| {
+            let t = control::fx_target(o, sel).filter(|t| !matches!(t, FxTarget::Clip(..)))?;
+            Some(CueChain {
+                owner: o.clone(),
+                effects: comp.effects(t).cloned().unwrap_or_default(),
+            })
+        })
+        .collect()
+}
+
+/// Put the stored chains back: each owner gets the stored effects in the
+/// stored order. An effect still there (same id, else the same name) is
+/// kept as it is, so its values can glide; one that was removed comes back
+/// from the cue (with fresh ids); effects the cue doesn't have go.
+pub fn apply_chains(comp: &mut Composition, sel: &Selection, chains: &[CueChain]) {
+    for chain in chains {
+        let Some(t) = control::fx_target(&chain.owner, sel).filter(|t| !matches!(t, FxTarget::Clip(..))) else {
+            continue;
+        };
+        let Some(current) = comp.effects_mut(t) else { continue };
+        let mut current: Vec<Option<VideoEffect>> = std::mem::take(current).into_iter().map(Some).collect();
+        let mut picked: Vec<Option<VideoEffect>> = vec![None; chain.effects.len()];
+        // By id first, so a same-named effect can't take another's place.
+        for (i, e) in chain.effects.iter().enumerate() {
+            if let Some(c) = current.iter_mut().find(|c| c.as_ref().is_some_and(|c| c.id == e.id)) {
+                picked[i] = c.take();
+            }
+        }
+        for (i, e) in chain.effects.iter().enumerate() {
+            if picked[i].is_some() {
+                continue;
+            }
+            if let Some(c) = current
+                .iter_mut()
+                .find(|c| c.as_ref().is_some_and(|c| c.name == e.name))
+            {
+                picked[i] = c.take();
+            }
+        }
+        let fresh: Vec<VideoEffect> = picked
+            .into_iter()
+            .zip(&chain.effects)
+            .map(|(p, e)| p.unwrap_or_else(|| crate::defaults::with_fresh_ids(e, &mut comp.ids)))
+            .collect();
+        if let Some(c) = comp.effects_mut(t) {
+            *c = fresh;
+        }
+        // Layer chains always start with their Transform.
+        let _ = comp.effects_mut(t);
     }
 }
 
@@ -231,7 +353,8 @@ impl CueList {
 /// recalling the cue turns the effect back on (or off) as it was, even when
 /// it was bypassed by hand since.
 pub fn capture(comp: &mut Composition, sel: &Selection, addresses: &[String]) -> Vec<CueEntry> {
-    let addresses = with_effect_bypass(addresses);
+    let addresses: Vec<String> = addresses.iter().filter(|a| !is_chain_key(a)).cloned().collect();
+    let addresses = with_effect_bypass(&addresses);
     // One read per owner, not per address (a base look reads thousands).
     control::read_many(comp, sel, &addresses)
         .into_iter()
@@ -284,9 +407,20 @@ fn canvas_size(address: &str) -> bool {
     address.ends_with("/video/width") || address.ends_with("/video/height")
 }
 
+/// Key [`edit_values`] gives an owner's effect chain (the effects' ids, in
+/// order), so adding, removing or moving an effect counts as an edit.
+fn chain_key(owner: &str) -> String {
+    format!("{owner}/video/effects")
+}
+
+fn is_chain_key(address: &str) -> bool {
+    address.ends_with("/video/effects")
+}
+
 /// Parameter values as edits see them (no animated values, play positions,
 /// selection: see [`crate::history::undo_json`]), by control address.
-/// Only the value itself counts (`value` / `index`).
+/// Only the value itself counts (`value` / `index`). The effect chains of
+/// the composition, groups and layers are in too ([`chain_key`]).
 pub fn edit_values(comp: &Composition) -> HashMap<String, serde_json::Value> {
     let mut v = crate::history::undo_json(comp);
     if let Some(m) = v.as_object_mut() {
@@ -302,6 +436,14 @@ pub fn edit_values(comp: &Composition) -> HashMap<String, serde_json::Value> {
             out.insert(path, key);
         }
     });
+    for owner in all_owners(comp) {
+        if let Some(t) = control::fx_target(&owner, &Selection::default()) {
+            let ids: Vec<_> = comp
+                .effects(t)
+                .map_or_else(Vec::new, |c| c.iter().map(|e| e.id).collect());
+            out.insert(chain_key(&owner), serde_json::json!(ids));
+        }
+    }
     out
 }
 
@@ -323,12 +465,17 @@ pub fn base_look(comp: &mut Composition, sel: &Selection) -> Vec<CueEntry> {
     capture(comp, sel, &addresses)
 }
 
+/// The effect chains a base look stores (composition, groups, layers).
+pub fn base_look_chains(comp: &Composition, sel: &Selection) -> Vec<CueChain> {
+    capture_chains(comp, sel, &all_owners(comp))
+}
+
 /// The addresses [`base_look`] stores, sorted (the slow part: it reads every
 /// value, so the app runs it on a worker).
 pub fn base_look_addresses(comp: &Composition) -> Vec<String> {
     let mut addresses: Vec<String> = edit_values(comp)
         .into_keys()
-        .filter(|a| !a.contains("/clips/"))
+        .filter(|a| !a.contains("/clips/") && !is_chain_key(a))
         .collect();
     addresses.sort();
     addresses
@@ -352,6 +499,7 @@ impl Fade {
         let mut glides = Vec::new();
         let mut now = Vec::new();
         let secs = cue.fade.clamp(0.0, MAX_FADE_SECS);
+        apply_chains(comp, sel, &cue.chains);
         let addresses: Vec<String> = cue.values.iter().map(|e| e.address.clone()).collect();
         let current = control::read_many(comp, sel, &addresses);
         for (e, cur) in cue.values.iter().zip(current) {
@@ -469,6 +617,111 @@ mod tests {
         let l: CueList = serde_json::from_str(r#"{"cues": [], "next_id": 3}"#).unwrap();
         assert_eq!(l.auto, AutoPlay::default());
         assert_eq!(l.auto.bars, 4);
+    }
+
+    #[test]
+    fn chain_owners_of_effect_addresses() {
+        assert_eq!(
+            chain_owner("/composition/layergroups/1/video/effects/blur/params/blur").as_deref(),
+            Some("/composition/layergroups/1")
+        );
+        assert_eq!(
+            chain_owner("/composition/video/effects").as_deref(),
+            Some("/composition")
+        );
+        assert_eq!(
+            chain_owner("/composition/layers/2/clips/1/video/effects/blur/bypassed"),
+            None
+        );
+        assert_eq!(chain_owner("/composition/layers/2/video/opacity"), None);
+        assert_eq!(chain_owner("/composition/layers/2/video/effectsx"), None);
+    }
+
+    /// Each cue keeps its own group effects: an effect added while one cue
+    /// records isn't in the others, and removing it leaves the cue that has it.
+    #[test]
+    fn cues_keep_their_own_effect_chain() {
+        let sel = Selection::default();
+        let mut c = comp();
+        c.new_group(&[0, 1], "G");
+        let g = FxTarget::Group(0);
+        c.add_effect(g, "Blur", None).unwrap();
+        let blur = "/composition/layergroups/1/video/effects/blur/params/blur".to_string();
+        // Cue A records the blur at 0.25 (what REC does after an edit).
+        let before = edit_values(&c);
+        control::apply(&mut c, &sel, &blur, &Value::Float(0.25));
+        let after = edit_values(&c);
+        let addrs = changed(&before, &after);
+        let mut a = ShowCue {
+            values: capture(&mut c, &sel, &addrs),
+            chains: capture_chains(&c, &sel, &chain_owners(&addrs)),
+            fade: 0.0,
+            ..Default::default()
+        };
+        assert_eq!(a.chains.len(), 1);
+        assert!(a.values.iter().all(|e| !is_chain_key(&e.address)));
+        // Cue B: the blur removed, a tint added.
+        c.remove_effect(g, 0);
+        let before = edit_values(&c);
+        c.add_effect(g, "Tint", None).unwrap();
+        let addrs = changed(&before, &edit_values(&c));
+        assert!(addrs.contains(&"/composition/layergroups/1/video/effects".to_string()));
+        let b = ShowCue {
+            values: capture(&mut c, &sel, &addrs),
+            chains: capture_chains(&c, &sel, &chain_owners(&addrs)),
+            fade: 0.0,
+            ..Default::default()
+        };
+        let names = |c: &Composition| c.effects(g).unwrap().iter().map(|e| e.name.clone()).collect::<Vec<_>>();
+        Fade::start(&mut c, &sel, &a);
+        assert_eq!(names(&c), ["Blur"], "the blur is back, the tint gone");
+        assert_eq!(control::read(&mut c, &sel, &blur), Some(Value::Float(0.25)));
+        Fade::start(&mut c, &sel, &b);
+        assert_eq!(names(&c), ["Tint"]);
+        Fade::start(&mut c, &sel, &a);
+        let blur_id = c.effects(g).unwrap()[0].id;
+        Fade::start(&mut c, &sel, &a);
+        assert_eq!(c.effects(g).unwrap()[0].id, blur_id, "a second recall keeps the effect");
+        // Pruning: values of an effect no longer in the chain leave the cue.
+        a.prune_effect_values("/composition/layergroups/1", |_| false);
+        assert!(!a.values.iter().any(|e| e.address.contains("/effects/")));
+    }
+
+    #[test]
+    fn a_base_look_brings_back_every_chain() {
+        let sel = Selection::default();
+        let mut c = comp();
+        c.add_effect(FxTarget::Layer(1), "Blur", None).unwrap();
+        c.add_effect(FxTarget::Composition, "Tint", None).unwrap();
+        let look = ShowCue {
+            values: base_look(&mut c, &sel),
+            chains: base_look_chains(&c, &sel),
+            fade: 0.0,
+            ..Default::default()
+        };
+        let layer_before = c.effects(FxTarget::Layer(1)).unwrap().clone();
+        c.remove_effect(FxTarget::Layer(1), 1);
+        c.remove_effect(FxTarget::Composition, 0);
+        c.add_effect(FxTarget::Layer(0), "Kaleidoscope", None).unwrap();
+        Fade::start(&mut c, &sel, &look);
+        let names = |t| c.effects(t).unwrap().iter().map(|e| e.name.clone()).collect::<Vec<_>>();
+        assert_eq!(
+            names(FxTarget::Layer(1)),
+            layer_before.iter().map(|e| e.name.clone()).collect::<Vec<_>>()
+        );
+        assert_eq!(names(FxTarget::Composition), ["Tint"]);
+        assert_eq!(
+            names(FxTarget::Layer(0)),
+            ["Transform"],
+            "the kaleidoscope wasn't in the look"
+        );
+    }
+
+    #[test]
+    fn cues_without_chains_load_and_stay_small() {
+        let cue: ShowCue = serde_json::from_str(r#"{"id": 1, "name": "Old", "values": []}"#).unwrap();
+        assert!(cue.chains.is_empty());
+        assert!(!serde_json::to_string(&cue).unwrap().contains("chains"));
     }
 
     const OPACITY: &str = "/composition/layers/1/video/opacity";

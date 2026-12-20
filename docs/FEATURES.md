@@ -190,7 +190,9 @@ Status words used below:
   parameters, effects, layers, outputs, cue points, parameter cues,
   snapshots and undo. See [mcp.md](mcp.md). *stable*
 - **Parameter cues**: a cue stores a look (values of any parameters) and
-  recalls it with a fade and a curve. "REC" records your edits into a cue,
+  recalls it with a fade and a curve. A cue that recorded effect values of
+  the composition, a group or a layer also keeps that effect chain, so
+  effects added or removed later come and go with the cue. "REC" records your edits into a cue,
   and "Base look" captures the whole look at once. Next and Back step through
   the cue list from the Parameter Cues panel, MIDI, keys, gamepad, OSC, REST
   or MCP. "AUTO" recalls the cues by itself every few bars, in order, in reverse or at
