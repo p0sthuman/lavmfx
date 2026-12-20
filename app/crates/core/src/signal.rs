@@ -16,6 +16,7 @@
 //! that doesn't exist, outputs 0 and reports why ([`SignalNode::error`]).
 
 pub mod expr;
+pub mod inputs;
 
 use serde::{Deserialize, Serialize};
 
