@@ -280,6 +280,8 @@ pub struct LavmfxApp {
     beat_now: bool,
     /// Signal bus outputs this frame (stepped before the parameter drive).
     pub(crate) signal_frame: lavmfx_core::signal::SignalFrame,
+    /// What each signal link last saw ([`lavmfx_core::signal::links`]).
+    pub(crate) link_run: lavmfx_core::signal::links::LinkRun,
     /// Event parameters pressed since the last frame ([`lavmfx_core::trigger`]),
     /// read once here for the signal bus and Slice Chase.
     pub(crate) fired: Vec<lavmfx_core::Id>,
@@ -455,6 +457,7 @@ impl LavmfxApp {
             beat_seen: 0,
             beat_now: false,
             signal_frame: Default::default(),
+            link_run: Default::default(),
             fired: Vec::new(),
             tapped: Vec::new(),
             beat_launch: Vec::new(),
@@ -5407,6 +5410,7 @@ impl eframe::App for LavmfxApp {
             fired: &self.fired,
             params: &self.tapped,
         });
+        self.tick_signal_links();
         let taps = lavmfx_core::signal::Taps::new(self.comp.signals.param_sources());
         self.comp.drive(&lavmfx_core::drive::DriveFrame {
             dt: self.last_dt,
@@ -5512,10 +5516,11 @@ impl eframe::App for LavmfxApp {
         self.grid_view = egui::Rect::NOTHING; // set again if the grid is drawn
         self.preview_fx_keep = false;
         prof::mark("menu/toolbar/status");
-        signals_ui::publish(ui.ctx(), &self.comp.signals);
+        signals_ui::publish(ui.ctx(), &self.comp.signals, &self.comp.signal_links);
         self.bin_drops.new_frame();
         egui::CentralPanel::no_frame().show(ui, |ui| dock::show(self, ui));
         self.loop_parameter_request(&ctx);
+        self.signal_link_edits(&ctx);
         prof::mark("dock panels");
         // A click anywhere but the auditioned browser item / the FX toggle
         // switches the Preview Monitor effect off.

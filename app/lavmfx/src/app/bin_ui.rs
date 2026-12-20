@@ -415,25 +415,39 @@ impl LavmfxApp {
             } else {
                 format!("Layers: {}", names.join(", "))
             };
-            ui.menu_button(label, |ui| {
-                ui.label(RichText::new("Plays on").weak());
-                for (id, name) in layers.iter().rev() {
-                    let mut on = bin.targets.contains(id);
-                    if ui.checkbox(&mut on, name).clicked() {
-                        acts.push(Act::ToggleTarget(*id));
+            let addr = bin_address(n);
+            let link = |ui: &egui::Ui, r: &egui::Response, seg: &str, mode| {
+                let a = format!("{addr}/{seg}");
+                learn_target(ui, r.rect, LearnTarget::Address(a.clone()));
+                super::signals_ui::address_link(ui, r, &a, mode);
+            };
+            use lavmfx_core::signal::links::LinkMode::{Follow, Press};
+            let r = ui
+                .menu_button(label, |ui| {
+                    ui.label(RichText::new("Plays on").weak());
+                    for (k, (id, name)) in layers.iter().enumerate().rev() {
+                        let mut on = bin.targets.contains(id);
+                        let r = ui.checkbox(&mut on, name);
+                        link(ui, &r, &format!("layers/{}", k + 1), Follow);
+                        if r.clicked() {
+                            acts.push(Act::ToggleTarget(*id));
+                        }
                     }
-                }
-                if bin.voice == Voice::Selected {
-                    ui.label(
-                        RichText::new("Voice Selected plays on the selected layer")
-                            .small()
-                            .weak(),
-                    );
-                }
-            })
-            .response
-            .on_hover_text("The layers this bin plays on (with no layer ticked: the selected layer)");
-            egui::ComboBox::from_id_salt(("bin-voice", n))
+                    if bin.voice == Voice::Selected {
+                        ui.label(
+                            RichText::new("Voice Selected plays on the selected layer")
+                                .small()
+                                .weak(),
+                        );
+                    }
+                })
+                .response
+                .on_hover_text(
+                    "The layers this bin plays on (with no layer ticked: the selected layer). \
+                 MIDI / OSC / a signal pick one layer (…/layer)",
+                );
+            link(ui, &r, "layer", Follow);
+            let r = egui::ComboBox::from_id_salt(("bin-voice", n))
                 .selected_text(format!("Voice: {}", bin.voice.name()))
                 .width(110.0)
                 .show_ui(ui, |ui| {
@@ -452,9 +466,11 @@ impl LavmfxApp {
                             acts.push(Act::Voice(v));
                         }
                     }
-                });
+                })
+                .response;
+            link(ui, &r, "voice", Follow);
             let comp_snap = self.comp.clipbeatsnap.value.clone();
-            egui::ComboBox::from_id_salt(("bin-quantise", n))
+            let r = egui::ComboBox::from_id_salt(("bin-quantise", n))
                 .selected_text(format!("Trigger: {}", trigger_name(&bin.quantise, &comp_snap)))
                 .width(150.0)
                 .show_ui(ui, |ui| {
@@ -472,6 +488,7 @@ impl LavmfxApp {
                     "When a launch starts: at once, or on the next beat boundary \
                      (Composition: the composition's Clip Beat Snap)",
                 );
+            link(ui, &r, "trigger", Follow);
             for (text, act, hover, seg) in [
                 (
                     "<",
@@ -483,28 +500,26 @@ impl LavmfxApp {
                 ("?", Act::Random, "Play a random clip of the page", "connectrandomclip"),
             ] {
                 let r = ui.button(text).on_hover_text(hover);
-                learn_target(ui, r.rect, LearnTarget::Address(format!("{}/{seg}", bin_address(n))));
+                link(ui, &r, seg, Press);
                 if r.clicked() {
                     acts.push(act);
                 }
             }
             let mut eject = bin.auto_eject;
-            if ui
+            let r = ui
                 .checkbox(&mut eject, "Auto-eject")
-                .on_hover_text("Take a clip off its layer once it has played through")
-                .changed()
-            {
+                .on_hover_text("Take a clip off its layer once it has played through");
+            link(ui, &r, "autoeject", Follow);
+            if r.changed() {
                 acts.push(Act::AutoEject(eject));
             }
             let mut preload = bin.preload;
-            if ui
-                .checkbox(&mut preload, "Preload")
-                .on_hover_text(format!(
-                    "Keep the files of the shown page open (the first {}), so launches start at once",
-                    lavmfx_core::bin::MAX_PRELOAD
-                ))
-                .changed()
-            {
+            let r = ui.checkbox(&mut preload, "Preload").on_hover_text(format!(
+                "Keep the files of the shown page open (the first {}), so launches start at once",
+                lavmfx_core::bin::MAX_PRELOAD
+            ));
+            link(ui, &r, "preload", Follow);
+            if r.changed() {
                 acts.push(Act::Preload(preload));
             }
         });

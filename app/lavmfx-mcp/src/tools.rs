@@ -469,7 +469,10 @@ fn tools() -> Vec<Tool> {
                 time), restart: true, record: signal name (one cycle of it becomes the curve; null stops);\n\
                 bind {address (a range parameter, or a colour parameter with a colour track), signal, combine? (Last Changed, Add, Multiply, Max, Min), \
                 transform? {invert, lo, hi (0..1 of the parameter's range the signal covers), steps, smooth \
-                (seconds), deadband, formula (parameter units: $VAL, $MIN, $MAX)}} → {inputs};\n\
+                (seconds), deadband, formula (parameter units: $VAL, $MIN, $MAX)}} → {inputs}; \
+                any other address (a command or switch, e.g. '/composition/bins/1/connectnextclip', \
+                '/composition/bins/1/autoeject', a layer's bypassed) gets a link: mode? (press: pressed each \
+                time the signal rises through 0.5; follow, default: its value sent when it changes) → {link};\n\
                 unbind {address, signal? (none = all)}.\n\
                 Formulas: + - * / % ^, comparisons, and / or / not, a ? b : c, min max avg clamp mix step pow \
                 abs sqrt sin cos tan exp log floor ceil round fract sign, pi, $BEATS, $TEMPO, other signals by \

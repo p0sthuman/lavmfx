@@ -13,6 +13,7 @@ use eframe::egui::{self, RichText, vec2};
 use lavmfx_core::Id;
 use lavmfx_core::signal::inputs::{Combine, Transform};
 use lavmfx_core::signal::lfo::{self, Lfo, LoopMode, Unit, Wave};
+use lavmfx_core::signal::links::{LinkMode, SignalLink};
 use lavmfx_core::signal::looper::{self, Looper, Quantise, Source as LoopSource, State as LoopState};
 use lavmfx_core::signal::seq::{self, Advance, Sequencer, TrackKind};
 use lavmfx_core::signal::{NodeKind, Signals};
@@ -36,12 +37,37 @@ pub struct SignalInfo {
 #[derive(Clone, Default)]
 struct Registry(Arc<Vec<SignalInfo>>);
 
+/// The composition's signal links, for widgets to show.
+#[derive(Clone, Default)]
+struct LinkRegistry(Arc<Vec<SignalLink>>);
+
+/// Link edits widgets ask for; the app makes them after the panels.
+#[derive(Clone, Default)]
+struct LinkEdits(Vec<LinkEdit>);
+
+#[derive(Clone)]
+enum LinkEdit {
+    Link(Id, String, LinkMode),
+    Unlink(String, Option<Id>),
+}
+
+fn link_registry_id() -> egui::Id {
+    egui::Id::unique("lavmfx-signal-links")
+}
+
+fn link_edits_id() -> egui::Id {
+    egui::Id::unique("lavmfx-signal-link-edits")
+}
+
 fn registry_id() -> egui::Id {
     egui::Id::unique("lavmfx-signal-registry")
 }
 
-/// Once a frame, before the panels: the signals parameter rows can show.
-pub fn publish(ctx: &egui::Context, s: &Signals) {
+/// Once a frame, before the panels: the signals parameter rows can show,
+/// and the links buttons and switches show.
+pub fn publish(ctx: &egui::Context, s: &Signals, links: &[SignalLink]) {
+    let links = LinkRegistry(Arc::new(links.to_vec()));
+    ctx.data_mut(|d| d.insert_temp(link_registry_id(), links));
     // Nodes and sequencer tracks: each track is a signal of its own.
     let list: Vec<SignalInfo> = s
         .outputs()
@@ -88,6 +114,71 @@ pub fn row_drop(ui: &egui::Ui, rect: egui::Rect, p: &mut lavmfx_core::RangeParam
     {
         bind(p, d.0);
     }
+}
+
+/// A button, switch or list of options with a control address as a
+/// signal drop target: a dragged signal links to `address` on release
+/// (`Press`: pressed on each rise; `Follow`: its value sets it). A linked
+/// widget gets an accent line under it, and its right-click menu unlinks.
+pub fn address_link(ui: &egui::Ui, r: &egui::Response, address: &str, mode: LinkMode) {
+    let ctx = ui.ctx();
+    let pal = theme::pal(ui);
+    let rect = r.rect;
+    if egui::DragAndDrop::has_payload_of_type::<SignalDrag>(ctx)
+        && ctx.pointer_hover_pos().is_some_and(|q| rect.contains(q))
+        && ui.clip_rect().intersects(rect)
+    {
+        ui.painter().rect_stroke(
+            rect.expand(1.0),
+            2.0,
+            egui::Stroke::new(1.5, pal.drop),
+            egui::StrokeKind::Inside,
+        );
+        if ui.input(|i| i.pointer.any_released())
+            && let Some(d) = super::effects_ui::take::<SignalDrag>(ctx)
+        {
+            push_link_edit(ctx, LinkEdit::Link(d.0, address.to_owned(), mode));
+        }
+    }
+    let links = ctx.data(|d| d.get_temp::<LinkRegistry>(link_registry_id()).unwrap_or_default().0);
+    let mine: Vec<Id> = links
+        .iter()
+        .filter(|l| l.address == address)
+        .map(|l| l.signal)
+        .collect();
+    if mine.is_empty() {
+        return;
+    }
+    let y = rect.bottom() + 1.0;
+    ui.painter().line_segment(
+        [egui::pos2(rect.left() + 2.0, y), egui::pos2(rect.right() - 2.0, y)],
+        egui::Stroke::new(2.0, pal.accent),
+    );
+    let list = registry(ctx);
+    let name = |id: Id| {
+        list.iter()
+            .find(|s| s.id == id)
+            .map_or("(deleted)".to_owned(), |s| s.name.clone())
+    };
+    let names: Vec<String> = mine.iter().map(|&id| name(id)).collect();
+    let what = match mode {
+        LinkMode::Press => "pressed when it rises",
+        LinkMode::Follow => "follows it",
+    };
+    r.clone()
+        .on_hover_text(format!("← {} ({what}; right-click: unlink)", names.join(", ")));
+    r.context_menu(|ui| {
+        for (id, n) in mine.iter().zip(&names) {
+            if ui.button(format!("Unlink {n}")).clicked() {
+                push_link_edit(ui.ctx(), LinkEdit::Unlink(address.to_owned(), Some(*id)));
+                ui.close();
+            }
+        }
+    });
+}
+
+fn push_link_edit(ctx: &egui::Context, e: LinkEdit) {
+    ctx.data_mut(|d| d.get_temp_mut_or_default::<LinkEdits>(link_edits_id()).0.push(e));
 }
 
 /// A colour parameter row as a drop target: a dragged colour track binds
@@ -820,6 +911,41 @@ impl LavmfxApp {
 }
 
 impl LavmfxApp {
+    /// After the panels: the link edits widgets asked for.
+    pub(super) fn signal_link_edits(&mut self, ctx: &egui::Context) {
+        let Some(LinkEdits(edits)) = ctx.data_mut(|d| d.remove_temp::<LinkEdits>(link_edits_id())) else {
+            return;
+        };
+        use lavmfx_core::signal::links;
+        for e in edits {
+            match e {
+                LinkEdit::Link(signal, address, mode) => {
+                    if links::link(&mut self.comp.signal_links, signal, &address, mode) {
+                        let name = self.comp.signals.name_of(signal).unwrap_or("signal").to_owned();
+                        self.status = format!("{name} → {address}");
+                    }
+                }
+                LinkEdit::Unlink(address, signal) => {
+                    links::unlink(&mut self.comp.signal_links, &address, signal);
+                }
+            }
+        }
+    }
+
+    /// Once a frame, after the signals: what the links send (a press or a
+    /// value), through the OSC / MIDI path. Not undo steps by themselves,
+    /// like a parameter a signal moves.
+    pub(super) fn tick_signal_links(&mut self) {
+        if self.comp.signal_links.is_empty() {
+            return;
+        }
+        let frame = &self.signal_frame;
+        let sends = self.link_run.step(&self.comp.signal_links, |id| frame.get(id));
+        for (address, v) in sends {
+            self.control_quiet(&address, v);
+        }
+    }
+
     /// After the panels: a parameter's "Loop this parameter" makes a
     /// looper recording it, binds the parameter to the looper and shows it
     /// in the Signal Editor.

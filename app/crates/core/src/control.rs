@@ -135,6 +135,65 @@ pub enum BinCmd {
     Page(usize),
     /// The next (1) / previous (-1) page.
     StepPage(isize),
+    /// Settings of the bin's bar (`voice`, `trigger`, `layer`, `layers/<n>`,
+    /// `autoeject`, `preload`), resolved against the bin as it is.
+    Voice(crate::bin::Voice),
+    /// A [`CLIP_BEAT_SNAP`](crate::defaults::CLIP_BEAT_SNAP) option.
+    Trigger(&'static str),
+    /// Play on these layers only (by id); none = the selected layer.
+    Targets(TargetSet),
+    /// Tick (or untick) one layer.
+    Target {
+        layer: crate::Id,
+        on: bool,
+    },
+    AutoEject(bool),
+    Preload(bool),
+}
+
+/// The bin's layers when one address sets them all: none (the selected
+/// layer) or one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TargetSet {
+    Selected,
+    Only(crate::Id),
+}
+
+/// One of `n` options picked by a value: a number from 1, a float 0..1 over
+/// them, a step or a press (the next / previous after `cur`, wrapping), or a
+/// name (`by_name`) or number as text.
+fn pick_option(n: usize, cur: usize, v: &Value, by_name: impl Fn(&str) -> Option<usize>) -> Option<usize> {
+    if n == 0 {
+        return None;
+    }
+    match v {
+        Value::Int(i) if *i >= 1 => Some((*i as usize - 1).min(n - 1)),
+        Value::Float(f) => Some(((f.clamp(0.0, 1.0) * n as f64) as usize).min(n - 1)),
+        Value::Step(d) if *d < 0.0 => Some((cur + n - 1) % n),
+        Value::Step(d) if *d > 0.0 => Some((cur + 1) % n),
+        Value::Trigger => Some((cur + 1) % n),
+        Value::Str(s) => match s.trim().parse::<usize>() {
+            Ok(i) => i.checked_sub(1).filter(|&i| i < n),
+            Err(_) => by_name(s),
+        },
+        _ => None,
+    }
+}
+
+/// A switch set by a value: on / off as given (a float from 0.5 is on), a
+/// press or step flips `cur`.
+fn switch_value(cur: bool, v: &Value) -> Option<bool> {
+    match v {
+        Value::Bool(b) => Some(*b),
+        Value::Int(i) => Some(*i != 0),
+        Value::Float(f) => Some(*f >= 0.5),
+        Value::Trigger | Value::Step(_) => Some(!cur),
+        Value::Str(s) => match norm(s).as_str() {
+            "on" | "true" | "1" => Some(true),
+            "off" | "false" | "0" => Some(false),
+            _ => None,
+        },
+    }
 }
 
 /// What a bin address lights on a controller (see [`bin_lamp`]).
@@ -226,6 +285,62 @@ fn bin_action(comp: &Composition, segs: &[&str], v: &Value) -> Option<Outcome> {
             Value::Trigger => out(Step(1)),
             _ => Outcome::Ignored,
         }),
+        ["voice"] => {
+            use crate::bin::Voice as V;
+            let cur = V::ALL.iter().position(|x| *x == bin.voice).unwrap_or(0);
+            let i = pick_option(V::ALL.len(), cur, v, |s| {
+                V::from_name(s).and_then(|x| V::ALL.iter().position(|y| *y == x))
+            });
+            Some(i.map_or(Outcome::Ignored, |i| out(BinCmd::Voice(V::ALL[i]))))
+        }
+        ["trigger" | "quantise"] => {
+            use crate::defaults::CLIP_BEAT_SNAP as OPTS;
+            let cur = OPTS.iter().position(|o| *o == bin.quantise).unwrap_or(0);
+            let i = pick_option(OPTS.len(), cur, v, |s| {
+                let s = match norm(s).as_str() {
+                    "immediately" => "none".to_owned(),
+                    "composition" => norm(OPTS[0]),
+                    n => n.to_owned(),
+                };
+                OPTS.iter().position(|o| norm(o) == s)
+            });
+            Some(i.map_or(Outcome::Ignored, |i| out(BinCmd::Trigger(OPTS[i]))))
+        }
+        // One layer to play on (0 / "selected": the selected layer), or a
+        // float over "selected" and each layer, a press: the next of those.
+        ["layer"] => {
+            let ids: Vec<crate::Id> = comp.layers.iter().map(|l| l.id).collect();
+            let cur = match bin.targets.as_slice() {
+                [one] => ids.iter().position(|i| i == one).map_or(0, |k| k + 1),
+                _ => 0,
+            };
+            let pick = match v {
+                Value::Int(0) => Some(0),
+                Value::Int(i) if *i >= 1 => Some((*i as usize).min(ids.len())),
+                Value::Str(s) if norm(s) == "selected" => Some(0),
+                Value::Str(s) => match s.trim().parse::<usize>() {
+                    Ok(i) => Some(i.min(ids.len())),
+                    Err(_) => comp
+                        .layers
+                        .iter()
+                        .position(|l| norm(&l.name.value) == norm(s))
+                        .map(|k| k + 1),
+                },
+                _ => pick_option(ids.len() + 1, cur, v, |_| None),
+            };
+            Some(match pick {
+                Some(0) => out(Targets(TargetSet::Selected)),
+                Some(k) => out(Targets(TargetSet::Only(ids[k - 1]))),
+                None => Outcome::Ignored,
+            })
+        }
+        ["layers", n] => {
+            let layer = comp.layers.get(index(n)?)?.id;
+            let cur = bin.targets.contains(&layer);
+            Some(switch_value(cur, v).map_or(Outcome::Ignored, |on| out(Target { layer, on })))
+        }
+        ["autoeject"] => Some(switch_value(bin.auto_eject, v).map_or(Outcome::Ignored, |on| out(AutoEject(on)))),
+        ["preload"] => Some(switch_value(bin.preload, v).map_or(Outcome::Ignored, |on| out(Preload(on)))),
         ["page"] => Some(match *v {
             Value::Str(ref s) => {
                 let page = match s.trim().parse::<usize>() {
@@ -1335,6 +1450,61 @@ mod tests {
     }
 
     /// `/composition/bins/<b>/…`: by number or name, presses, values, lamps.
+    #[test]
+    fn bin_bar_addresses() {
+        use crate::bin::Voice as V;
+        use BinCmd::*;
+        let mut c = Composition::new("T", 3, 1);
+        let id = c.add_bin("Bin 1");
+        let layers: Vec<crate::Id> = c.layers.iter().map(|l| l.id).collect();
+        c.bin_mut(id).unwrap().voice = V::Mono;
+        c.bin_mut(id).unwrap().auto_eject = true;
+        let s = Selection::default();
+        let mut go = |a: &str, v: Value| apply(&mut c, &s, &format!("/composition/bins/1/{a}"), &v);
+        let bin = |cmd| Outcome::Action(Action::Bin { bin: id, cmd });
+        // Voice: press = next after Mono, float sweeps, number, name.
+        assert_eq!(go("voice", Value::Trigger), bin(Voice(V::Cycle)));
+        assert_eq!(go("voice", Value::Step(-1.0)), bin(Voice(V::Selected)));
+        assert_eq!(go("voice", Value::Float(0.99)), bin(Voice(V::Poly)));
+        assert_eq!(go("voice", Value::Int(1)), bin(Voice(V::Selected)));
+        assert_eq!(go("voice", Value::Str("poly".into())), bin(Voice(V::Poly)));
+        assert_eq!(go("voice", Value::Bool(true)), Outcome::Ignored);
+        // Trigger: the Beat Snap options; Immediately = None.
+        assert_eq!(go("trigger", Value::Trigger), bin(Trigger("None")));
+        assert_eq!(go("trigger", Value::Str("Immediately".into())), bin(Trigger("None")));
+        assert_eq!(go("trigger", Value::Str("1 bar".into())), bin(Trigger("1 Bar")));
+        assert_eq!(go("trigger", Value::Float(0.0)), bin(Trigger("Composition Determined")));
+        // Layer: one layer, 0 = selected; a press walks selected → 1 → 2 → 3.
+        assert_eq!(go("layer", Value::Int(2)), bin(Targets(TargetSet::Only(layers[1]))));
+        assert_eq!(go("layer", Value::Int(0)), bin(Targets(TargetSet::Selected)));
+        assert_eq!(go("layer", Value::Trigger), bin(Targets(TargetSet::Only(layers[0]))));
+        assert_eq!(go("layer", Value::Float(1.0)), bin(Targets(TargetSet::Only(layers[2]))));
+        assert_eq!(
+            go("layer", Value::Str("selected".into())),
+            bin(Targets(TargetSet::Selected))
+        );
+        // Layer ticks and switches: a press flips, a value sets.
+        assert_eq!(
+            go("layers/3", Value::Trigger),
+            bin(Target {
+                layer: layers[2],
+                on: true
+            })
+        );
+        assert_eq!(
+            go("layers/3", Value::Float(0.2)),
+            bin(Target {
+                layer: layers[2],
+                on: false
+            })
+        );
+        assert_eq!(go("layers/9", Value::Trigger), Outcome::Unknown);
+        assert_eq!(go("autoeject", Value::Trigger), bin(AutoEject(false)), "it was on");
+        assert_eq!(go("autoeject", Value::Float(0.7)), bin(AutoEject(true)));
+        assert_eq!(go("preload", Value::Trigger), bin(Preload(true)));
+        assert_eq!(go("preload", Value::Str("off".into())), bin(Preload(false)));
+    }
+
     #[test]
     fn bin_addresses() {
         use BinCmd::*;

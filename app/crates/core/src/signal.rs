@@ -33,6 +33,7 @@ pub mod api;
 pub mod expr;
 pub mod inputs;
 pub mod lfo;
+pub mod links;
 pub mod looper;
 pub mod seq;
 

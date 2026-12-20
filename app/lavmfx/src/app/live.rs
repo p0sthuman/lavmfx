@@ -304,6 +304,14 @@ impl LavmfxApp {
 
     /// Send `v` to a control address (keyboard, OSC, MIDI, REST all end here).
     pub(crate) fn control(&mut self, address: &str, v: Value) -> Outcome {
+        let out = self.control_quiet(address, v);
+        self.history_poke = Some(Instant::now());
+        out
+    }
+
+    /// [`control`](Self::control) without asking for an undo step (signal
+    /// links: a signal moving things isn't an edit).
+    pub(crate) fn control_quiet(&mut self, address: &str, v: Value) -> Outcome {
         let sel = self.control_selection();
         let out = control::apply(&mut self.comp, &sel, address, &v);
         log::debug!("control {address} {v:?} → {out:?}");
@@ -317,7 +325,6 @@ impl LavmfxApp {
             }
             _ => {}
         }
-        self.history_poke = Some(Instant::now());
         out
     }
 
