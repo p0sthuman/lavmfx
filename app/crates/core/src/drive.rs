@@ -163,7 +163,7 @@ pub struct Drive {
 
 /// What a param's drive can read this frame.
 #[derive(Debug, Clone, Copy, Default)]
-pub struct Inputs {
+pub struct Inputs<'a> {
     /// Seconds since the last frame.
     pub dt: f64,
     /// Composition beats (clock).
@@ -186,6 +186,9 @@ pub struct Inputs {
     pub layer: Spectrum,
     /// A beat was detected on the audio input since the last frame.
     pub beat: bool,
+    /// Signal bus outputs (for params with bound inputs); `None` leaves
+    /// bound params as they are (renders, tests).
+    pub signals: Option<&'a crate::signal::SignalFrame>,
 }
 
 impl Drive {
@@ -362,7 +365,7 @@ impl RangeParam {
         }
     }
 
-    /// Apply the drive for this frame.
+    /// Apply the drive, then the bound inputs, for this frame.
     pub fn drive_step(&mut self, i: &Inputs) {
         if let Some(d) = &mut self.drive
             && d.step(i).is_some()
@@ -370,6 +373,17 @@ impl RangeParam {
             let v = d.value();
             self.set(v);
         }
+        if let Some(inp) = &mut self.inputs
+            && inp.is_active()
+        {
+            let v = inp.apply(self.min, self.max, self.value, i);
+            self.set(v);
+        }
+    }
+
+    /// Has enabled bound inputs (its value moves by itself).
+    pub fn has_inputs(&self) -> bool {
+        self.inputs.as_ref().is_some_and(|i| i.is_active())
     }
 }
 
@@ -552,7 +566,7 @@ fn links(dash: &ParameterCollection) -> [f64; LINKS] {
 
 /// Per-frame inputs from the app.
 #[derive(Debug, Clone)]
-pub struct DriveFrame {
+pub struct DriveFrame<'a> {
     pub dt: f64,
     pub beats: f64,
     /// Transition progress per layer (0 when idle).
@@ -567,9 +581,11 @@ pub struct DriveFrame {
     pub layers: Vec<Spectrum>,
     /// A beat was detected on the audio input since the last frame.
     pub beat: bool,
+    /// Signal bus outputs this frame.
+    pub signals: Option<&'a crate::signal::SignalFrame>,
 }
 
-impl Default for DriveFrame {
+impl Default for DriveFrame<'_> {
     fn default() -> Self {
         Self {
             dt: 0.0,
@@ -580,6 +596,7 @@ impl Default for DriveFrame {
             composition: fft::SILENT,
             layers: Vec::new(),
             beat: false,
+            signals: None,
         }
     }
 }
@@ -619,6 +636,7 @@ impl Composition {
             external: f.external,
             external_channels: f.external_channels,
             beat: f.beat,
+            signals: f.signals,
             composition: f.composition,
             layer: f.composition,
             ..Default::default()

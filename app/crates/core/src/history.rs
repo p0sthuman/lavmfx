@@ -150,10 +150,16 @@ fn strip(v: &mut J) {
             ] {
                 m.remove(k);
             }
+            // Animated values move without an edit: a drive, or enabled
+            // bound signals.
             let driven = m
                 .get("drive")
                 .and_then(|d| d.get("source"))
-                .is_some_and(|s| s.as_str() != Some("Basic"));
+                .is_some_and(|s| s.as_str() != Some("Basic"))
+                || m.get("inputs")
+                    .and_then(|i| i.get("bindings"))
+                    .and_then(J::as_array)
+                    .is_some_and(|b| b.iter().any(|b| b.get("enabled") != Some(&J::Bool(false))));
             if driven {
                 m.remove("value");
             }

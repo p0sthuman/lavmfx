@@ -5163,6 +5163,7 @@ impl eframe::App for LavmfxApp {
             composition: gate(&self.audio.composition()),
             layers: self.audio.layers(self.comp.layers.len()).iter().map(gate).collect(),
             beat: self.beat_now,
+            signals: Some(&self.signal_frame),
         });
         prof::mark("drive");
         self.tick_playback();

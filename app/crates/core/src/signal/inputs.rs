@@ -1,0 +1,620 @@
+//! Parameter inputs: a range parameter can follow several signals at once.
+//!
+//! Each [`Binding`] reads one signal through its own [`Transform`] (curve,
+//! invert, steps, sub-range, formula, smoothing), giving a value in the
+//! parameter's units. [`Combine`] decides what the parameter shows:
+//!
+//! - **Last Changed** (default): whichever input moved most recently. The
+//!   parameter's *own* value counts as an input too: a hand on the slider,
+//!   an OSC / MIDI message, a cue recall or the parameter's drive (P menu).
+//!   It wins until a bound signal moves again.
+//! - **Add**: the own value plus each input's offset above the minimum.
+//! - **Multiply**: the own value scaled by each input (as 0..1 of the range).
+//! - **Max** / **Min**: the largest / smallest of the own value and the inputs.
+//!
+//! The own value is told apart from what this pass wrote by comparing with
+//! the last output, so no panel or protocol has to report its edits.
+
+use serde::{Deserialize, Serialize};
+
+use super::SignalFrame;
+use super::expr::{Env, Program};
+use crate::control::skip_runtime;
+use crate::drive::{Envelope, Inputs};
+use crate::id::Id;
+
+/// How a parameter's inputs combine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum Combine {
+    #[default]
+    LastChanged,
+    Add,
+    Multiply,
+    Max,
+    Min,
+}
+
+impl Combine {
+    pub const ALL: [(Combine, &'static str); 5] = [
+        (Combine::LastChanged, "Last Changed"),
+        (Combine::Add, "Add"),
+        (Combine::Multiply, "Multiply"),
+        (Combine::Max, "Max"),
+        (Combine::Min, "Min"),
+    ];
+
+    pub fn name(self) -> &'static str {
+        Self::ALL.iter().find(|(c, _)| *c == self).map_or("?", |(_, n)| n)
+    }
+}
+
+/// A parameter's bound signals (stored boxed on [`crate::RangeParam`]).
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ParamInputs {
+    pub bindings: Vec<Binding>,
+    pub combine: Combine,
+    #[serde(rename = "rt_state", skip_serializing_if = "skip_runtime")]
+    state: State,
+}
+
+/// What the last frame left (runtime).
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+struct State {
+    /// Value this pass wrote last frame.
+    last_out: Option<f64>,
+    /// The parameter's own value (hand, drive, OSC…) last frame.
+    own: Option<f64>,
+    /// Last Changed: binding index that moved last; `None` = the own value.
+    active: Option<usize>,
+}
+
+fn yes() -> bool {
+    true
+}
+
+/// One bound signal.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Binding {
+    /// Signal node id ([`super::SignalNode::id`]).
+    pub signal: Id,
+    #[serde(default = "yes")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub transform: Transform,
+    #[serde(default, rename = "rt", skip_serializing_if = "skip_runtime")]
+    rt: BindState,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+struct BindState {
+    /// Signal value taken last frame (after the dead band).
+    last_in: Option<f64>,
+    /// Output last frame (param units, after smoothing).
+    out: Option<f64>,
+}
+
+fn one() -> f64 {
+    1.0
+}
+
+/// How a signal becomes a parameter value. Applied in this order: curve,
+/// invert, steps, sub-range (→ parameter units), formula, smoothing.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Transform {
+    /// Shape 0..1 → 0..1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub curve: Option<Envelope>,
+    #[serde(default)]
+    pub invert: bool,
+    /// Quantise 0..1 to this many levels (0 or 1 = off).
+    #[serde(default)]
+    pub steps: u32,
+    /// Part of the parameter's range the signal's 0..1 covers.
+    #[serde(default)]
+    pub lo: f64,
+    #[serde(default = "one")]
+    pub hi: f64,
+    /// Formula in parameter units: `$VAL` is the value so far, `$MIN` /
+    /// `$MAX` the parameter's range (also `$BEATS $TEMPO $DT`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub formula: Option<String>,
+    /// Smoothing time constant, seconds (0 = off).
+    #[serde(default)]
+    pub smooth: f64,
+    /// Signal changes smaller than this (0..1) are ignored.
+    #[serde(default)]
+    pub deadband: f64,
+    #[serde(skip)]
+    compiled: Compiled,
+}
+
+impl Default for Transform {
+    fn default() -> Self {
+        Self {
+            curve: None,
+            invert: false,
+            steps: 0,
+            lo: 0.0,
+            hi: 1.0,
+            formula: None,
+            smooth: 0.0,
+            deadband: 0.0,
+            compiled: Compiled::default(),
+        }
+    }
+}
+
+/// The transform formula, compiled when its text changes (runtime; never
+/// part of equality).
+#[derive(Debug, Clone, Default)]
+struct Compiled(Option<(String, Option<Program>)>);
+
+impl PartialEq for Compiled {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Transform {
+    /// Can `formula` be used here? Binding formulas work in parameter units
+    /// and can't read other signals (make a Formula signal for that).
+    pub fn check_formula(formula: &str) -> Result<(), String> {
+        let p = Program::compile(formula).map_err(|e| e.to_string())?;
+        match p.refs().first() {
+            Some(r) => Err(format!(
+                "'{r}': an input's formula can't read signals (use $VAL, $MIN, $MAX), make a Formula signal for that"
+            )),
+            None => Ok(()),
+        }
+    }
+
+    /// The signal's value `s` in parameter units `min..max`, before smoothing.
+    fn map(&mut self, s: f64, min: f64, max: f64, i: &Inputs) -> f64 {
+        let mut u = s;
+        if let Some(c) = &self.curve {
+            u = c.eval(u.clamp(0.0, 1.0));
+        }
+        if self.invert {
+            u = 1.0 - u;
+        }
+        if self.steps >= 2 {
+            let n = (self.steps - 1) as f64;
+            u = (u.clamp(0.0, 1.0) * n).round() / n;
+        }
+        let u = self.lo + u * (self.hi - self.lo);
+        let mut v = min + u * (max - min);
+        if let Some(f) = &self.formula {
+            if self.compiled.0.as_ref().is_none_or(|(src, _)| src != f) {
+                let p = Program::compile(f).ok().filter(|p| p.refs().is_empty());
+                self.compiled.0 = Some((f.clone(), p));
+            }
+            if let Some((_, Some(p))) = &self.compiled.0 {
+                let env = Env {
+                    val: v,
+                    min,
+                    max,
+                    beats: i.beats,
+                    tempo: i.tempo,
+                    dt: i.dt,
+                };
+                v = p.eval(&env, &[]);
+            }
+        }
+        v
+    }
+}
+
+impl Binding {
+    pub fn new(signal: Id) -> Self {
+        Self {
+            signal,
+            enabled: true,
+            transform: Transform::default(),
+            rt: BindState::default(),
+        }
+    }
+
+    /// Output last frame, in parameter units (for the panel's meter).
+    pub fn last_out(&self) -> Option<f64> {
+        self.rt.out
+    }
+
+    /// This frame's output and whether it moved; `None` when the signal is
+    /// missing (deleted, or no frame yet).
+    fn step(&mut self, frame: &SignalFrame, min: f64, max: f64, i: &Inputs, eps: f64) -> Option<(f64, bool)> {
+        let mut s = frame.get(self.signal)?;
+        if let Some(last) = self.rt.last_in
+            && (s - last).abs() < self.transform.deadband
+        {
+            s = last;
+        }
+        self.rt.last_in = Some(s);
+        let target = self.transform.map(s, min, max, i);
+        let out = match self.rt.out {
+            Some(prev) if self.transform.smooth > 0.0 => {
+                let k = 1.0 - (-i.dt.max(0.0) / self.transform.smooth).exp();
+                prev + (target - prev) * k
+            }
+            _ => target,
+        };
+        let moved = self.rt.out.is_none_or(|prev| (out - prev).abs() > eps);
+        self.rt.out = Some(out);
+        Some((out, moved))
+    }
+}
+
+impl ParamInputs {
+    /// Inputs that take part (enabled bindings).
+    pub fn is_active(&self) -> bool {
+        self.bindings.iter().any(|b| b.enabled)
+    }
+
+    /// Binding index that sets the value now (Last Changed); `None` = the
+    /// parameter's own value.
+    pub fn active(&self) -> Option<usize> {
+        self.state.active
+    }
+
+    /// Bind `signal` (it takes over at once); `false` if it's bound already.
+    pub fn bind(&mut self, signal: Id) -> bool {
+        if self.bindings.iter().any(|b| b.signal == signal) {
+            return false;
+        }
+        self.bindings.push(Binding::new(signal));
+        true
+    }
+
+    /// The value for this frame. `value` is the parameter's value now: what
+    /// this pass wrote last frame unless something else (hand, OSC, drive…)
+    /// changed it since.
+    pub fn apply(&mut self, min: f64, max: f64, value: f64, i: &Inputs) -> f64 {
+        let Some(frame) = i.signals else {
+            return value;
+        };
+        let eps = (max - min).abs() * 1e-9 + 1e-12;
+        let st = self.state;
+        // The own value moved if it isn't what this pass wrote.
+        let touched = st.last_out.is_none_or(|o| (value - o).abs() > eps);
+        let own = if touched { value } else { st.own.unwrap_or(value) };
+        let own_moved = st.own.is_none_or(|o| (own - o).abs() > eps);
+        let mut active = st.active;
+        if own_moved {
+            active = None;
+        }
+        let mut outs: Vec<(usize, f64)> = Vec::with_capacity(self.bindings.len());
+        for (k, b) in self.bindings.iter_mut().enumerate() {
+            if !b.enabled {
+                continue;
+            }
+            if let Some((v, moved)) = b.step(frame, min, max, i, eps) {
+                if moved {
+                    active = Some(k);
+                }
+                outs.push((k, v));
+            }
+        }
+        let span = max - min;
+        let out = match self.combine {
+            Combine::LastChanged => active
+                .and_then(|k| outs.iter().find(|(j, _)| *j == k))
+                .map_or(own, |(_, v)| *v),
+            Combine::Add => own + outs.iter().map(|(_, v)| v - min).sum::<f64>(),
+            Combine::Multiply => {
+                let f: f64 = outs
+                    .iter()
+                    .map(|(_, v)| if span.abs() > 0.0 { (v - min) / span } else { 0.0 })
+                    .product();
+                min + (own - min) * f
+            }
+            Combine::Max => outs.iter().map(|(_, v)| *v).fold(own, f64::max),
+            Combine::Min => outs.iter().map(|(_, v)| *v).fold(own, f64::min),
+        };
+        let (lo, hi) = if min <= max { (min, max) } else { (max, min) };
+        let out = out.clamp(lo, hi);
+        // Last Changed keeps pointing at a binding only while it's there.
+        if active.is_some_and(|k| !outs.iter().any(|(j, _)| *j == k)) {
+            active = None;
+        }
+        self.state = State {
+            last_out: Some(out),
+            own: Some(own),
+            active,
+        };
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::drive::Source;
+    use crate::id::IdGen;
+    use crate::model::Composition;
+    use crate::param::RangeParam;
+    use crate::signal::{NodeKind, SignalCtx, Signals};
+
+    /// A bus with two hand-set signals, and a 0..100 parameter.
+    struct Rig {
+        ids: IdGen,
+        bus: Signals,
+        a: Id,
+        b: Id,
+        p: RangeParam,
+    }
+
+    impl Rig {
+        fn new() -> Self {
+            let mut ids = IdGen::new();
+            let mut bus = Signals::default();
+            let a = bus.add(&mut ids, NodeKind::Value { value: 0.0 });
+            let b = bus.add(&mut ids, NodeKind::Value { value: 0.0 });
+            let p = RangeParam::new(ids.alloc(), 0.0, 100.0, 50.0);
+            Self { ids, bus, a, b, p }
+        }
+
+        fn set(&mut self, id: Id, v: f64) {
+            self.bus.node_mut(id).unwrap().kind = NodeKind::Value { value: v };
+        }
+
+        fn inputs(&mut self) -> &mut ParamInputs {
+            self.p.inputs.get_or_insert_with(Default::default)
+        }
+
+        /// One frame of `dt` seconds; the parameter's value after it.
+        fn frame(&mut self, dt: f64) -> f64 {
+            let f = self.bus.step(&SignalCtx {
+                dt,
+                ..SignalCtx::default()
+            });
+            let i = Inputs {
+                dt,
+                signals: Some(&f),
+                ..Inputs::default()
+            };
+            self.p.drive_step(&i);
+            self.p.value
+        }
+    }
+
+    #[test]
+    fn last_changed_follows_whatever_moved_last() {
+        let mut r = Rig::new();
+        r.set(r.a, 0.2);
+        r.set(r.b, 0.9);
+        let (a, b) = (r.a, r.b);
+        r.inputs().bind(a);
+        assert_eq!(r.frame(0.016), 20.0, "a new input takes over");
+        r.inputs().bind(b);
+        assert_eq!(r.frame(0.016), 90.0);
+        r.set(a, 0.3);
+        assert_eq!(r.frame(0.016), 30.0, "a moved");
+        assert_eq!(r.p.inputs.as_ref().unwrap().active(), Some(0));
+        assert_eq!(r.frame(0.016), 30.0, "nothing moved: holds");
+        // A hand move (or OSC, a cue…) wins until a signal moves.
+        r.p.set(75.0);
+        assert_eq!(r.frame(0.016), 75.0);
+        assert_eq!(r.p.inputs.as_ref().unwrap().active(), None);
+        assert_eq!(r.frame(0.016), 75.0);
+        r.set(b, 0.1);
+        assert_eq!(r.frame(0.016), 10.0);
+        // Disabling the active input hands back the own value.
+        r.inputs().bindings[1].enabled = false;
+        assert_eq!(r.frame(0.016), 75.0);
+    }
+
+    #[test]
+    fn combine_modes() {
+        let mut r = Rig::new();
+        r.set(r.a, 0.2);
+        r.set(r.b, 0.1);
+        let (a, b) = (r.a, r.b);
+        r.inputs().bind(a);
+        r.inputs().bind(b);
+        let mut run = |c: Combine, own: f64| {
+            r.inputs().combine = c;
+            r.p.set(own);
+            r.frame(0.016)
+        };
+        assert_eq!(run(Combine::Add, 50.0), 80.0, "50 + 20 + 10");
+        assert_eq!(run(Combine::Add, 90.0), 100.0, "clamped");
+        assert!((run(Combine::Multiply, 50.0) - 1.0).abs() < 1e-9, "50 × 0.2 × 0.1");
+        assert_eq!(run(Combine::Max, 15.0), 20.0);
+        assert_eq!(run(Combine::Min, 15.0), 10.0);
+        // The own value stays the base while the signals move.
+        r.inputs().combine = Combine::Add;
+        r.p.set(40.0);
+        assert_eq!(r.frame(0.016), 70.0);
+        r.set(a, 0.5);
+        assert_eq!(r.frame(0.016), 100.0, "40 + 50 + 10, clamped");
+        r.set(a, 0.0);
+        assert_eq!(r.frame(0.016), 50.0, "not 100 + 10: the base is still 40");
+    }
+
+    #[test]
+    fn transforms() {
+        let mut r = Rig::new();
+        let a = r.a;
+        r.inputs().bind(a);
+        let mut out = |t: Transform, s: f64| {
+            r.inputs().bindings[0].transform = t;
+            r.inputs().bindings[0].rt = BindState::default();
+            r.set(a, s);
+            r.frame(0.016)
+        };
+        assert_eq!(
+            out(
+                Transform {
+                    invert: true,
+                    ..Transform::default()
+                },
+                0.25
+            ),
+            75.0
+        );
+        assert_eq!(
+            out(
+                Transform {
+                    lo: 0.5,
+                    hi: 0.75,
+                    ..Transform::default()
+                },
+                0.5
+            ),
+            62.5,
+            "sub-range"
+        );
+        assert_eq!(
+            out(
+                Transform {
+                    steps: 3,
+                    ..Transform::default()
+                },
+                0.3
+            ),
+            50.0,
+            "levels 0, 0.5, 1"
+        );
+        let mut steep = Envelope::default();
+        steep.points[1].y = 0.5;
+        assert_eq!(
+            out(
+                Transform {
+                    curve: Some(steep),
+                    ..Transform::default()
+                },
+                1.0
+            ),
+            50.0,
+            "curve"
+        );
+        assert_eq!(
+            out(
+                Transform {
+                    formula: Some("$MAX - $VAL / 2".into()),
+                    ..Transform::default()
+                },
+                0.4
+            ),
+            80.0,
+            "formula in param units"
+        );
+        assert_eq!(
+            out(
+                Transform {
+                    formula: Some("1 +".into()),
+                    ..Transform::default()
+                },
+                0.4
+            ),
+            40.0,
+            "a broken formula is skipped"
+        );
+    }
+
+    #[test]
+    fn smoothing_and_dead_band() {
+        let mut r = Rig::new();
+        let a = r.a;
+        r.inputs().bind(a);
+        r.inputs().bindings[0].transform.smooth = 0.1;
+        assert_eq!(r.frame(0.016), 0.0);
+        r.set(a, 1.0);
+        let first = r.frame(0.1);
+        assert!(
+            (first - 100.0 * (1.0 - (-1.0f64).exp())).abs() < 1e-9,
+            "one time constant: {first}"
+        );
+        for _ in 0..100 {
+            r.frame(0.1);
+        }
+        assert!((r.p.value - 100.0).abs() < 1e-3, "settles");
+        // Dead band: small wobbles don't move (or take over) the parameter.
+        let b = r.b;
+        r.inputs().bindings[0].transform.smooth = 0.0;
+        r.inputs().bindings[0].transform.deadband = 0.05;
+        r.inputs().bind(b);
+        r.set(b, 0.4);
+        assert_eq!(r.frame(0.016), 40.0);
+        r.set(a, 0.98);
+        assert_eq!(r.frame(0.016), 40.0, "a wobbled inside the dead band");
+        r.set(a, 0.5);
+        assert_eq!(r.frame(0.016), 50.0);
+    }
+
+    #[test]
+    fn drive_counts_as_the_own_value() {
+        let mut r = Rig::new();
+        r.set(r.a, 0.1);
+        let a = r.a;
+        r.p.set_source(Source::Timeline);
+        r.inputs().bind(a);
+        // Bound signal took over on the first frame; the drive moves every
+        // frame after, so it wins from then on (Last Changed).
+        r.frame(0.016);
+        let v = r.frame(0.016);
+        assert_ne!(v, 10.0);
+        assert_eq!(r.p.inputs.as_ref().unwrap().active(), None);
+        // With Max the signal still lifts it.
+        r.inputs().combine = Combine::Max;
+        r.set(a, 1.0);
+        assert_eq!(r.frame(0.016), 100.0);
+    }
+
+    #[test]
+    fn missing_signals_and_no_frame() {
+        let mut r = Rig::new();
+        r.set(r.a, 0.3);
+        let a = r.a;
+        r.inputs().bind(a);
+        assert!(!r.inputs().bind(a), "bound once");
+        assert_eq!(r.frame(0.016), 30.0);
+        assert!(r.bus.remove(a));
+        assert_eq!(r.frame(0.016), 50.0, "deleted signal: back to the own value");
+        // Without a signal frame (e.g. a render) nothing changes.
+        let i = Inputs::default();
+        r.p.set(12.0);
+        r.p.drive_step(&i);
+        assert_eq!(r.p.value, 12.0);
+        let _ = &mut r.ids;
+    }
+
+    #[test]
+    fn formulas_that_read_signals_are_refused() {
+        assert!(Transform::check_formula("$VAL * 2").is_ok());
+        assert!(
+            Transform::check_formula("$VAL * lfo")
+                .unwrap_err()
+                .contains("Formula signal")
+        );
+        assert!(Transform::check_formula("(").is_err());
+    }
+
+    #[test]
+    fn saved_but_runtime_isnt_and_animation_isnt_an_edit() {
+        let mut c = Composition::new("T", 1, 1);
+        let s = c.signals.add(&mut c.ids, NodeKind::Value { value: 0.5 });
+        let plain = serde_json::to_string(&c.layers[0].master).unwrap();
+        assert!(!plain.contains("inputs"), "no inputs, no field (REST shape)");
+        let mut h = crate::history::History::default();
+        h.reset(&c);
+        c.layers[0].master.inputs.get_or_insert_with(Default::default).bind(s);
+        assert!(h.commit(&c), "binding is an edit");
+        let f = c.signals.step(&SignalCtx::default());
+        c.drive(&crate::drive::DriveFrame {
+            signals: Some(&f),
+            ..Default::default()
+        });
+        assert_eq!(c.layers[0].master.value, 0.5, "layer master follows the signal");
+        assert!(!h.commit(&c), "the moving value isn't an edit");
+        let json = serde_json::to_string(&c).unwrap();
+        assert!(
+            !json.contains("rt_state") && !json.contains("\"rt\""),
+            "runtime not saved"
+        );
+        let back: Composition = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.layers[0].master.inputs.as_ref().unwrap().bindings[0].signal, s);
+    }
+}

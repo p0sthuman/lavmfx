@@ -145,6 +145,9 @@ pub struct RangeParam {
     /// Parameter drive (P menu; not in the REST schema).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub drive: Option<Box<crate::drive::Drive>>,
+    /// Bound signals (signal bus; not in the REST schema).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inputs: Option<Box<crate::signal::inputs::ParamInputs>>,
 }
 
 /// One of a fixed list of string options.
@@ -252,6 +255,7 @@ impl RangeParam {
             default: Some(value.clamp(min, max)),
             view: None,
             drive: None,
+            inputs: None,
         }
     }
     /// Set the value, clamped to `[min, max]`.
