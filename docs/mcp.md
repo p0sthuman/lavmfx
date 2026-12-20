@@ -87,6 +87,7 @@ says so.
 | `snapshot` | A PNG of the composition as rendered now (512 px wide by default) |
 | `get_timeline`, `edit_timeline`, `timeline_transport` | The show timeline: read it; add / change / remove tracks, clips, cue marks, animation lanes and keys; play, stop, seek, render to a file |
 | `get_signals`, `edit_signals` | The signal bus: list values and formulas with their outputs; add, set, rename and remove them; bind them to parameters (with combine mode and transform) and unbind |
+| `get_bins`, `edit_bins` | The Media Bins: list bins, pages and clips by slot; add bins, pages, files and grid clips; set voice, trigger, target layers; remove clips (their slots stay empty) and close the gaps |
 | `undo`, `redo` | As Ctrl+Z / Ctrl+Shift+Z |
 
 Addresses are the same as for OSC and MIDI, e.g.
@@ -94,6 +95,15 @@ Addresses are the same as for OSC and MIDI, e.g.
 `/composition/layers/1/video/effects/blur/blurriness`,
 `/composition/selectedclip/transport/position`. Layers, columns, clips and
 effects count from 1.
+
+Media Bins have commands under `/composition/bins/<bin>/` (the bin's number
+or name): `clips/<slot>/connect` plays a slot of the page the bin shows,
+`pages/<page>/clips/<slot>/connect` a slot of any page, `pages/<page>/select`
+shows a page, `connectnextclip`, `connectprevclip`, `connectrandomclip`,
+`selectnextpage`, `selectprevpage`. `clip` and `page` take a value: a number
+from 1 (or a name) picks that slot or page, 0..1 sweeps over them (a fader
+plays each slot once as it passes), a bare press steps to the next. Removing a clip leaves its slot empty, so a pad
+mapped to a slot keeps playing the same clip.
 
 ## The REST endpoints behind it
 
@@ -132,6 +142,11 @@ webserver listens on the network: from elsewhere they answer 403.
 | POST | `timeline/marks/add`, `…/remove` | `{"time": 10, "cue": 2}` → `{"id"}`, `{"id": 3}` |
 | POST | `timeline/lanes/add`, `…/set`, `…/remove` | `{"address": "/composition/master"}` → `{"lane"}`, `{"lane": 1, "mute": true}`, `{"lane": 1}` |
 | POST | `timeline/lanes/keys/add`, `…/remove` | `{"lane": 1, "time": 4, "value": 0.5, "curve": "Smooth"}`, `{"lane": 1, "time": 4}` |
+| GET | `bins` | → bins with settings and pages; a page's `clips` has one entry per slot, `null` for an empty one |
+| POST | `bins/new`, `…/remove`, `…/set` | `{"name": "Loops"}` → `{"bin"}`, `{"bin": 2}`, `{"bin": "Loops", "voice": "Cycle", "trigger": "1 Bar", "layers": [1, 2], "page": 2}` |
+| POST | `bins/add_page`, `…/remove_page` | `{"bin": 1, "name": "Intro"}` → `{"page"}`, `{"bin": 1, "page": 2}` |
+| POST | `bins/add_files`, `…/copy_clip` | `{"bin": 1, "page": 1, "files": ["/abs/a.mov"]}` → `{"page", "slots", "skipped"}`, `{"bin": 1, "layer": 1, "column": 2}` → `{"page", "slot"}` |
+| POST | `bins/remove_clips`, `…/close_gaps` | `{"bin": 1, "slots": [2, 3]}` → `{"removed"}`, `{"bin": 1}` → `{"closed"}` |
 | POST | `timeline/set` | `{"source": "smpte", "offset": 3600, "looping": true, "region": {"start": 0, "end": 30}}` |
 
 ## Safety

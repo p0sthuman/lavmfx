@@ -193,29 +193,17 @@ When a check needs sound, start at a low volume.
   - `/composition/signals/<name>` over OSC and REST, and MIDI / key learn
     on a value's slider.
   - Save, reopen, undo / redo.
-- **Media Bin** (View › Panels › Media Bin):
-  - Drop files from the file manager onto it; drag grid clips in, and bin
-    clips onto grid slots, layer headers, page tabs and other bins' tabs.
-  - Bins (+, rename, remove) and pages (+, rename, move, remove).
-  - Each voice mode with two or three layers ticked under Layers.
-  - Quantise 1 Bar with the clock running: a clip waits (amber) until the bar.
-  - Preload on: launches start at once.
-  - Auto-eject on a clip set to play once.
-  - Click a bin clip: it shows in the Clip panel; add an effect and change
-    its settings there while it plays.
-  - Search, sort, Wall / List, thumbnail size.
-  - Folder pages: drop a folder on the bin (or right-click a page › Follow
-    a folder…), then add, remove and rename files in it from the file
-    manager: the page follows within a few seconds. Also a folder on a USB
-    drive that gets unplugged.
-  - Trigger: Immediately, Composition and 1 Bar with the clock running.
-  - < > ? buttons, also with gaps on the page.
-  - Ctrl-click and Shift-click selection; right-click: Duplicate, Remove
-    (leaves gaps), Move to page, Show in file manager (on Linux, Windows and
-    macOS), Sort page by, Close gap, Close all gaps.
-  - Drop a clip or a file on a gap: it fills the gap.
-  - Save, reopen, undo / redo of page and clip edits. Opening the panel on a
-    new composition doesn't mark it as unsaved.
+- **Media Bin** (View › Panels › Media Bin; passed on Linux 2026-12-20):
+  - On Windows and macOS: right-click a clip › Show in file manager selects
+    the file; dropping files and folders from the file manager.
+  - A MIDI pad controller: learn pads to bin slots (Ctrl+M, click a clip),
+    to < > ? and to page tabs. The pad LEDs light while their clip plays and
+    follow when the page changes; a removed clip's pad goes dark.
+  - A MIDI fader learnt to the free space of the clip wall
+    (`/composition/bins/1/clip`): sweeping plays each slot once; one learnt
+    to the free space of the page tabs row flips pages.
+  - An OSC app (TouchOSC or similar) reading the OSC Query tree: the bin
+    commands are listed under `/composition/bins/1`.
 - **NDI HX sources** (phone camera apps, HX cameras, Screen Capture HX):
   received like any NDI source; check the colours and that 4K HX keeps up.
 

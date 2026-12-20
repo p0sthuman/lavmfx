@@ -21,6 +21,8 @@ pub fn tree(comp: &Composition) -> J {
     let mut root = container("/");
     let mut c = comp.clone();
     c.decks.clear();
+    // Bin clips' parameters have no address (bins are listed below by their commands).
+    c.bins.clear();
     if let Ok(v) = serde_json::to_value(&c) {
         control::walk_params(&v, "/composition".to_owned(), &mut |path, p| {
             if let Some(leaf) = param_node(&path, p) {
@@ -86,6 +88,49 @@ pub fn tree(comp: &Composition) -> J {
                 "Play this clip (1 = press, 0 = release)",
             );
             action(&mut root, format!("{base}/select"), "Select this clip");
+        }
+    }
+    for (bi, bin) in comp.bins.iter().enumerate() {
+        let base = format!("/composition/bins/{}", bi + 1);
+        for (seg, what) in [
+            ("connectprevclip", "Play the previous clip of the shown page"),
+            ("connectnextclip", "Play the next clip of the shown page"),
+            ("connectrandomclip", "Play a random clip of the shown page"),
+            ("selectprevpage", "Show the previous page"),
+            ("selectnextpage", "Show the next page"),
+        ] {
+            action(&mut root, format!("{base}/{seg}"), what);
+        }
+        for (seg, what) in [
+            ("clip", "Play a slot of the shown page: 0..1 sweeps over the slots"),
+            ("page", "Show a page: 0..1 sweeps over the pages"),
+        ] {
+            let path = format!("{base}/{seg}");
+            let leaf = json!({
+                "FULL_PATH": path,
+                "TYPE": "f",
+                "ACCESS": WRITE,
+                "RANGE": [{"MIN": 0.0, "MAX": 1.0}],
+                "DESCRIPTION": what,
+            });
+            insert(&mut root, &path, leaf);
+        }
+        // Slots of the shown page, as a pad grid plays them (they follow the page).
+        if let Some(page) = bin.current() {
+            for (ci, _) in page.clips.iter().enumerate().filter(|(_, c)| !c.is_empty()) {
+                action(
+                    &mut root,
+                    format!("{base}/clips/{}/connect", ci + 1),
+                    "Play this slot of the shown page",
+                );
+            }
+        }
+        for (pi, page) in bin.pages.iter().enumerate() {
+            let p = format!("{base}/pages/{}", pi + 1);
+            action(&mut root, format!("{p}/select"), &format!("Show page {}", page.name));
+            for (ci, _) in page.clips.iter().enumerate().filter(|(_, c)| !c.is_empty()) {
+                action(&mut root, format!("{p}/clips/{}/connect", ci + 1), "Play this clip");
+            }
         }
     }
     root
@@ -232,6 +277,10 @@ mod tests {
         let mut c = Composition::new("t", 2, 2);
         let ids = &mut c.ids;
         c.layers[0].clips[1].load_source(ids, "Solid Color");
+        let bin = c.add_bin("Bin 1");
+        let mut clip = crate::model::Clip::empty(&mut c.ids);
+        clip.load_source(&mut c.ids, "Solid Color");
+        c.bin_mut(bin).unwrap().insert(0, 0, clip);
         c
     }
 
@@ -307,6 +356,25 @@ mod tests {
                 "{path} (access {access}) reads"
             );
         }
+        // Every write-only leaf (the commands) is an address the control layer knows.
+        for (path, _) in leaves.iter().filter(|(_, a)| *a == 2) {
+            let out = control::apply(&mut c, &sel, path, &control::Value::Float(1.0));
+            assert_ne!(out, control::Outcome::Unknown, "{path}");
+        }
+        for p in [
+            "/composition/bins/1/clips/1/connect",
+            "/composition/bins/1/pages/1/select",
+            "/composition/bins/1/clip",
+            "/composition/bins/1/connectrandomclip",
+        ] {
+            assert!(leaves.iter().any(|(l, _)| l == p), "{p} listed");
+        }
+        assert!(
+            !leaves
+                .iter()
+                .any(|(l, _)| l.starts_with("/composition/bins/1/pages/1/clips/1/video")),
+            "bin clip parameters aren't listed"
+        );
         // Writing 0.5 to opacity over OSC: the tree shows it.
         control::apply(
             &mut c,

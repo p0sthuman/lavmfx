@@ -157,6 +157,43 @@ impl LavmfxApp {
         Some(c)
     }
 
+    /// A bin command from a control address (OSC, MIDI, keys, REST).
+    pub(crate) fn bin_cmd(&mut self, bin_id: Id, cmd: lavmfx_core::control::BinCmd) {
+        use lavmfx_core::control::BinCmd;
+        let Some(b) = self.comp.bin(bin_id) else { return };
+        match cmd {
+            BinCmd::Connect { page, slot, fresh } => {
+                let p = page.unwrap_or(b.page);
+                let Some(c) = b.clip((p, slot)).filter(|c| !c.is_empty()).map(|c| c.id) else {
+                    return;
+                };
+                // A fader sweeping over the slots: each clip once.
+                if fresh && self.bin_run.last.get(&bin_id) == Some(&c) {
+                    return;
+                }
+                self.trigger_bin(bin_id, c);
+            }
+            BinCmd::Step(step) => {
+                self.bin_step(bin_id, step);
+            }
+            BinCmd::Random => {
+                self.bin_random(bin_id);
+            }
+            BinCmd::Page(p) => {
+                if p < b.pages.len()
+                    && let Some(b) = self.comp.bin_mut(bin_id)
+                {
+                    b.set_page(p);
+                }
+            }
+            BinCmd::StepPage(d) => {
+                if let Some(b) = self.comp.bin_mut(bin_id) {
+                    b.step_page(d);
+                }
+            }
+        }
+    }
+
     /// Launch a random clip of the bin's shown page, not the last one: ?.
     pub(crate) fn bin_random(&mut self, bin_id: Id) -> Option<Id> {
         let last = self.bin_run.last.get(&bin_id).copied();

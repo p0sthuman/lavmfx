@@ -421,6 +421,7 @@ impl LavmfxApp {
             Action::Timeline(c) => self.timeline_cmd(c),
             Action::JumpCue { layer, column, cue } => self.jump_cue(layer, column, cue),
             Action::SetCue { layer, column, cue } => self.set_cue_here(layer, column, cue),
+            Action::Bin { bin, cmd } => self.bin_cmd(bin, cmd),
         }
     }
 

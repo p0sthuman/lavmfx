@@ -108,6 +108,170 @@ pub enum Action {
         column: Option<usize>,
         cue: Option<usize>,
     },
+    /// A Media Bin command (`/composition/bins/<b>/…`), for the bin with this id.
+    Bin {
+        bin: crate::Id,
+        cmd: BinCmd,
+    },
+}
+
+/// Media Bin commands. Slots and pages are 0-based; a slot keeps its number
+/// while clips around it are removed (they leave gaps).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BinCmd {
+    /// Launch the clip in `slot` of `page` (None: the page the bin shows).
+    /// `fresh`: not when it's the clip the bin launched last (a fader
+    /// sweeping over the slots launches each once).
+    Connect {
+        page: Option<usize>,
+        slot: usize,
+        fresh: bool,
+    },
+    /// The next (1) / previous (-1) clip of the shown page.
+    Step(isize),
+    /// A random clip of the shown page.
+    Random,
+    /// Show page n.
+    Page(usize),
+    /// The next (1) / previous (-1) page.
+    StepPage(isize),
+}
+
+/// What a bin address lights on a controller (see [`bin_lamp`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BinLamp {
+    /// Lit while this bin clip plays.
+    Clip(crate::Id),
+    /// Lit while the bin shows this page.
+    Page { bin: crate::Id, page: usize },
+    /// A slot with nothing in it (a gap, past the end): dark.
+    Off,
+}
+
+/// The bin a segment names: its number (1-based) or its name (compared as
+/// [`norm`] makes it).
+fn find_bin<'a>(comp: &'a Composition, seg: &str) -> Option<&'a crate::bin::MediaBin> {
+    match seg.parse::<usize>() {
+        Ok(n) => comp.bins.get(n.checked_sub(1)?),
+        Err(_) => comp.bins.iter().find(|b| norm(&b.name) == seg),
+    }
+}
+
+/// `/composition/bins/<b>/…` (segments after `bins`) with value `v`.
+/// `None`: no such bin or address.
+fn bin_action(comp: &Composition, segs: &[&str], v: &Value) -> Option<Outcome> {
+    use BinCmd::*;
+    let (b, rest) = segs.split_first()?;
+    let bin = find_bin(comp, b)?;
+    let out = |cmd| Outcome::Action(Action::Bin { bin: bin.id, cmd });
+    let press = |cmd| Some(if v.pressed() { out(cmd) } else { Outcome::Ignored });
+    match rest {
+        ["clips", i, "connect"] => press(Connect {
+            page: None,
+            slot: index(i)?,
+            fresh: false,
+        }),
+        ["pages", p, "clips", i, "connect"] => press(Connect {
+            page: Some(index(p)?),
+            slot: index(i)?,
+            fresh: false,
+        }),
+        ["pages", p, "select"] => press(Page(index(p)?)),
+        ["connectnextclip" | "next"] => press(Step(1)),
+        ["connectprevclip" | "prev" | "previous"] => press(Step(-1)),
+        ["connectrandomclip" | "random"] => press(Random),
+        ["selectnextpage" | "nextpage"] => press(StepPage(1)),
+        ["selectprevpage" | "prevpage" | "previouspage"] => press(StepPage(-1)),
+        // By value: an int is a slot number (1-based), a float 0..1 sweeps
+        // over the shown page's slots, a step moves to the next / previous
+        // (a bare press: the next); text (REST) is a slot number or a clip name.
+        ["clip"] => Some(match *v {
+            Value::Str(ref s) => {
+                let page = bin.current()?;
+                let slot = match s.trim().parse::<usize>() {
+                    Ok(n) => n.checked_sub(1),
+                    Err(_) => page
+                        .clips
+                        .iter()
+                        .position(|c| !c.is_empty() && norm(&c.name.value) == norm(s)),
+                };
+                match slot {
+                    Some(slot) => out(Connect {
+                        page: None,
+                        slot,
+                        fresh: false,
+                    }),
+                    None => Outcome::Ignored,
+                }
+            }
+            Value::Int(n) if n >= 1 => out(Connect {
+                page: None,
+                slot: n as usize - 1,
+                fresh: false,
+            }),
+            Value::Float(f) => {
+                let n = bin.current().map_or(0, |p| p.clips.len());
+                if n == 0 {
+                    return Some(Outcome::Ignored);
+                }
+                let slot = ((f.clamp(0.0, 1.0) * n as f64) as usize).min(n - 1);
+                out(Connect {
+                    page: None,
+                    slot,
+                    fresh: true,
+                })
+            }
+            Value::Step(d) if d != 0.0 => out(Step(d.signum() as isize)),
+            // A key or pad learnt here: the next clip.
+            Value::Trigger => out(Step(1)),
+            _ => Outcome::Ignored,
+        }),
+        ["page"] => Some(match *v {
+            Value::Str(ref s) => {
+                let page = match s.trim().parse::<usize>() {
+                    Ok(n) => n.checked_sub(1),
+                    Err(_) => bin.pages.iter().position(|p| norm(&p.name) == norm(s)),
+                };
+                page.map_or(Outcome::Ignored, |p| out(Page(p)))
+            }
+            Value::Int(n) if n >= 1 => out(Page(n as usize - 1)),
+            Value::Float(f) => {
+                let n = bin.pages.len().max(1);
+                out(Page(((f.clamp(0.0, 1.0) * n as f64) as usize).min(n - 1)))
+            }
+            Value::Step(d) if d != 0.0 => out(StepPage(d.signum() as isize)),
+            Value::Trigger => out(StepPage(1)),
+            _ => Outcome::Ignored,
+        }),
+        _ => None,
+    }
+}
+
+/// The bin clip or page a control address lights (MIDI feedback): a slot's
+/// `connect` (the clip in it now) or a page's `select`.
+pub fn bin_lamp(comp: &Composition, address: &str) -> Option<BinLamp> {
+    let segs = segments(address, &Selection::default())?;
+    let refs: Vec<&str> = segs.iter().map(String::as_str).collect();
+    let ["bins", b, rest @ ..] = refs.as_slice() else {
+        return None;
+    };
+    let bin = find_bin(comp, b)?;
+    let (page, slot) = match rest {
+        ["clips", i, "connect"] => (bin.page, index(i)?),
+        ["pages", p, "clips", i, "connect"] => (index(p)?, index(i)?),
+        ["pages", p, "select"] => {
+            return Some(BinLamp::Page {
+                bin: bin.id,
+                page: index(p)?,
+            });
+        }
+        _ => return None,
+    };
+    Some(
+        bin.clip((page, slot))
+            .filter(|c| !c.is_empty())
+            .map_or(BinLamp::Off, |c| BinLamp::Clip(c.id)),
+    )
 }
 
 /// Timeline transport commands.
@@ -271,6 +435,9 @@ pub fn apply(comp: &mut Composition, sel: &Selection, address: &str, v: &Value) 
         return Outcome::Unknown;
     };
     let refs: Vec<&str> = segs.iter().map(String::as_str).collect();
+    if let ["bins", rest @ ..] = refs.as_slice() {
+        return bin_action(comp, rest, v).unwrap_or(Outcome::Unknown);
+    }
     if let Some(mut a) = action(&refs) {
         let pressed = v.pressed();
         if let Action::ConnectClip { on, .. } = &mut a {
@@ -1135,6 +1302,115 @@ mod tests {
             layer: Some(1),
             clip: Some((0, 2)),
         }
+    }
+
+    /// `/composition/bins/<b>/…`: by number or name, presses, values, lamps.
+    #[test]
+    fn bin_addresses() {
+        use BinCmd::*;
+        let mut c = Composition::new("T", 1, 1);
+        c.add_bin("Bin 1");
+        let id = c.add_bin("My Loops");
+        let page = c.add_bin_page(id, "Two").unwrap();
+        let clips: Vec<crate::Id> = (0..4)
+            .map(|i| {
+                let mut clip = crate::model::Clip::empty(&mut c.ids);
+                let info = crate::model::VideoFileInfo {
+                    path: format!("/m/{i}.mov"),
+                    exists: true,
+                    duration: String::new(),
+                    duration_ms: 1000.0,
+                    framerate: crate::model::FrameRate { num: 30, denom: 1 },
+                    width: 1,
+                    height: 1,
+                };
+                clip.load_video(&mut c.ids, "c", info);
+                let cid = clip.id;
+                c.bin_mut(id).unwrap().insert(0, usize::MAX, clip);
+                cid
+            })
+            .collect();
+        let s = Selection::default();
+        let mut go = |a: &str, v: Value| apply(&mut c, &s, a, &v);
+        let bin = |cmd| Outcome::Action(Action::Bin { bin: id, cmd });
+        let conn = |page, slot, fresh| bin(Connect { page, slot, fresh });
+        assert_eq!(
+            go("/composition/bins/2/clips/3/connect", Value::Trigger),
+            conn(None, 2, false)
+        );
+        assert_eq!(
+            go("/composition/bins/My_Loops/clips/1/connect", Value::Int(1)),
+            conn(None, 0, false)
+        );
+        assert_eq!(
+            go("/composition/bins/2/clips/1/connect", Value::Int(0)),
+            Outcome::Ignored
+        );
+        assert_eq!(
+            go("/composition/bins/2/pages/2/clips/4/connect", Value::Trigger),
+            conn(Some(1), 3, false)
+        );
+        assert_eq!(go("/composition/bins/2/connectnextclip", Value::Trigger), bin(Step(1)));
+        assert_eq!(go("/composition/bins/2/previous", Value::Trigger), bin(Step(-1)));
+        assert_eq!(go("/composition/bins/2/random", Value::Trigger), bin(Random));
+        assert_eq!(
+            go("/composition/bins/2/pages/2/select", Value::Trigger),
+            bin(Page(page))
+        );
+        assert_eq!(go("/composition/bins/2/nextpage", Value::Trigger), bin(StepPage(1)));
+        // By value: int = slot number, float sweeps the 4 slots, steps move.
+        assert_eq!(go("/composition/bins/2/clip", Value::Int(2)), conn(None, 1, false));
+        assert_eq!(go("/composition/bins/2/clip", Value::Float(0.0)), conn(None, 0, true));
+        assert_eq!(go("/composition/bins/2/clip", Value::Float(0.6)), conn(None, 2, true));
+        assert_eq!(go("/composition/bins/2/clip", Value::Float(1.0)), conn(None, 3, true));
+        assert_eq!(go("/composition/bins/2/clip", Value::Step(-1.0)), bin(Step(-1)));
+        assert_eq!(
+            go("/composition/bins/2/clip", Value::Trigger),
+            bin(Step(1)),
+            "a key: the next"
+        );
+        assert_eq!(go("/composition/bins/2/clip", Value::Bool(true)), Outcome::Ignored);
+        assert_eq!(go("/composition/bins/2/page", Value::Float(1.0)), bin(Page(1)));
+        assert_eq!(go("/composition/bins/2/page", Value::Int(1)), bin(Page(0)));
+        // Text (REST): a number or a name.
+        assert_eq!(
+            go("/composition/bins/2/clip", Value::Str("4".into())),
+            conn(None, 3, false)
+        );
+        assert_eq!(go("/composition/bins/2/page", Value::Str("two".into())), bin(Page(1)));
+        assert_eq!(
+            go("/composition/bins/2/page", Value::Str("nine".into())),
+            Outcome::Ignored
+        );
+        // Unknown bins and addresses.
+        assert_eq!(go("/composition/bins/3/next", Value::Trigger), Outcome::Unknown);
+        assert_eq!(go("/composition/bins/nobin/next", Value::Trigger), Outcome::Unknown);
+        assert_eq!(go("/composition/bins/2/zap", Value::Trigger), Outcome::Unknown);
+        // Lamps: the clip now in the slot, the page.
+        assert_eq!(
+            bin_lamp(&c, "/composition/bins/2/clips/2/connect"),
+            Some(BinLamp::Clip(clips[1]))
+        );
+        assert_eq!(
+            bin_lamp(&c, "/composition/bins/2/pages/2/clips/1/connect"),
+            Some(BinLamp::Off),
+            "empty page"
+        );
+        assert_eq!(
+            bin_lamp(&c, "/composition/bins/2/pages/2/select"),
+            Some(BinLamp::Page { bin: id, page: 1 })
+        );
+        c.bins[1].remove_leaving_gaps(&mut c.ids, 0, &[clips[1]]);
+        assert_eq!(
+            bin_lamp(&c, "/composition/bins/2/clips/2/connect"),
+            Some(BinLamp::Off),
+            "a gap"
+        );
+        assert_eq!(
+            bin_lamp(&c, "/composition/bins/2/clips/3/connect"),
+            Some(BinLamp::Clip(clips[2]))
+        );
+        assert_eq!(bin_lamp(&c, "/composition/layers/1/clips/1/connect"), None);
     }
 
     /// A batch write (cue fades) gives the same composition as writing each
