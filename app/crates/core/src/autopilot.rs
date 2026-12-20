@@ -149,9 +149,16 @@ impl Clip {
 /// What autopilot does after `clip` on `layer`: `None` = nothing (layer
 /// autopilot off, or the clip's action is Off).
 pub fn after(layer: &Layer, clip: &Clip) -> Option<Step> {
-    let layer_step = layer.autopilot_step()?;
+    after_from(layer.autopilot_step(), clip)
+}
+
+/// What autopilot does after `clip` when its layer (or Media Bin) says
+/// `base`: the clip's Action when it has its own, else `base`. `None` =
+/// nothing (`base` off, or the clip's action is Off).
+pub fn after_from(base: Option<Step>, clip: &Clip) -> Option<Step> {
+    let base = base?;
     match clip.autopilot.as_ref().map(|a| a.action.value.as_str()) {
-        None | Some("Layer Determined") => Some(layer_step),
+        None | Some("Layer Determined") => Some(base),
         Some(a) => step_of(a),
     }
 }

@@ -106,8 +106,9 @@ plays each slot once as it passes), a bare press steps to the next. Removing a c
 mapped to a slot keeps playing the same clip. The bin's bar has addresses
 too: `voice` and `trigger` (a number from 1, a name, 0..1 over the options,
 a press: the next), `layer` (play on one layer: a number, 0 or "selected"
-for the selected layer), `layers/<n>` (tick layer n), `autoeject` and
-`preload` (on / off; a press flips them).
+for the selected layer), `layers/<n>` (tick layer n), `autopilot` (Off,
+Next, Previous, Random, like `voice`), `autoeject` and `preload` (on / off;
+a press flips them).
 
 ## The REST endpoints behind it
 
