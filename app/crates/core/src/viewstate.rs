@@ -16,6 +16,10 @@ pub struct ViewState {
     /// key (panel / section) → open.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub folds: BTreeMap<String, bool>,
+    /// Panel sections the user put in another order: panel → section
+    /// titles, top first.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub orders: BTreeMap<String, Vec<String>>,
     /// Selected clip, layer and group, by id (active deck).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub selected_clip: Option<Id>,

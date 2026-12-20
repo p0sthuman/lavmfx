@@ -1229,6 +1229,7 @@ impl LavmfxApp {
     fn apply_view_state(&mut self, ctx: &egui::Context) {
         let v = self.comp.view_state.clone();
         widgets::load_folds(ctx, &v.folds);
+        widgets::load_orders(ctx, &v.orders);
         let slot = v.selected_clip.and_then(|id| {
             self.comp
                 .layers
@@ -4533,65 +4534,78 @@ impl LavmfxApp {
             ui.label(RichText::new("Name").weak());
             ui.text_edit_singleline(&mut self.comp.name.value);
         });
-        widgets::dashboard_section(ui, &mut self.comp.dashboard, &mut self.comp.ids, "comp", true);
-        section(ui, "Composition", |ui| {
-            resolution_row(ui, &mut self.comp);
-            param_row(
-                ui,
-                "Master",
-                &mut self.comp.master,
-                RowOpts {
-                    animate: true,
-                    hover: "Composition master: dims the output",
-                    ..Default::default()
-                },
-            );
-            param_row(
-                ui,
-                "Speed",
-                &mut self.comp.speed,
-                RowOpts {
-                    animate: true,
-                    hover: "Playback speed of every clip",
-                    ..Default::default()
-                },
-            );
-            widgets::choice_row_hover(
-                ui,
-                "Clip Beat Snap",
-                "clipbeatsnap",
-                &mut self.comp.clipbeatsnap,
-                |_| true,
-                "Clip Beat Snap: launched clips and columns wait for the next boundary of this length \
-                 (None: they start at once). Clips set to \"Composition Determined\" (the default) and \
-                 Media Bins on Trigger: Composition follow it.",
-            );
+        // Right-click a section's band to put it elsewhere (saved with the composition).
+        let mut srt = widgets::Sorted::begin(ui, "Composition");
+        srt.item(ui, "Dashboard", |ui| {
+            widgets::dashboard_section(ui, &mut self.comp.dashboard, &mut self.comp.ids, "comp", true)
         });
-        if let Some(a) = self.comp.audio.as_mut().filter(|_| self.view.audio_controls) {
-            let ids = &mut self.comp.ids;
-            section(ui, "Audio", |ui| {
-                widgets::audio_rows(ui, a, false);
-                audio_fx_ui::audio_fx_rows(ui, a, ids, "comp");
-            });
-        }
-        if self.view.crossfader {
-            section(ui, "Crossfader", |ui| {
-                let cf = &mut self.comp.crossfader;
+        srt.item(ui, "Composition", |ui| {
+            section(ui, "Composition", |ui| {
+                resolution_row(ui, &mut self.comp);
                 param_row(
                     ui,
-                    "Phase",
-                    &mut cf.phase,
+                    "Master",
+                    &mut self.comp.master,
                     RowOpts {
                         animate: true,
-                        hover: "−1 = side A, +1 = side B",
+                        hover: "Composition master: dims the output",
                         ..Default::default()
                     },
                 );
-                choice_row(ui, "Curve", "cf-curve", &mut cf.curve, |_| true);
-                choice_row(ui, "Behaviour", "cf-behaviour", &mut cf.behaviour, |b| b == "Cut");
+                param_row(
+                    ui,
+                    "Speed",
+                    &mut self.comp.speed,
+                    RowOpts {
+                        animate: true,
+                        hover: "Playback speed of every clip",
+                        ..Default::default()
+                    },
+                );
+                widgets::choice_row_hover(
+                    ui,
+                    "Clip Beat Snap",
+                    "clipbeatsnap",
+                    &mut self.comp.clipbeatsnap,
+                    |_| true,
+                    "Clip Beat Snap: launched clips and columns wait for the next boundary of this length \
+                 (None: they start at once). Clips set to \"Composition Determined\" (the default) and \
+                 Media Bins on Trigger: Composition follow it.",
+                );
+            })
+        });
+        if let Some(a) = self.comp.audio.as_mut().filter(|_| self.view.audio_controls) {
+            let ids = &mut self.comp.ids;
+            srt.item(ui, "Audio", |ui| {
+                section(ui, "Audio", |ui| {
+                    widgets::audio_rows(ui, a, false);
+                    audio_fx_ui::audio_fx_rows(ui, a, ids, "comp");
+                })
             });
         }
-        effects_ui::effects_section(ui, &mut self.comp, FxTarget::Composition);
+        if self.view.crossfader {
+            srt.item(ui, "Crossfader", |ui| {
+                section(ui, "Crossfader", |ui| {
+                    let cf = &mut self.comp.crossfader;
+                    param_row(
+                        ui,
+                        "Phase",
+                        &mut cf.phase,
+                        RowOpts {
+                            animate: true,
+                            hover: "−1 = side A, +1 = side B",
+                            ..Default::default()
+                        },
+                    );
+                    choice_row(ui, "Curve", "cf-curve", &mut cf.curve, |_| true);
+                    choice_row(ui, "Behaviour", "cf-behaviour", &mut cf.behaviour, |b| b == "Cut");
+                })
+            });
+        }
+        srt.item(ui, "Effects", |ui| {
+            effects_ui::effects_section(ui, &mut self.comp, FxTarget::Composition)
+        });
+        srt.end(ui);
     }
 
     /// "Rename…" dialog for a layer, group or deck.
@@ -4717,74 +4731,86 @@ impl LavmfxApp {
             ui.label(RichText::new("Name").weak());
             ui.text_edit_singleline(&mut g.name.value);
         });
-        widgets::dashboard_section(ui, &mut g.dashboard, ids, ("group", g.id), true);
-        section(ui, "Group", |ui| {
-            param_row(
-                ui,
-                "Master",
-                &mut g.master,
-                RowOpts {
-                    animate: true,
-                    hover: "Group master",
-                    ..Default::default()
-                },
-            );
-            param_row(
-                ui,
-                "Speed",
-                g.speed_mut(ids),
-                RowOpts {
-                    hover: "Playback speed of the group's clips",
-                    ..Default::default()
-                },
-            );
-            if view_cf {
-                choice_row(ui, "Crossfader", ("group-cf", gi), &mut g.crossfadergroup, |_| true);
-            }
-            bool_row(ui, "Bypass", &mut g.bypassed.value, "Hide all layers of the group");
-            bool_row(ui, "Solo", &mut g.solo.value, "Show only soloed layers/groups");
-            bool_row(ui, "Folded", &mut g.folded, "Hide the group's layers in the grid");
+        // Right-click a section's band to put it elsewhere (saved with the composition).
+        let mut srt = widgets::Sorted::begin(ui, "Group");
+        srt.item(ui, "Dashboard", |ui| {
+            widgets::dashboard_section(ui, &mut g.dashboard, ids, ("group", g.id), true)
         });
-        section(ui, "Video", |ui| {
-            if let Some(v) = &mut g.video {
+        srt.item(ui, "Group", |ui| {
+            section(ui, "Group", |ui| {
                 param_row(
                     ui,
-                    "Opacity",
-                    &mut v.opacity,
+                    "Master",
+                    &mut g.master,
                     RowOpts {
                         animate: true,
+                        hover: "Group master",
                         ..Default::default()
                     },
                 );
-            }
-            if let Some(b) = g.blend_mode_mut(ids) {
-                choice_row(ui, "Blend Mode", ("group-blend", gi), b, |m| shader_blend(m).is_some());
-            }
+                param_row(
+                    ui,
+                    "Speed",
+                    g.speed_mut(ids),
+                    RowOpts {
+                        hover: "Playback speed of the group's clips",
+                        ..Default::default()
+                    },
+                );
+                if view_cf {
+                    choice_row(ui, "Crossfader", ("group-cf", gi), &mut g.crossfadergroup, |_| true);
+                }
+                bool_row(ui, "Bypass", &mut g.bypassed.value, "Hide all layers of the group");
+                bool_row(ui, "Solo", &mut g.solo.value, "Show only soloed layers/groups");
+                bool_row(ui, "Folded", &mut g.folded, "Hide the group's layers in the grid");
+            })
+        });
+        srt.item(ui, "Video", |ui| {
+            section(ui, "Video", |ui| {
+                if let Some(v) = &mut g.video {
+                    param_row(
+                        ui,
+                        "Opacity",
+                        &mut v.opacity,
+                        RowOpts {
+                            animate: true,
+                            ..Default::default()
+                        },
+                    );
+                }
+                if let Some(b) = g.blend_mode_mut(ids) {
+                    choice_row(ui, "Blend Mode", ("group-blend", gi), b, |m| shader_blend(m).is_some());
+                }
+            })
         });
         if let Some(a) = g.audio.as_mut().filter(|_| view_audio) {
-            section(ui, "Audio", |ui| {
-                widgets::audio_rows(ui, a, true);
-                audio_fx_ui::audio_fx_rows(ui, a, ids, ("group", gi));
+            srt.item(ui, "Audio", |ui| {
+                section(ui, "Audio", |ui| {
+                    widgets::audio_rows(ui, a, true);
+                    audio_fx_ui::audio_fx_rows(ui, a, ids, ("group", gi));
+                })
             });
         }
         // Transition: shown from the first layer, written to all of them.
         if let Some(&first) = members.first() {
             let mut t = self.comp.layers[first].transition.clone();
             let before = t.clone();
-            section(ui, "Transition", |ui| {
-                param_row(
-                    ui,
-                    "Duration",
-                    &mut t.duration,
-                    RowOpts {
-                        wheel: Some(Wheel::Log { smallest: 0.05 }),
-                        hover: "Transition time of every layer in the group",
-                        ..Default::default()
-                    },
-                );
-                choice_row(ui, "Mode", ("group-trans", gi), &mut t.blend_mode, |m| {
-                    shader_blend(m).is_some()
-                });
+            srt.item(ui, "Transition", |ui| {
+                section(ui, "Transition", |ui| {
+                    param_row(
+                        ui,
+                        "Duration",
+                        &mut t.duration,
+                        RowOpts {
+                            wheel: Some(Wheel::Log { smallest: 0.05 }),
+                            hover: "Transition time of every layer in the group",
+                            ..Default::default()
+                        },
+                    );
+                    choice_row(ui, "Mode", ("group-trans", gi), &mut t.blend_mode, |m| {
+                        shader_blend(m).is_some()
+                    });
+                })
             });
             if t != before {
                 for &l in &members {
@@ -4802,32 +4828,34 @@ impl LavmfxApp {
             .collect();
         let mut dir = None;
         let mut stop = false;
-        section(ui, "Transport", |ui| {
-            ui.horizontal(|ui| {
-                ui.add_space(LABEL_W + 3.0);
-                let live = !playing.is_empty();
-                for (i, (icon, hover)) in [
-                    (TransportIcon::Back, "Play all backward"),
-                    (TransportIcon::Pause, "Pause all"),
-                    (TransportIcon::Forward, "Play all forward"),
-                ]
-                .into_iter()
-                .enumerate()
-                {
-                    let on = live && playing.iter().all(|&l| self.playing_direction(l) == Some(i as i32));
-                    if transport_icon(ui, icon, on).on_hover_text(hover).clicked() && live {
-                        dir = Some(i);
+        srt.item(ui, "Transport", |ui| {
+            section(ui, "Transport", |ui| {
+                ui.horizontal(|ui| {
+                    ui.add_space(LABEL_W + 3.0);
+                    let live = !playing.is_empty();
+                    for (i, (icon, hover)) in [
+                        (TransportIcon::Back, "Play all backward"),
+                        (TransportIcon::Pause, "Pause all"),
+                        (TransportIcon::Forward, "Play all forward"),
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    {
+                        let on = live && playing.iter().all(|&l| self.playing_direction(l) == Some(i as i32));
+                        if transport_icon(ui, icon, on).on_hover_text(hover).clicked() && live {
+                            dir = Some(i);
+                        }
                     }
-                }
-                if ui
-                    .add_enabled(live, egui::Button::new("Stop"))
-                    .on_hover_text("Clear every layer of the group")
-                    .clicked()
-                {
-                    stop = true;
-                }
-                ui.label(RichText::new(format!("{} playing", playing.len())).weak().small());
-            });
+                    if ui
+                        .add_enabled(live, egui::Button::new("Stop"))
+                        .on_hover_text("Clear every layer of the group")
+                        .clicked()
+                    {
+                        stop = true;
+                    }
+                    ui.label(RichText::new(format!("{} playing", playing.len())).weak().small());
+                });
+            })
         });
         if let Some(d) = dir {
             for &l in &playing {
@@ -4839,32 +4867,37 @@ impl LavmfxApp {
                 self.stop_layer(l);
             }
         }
-        section(ui, "Layers", |ui| {
-            for &l in members.iter().rev() {
-                let name = self.comp.layers[l].name.value.clone();
+        srt.item(ui, "Layers", |ui| {
+            section(ui, "Layers", |ui| {
+                for &l in members.iter().rev() {
+                    let name = self.comp.layers[l].name.value.clone();
+                    if ui
+                        .selectable_label(false, name)
+                        .on_hover_text("Show layer settings")
+                        .clicked()
+                    {
+                        self.selected_layer = Some(l);
+                        self.focus_tab = Some(dock::Tab::Layer);
+                    }
+                }
+            });
+            ui.horizontal(|ui| {
+                if ui.button("Rename…").clicked() {
+                    self.apply_grid(structure::GridAction::Rename(structure::RenameTarget::Group(gi)));
+                }
                 if ui
-                    .selectable_label(false, name)
-                    .on_hover_text("Show layer settings")
+                    .button("Ungroup")
+                    .on_hover_text("Dissolve the group; its layers stay")
                     .clicked()
                 {
-                    self.selected_layer = Some(l);
-                    self.focus_tab = Some(dock::Tab::Layer);
+                    self.apply_grid(structure::GridAction::RemoveGroup(gi));
                 }
-            }
+            });
         });
-        ui.horizontal(|ui| {
-            if ui.button("Rename…").clicked() {
-                self.apply_grid(structure::GridAction::Rename(structure::RenameTarget::Group(gi)));
-            }
-            if ui
-                .button("Ungroup")
-                .on_hover_text("Dissolve the group; its layers stay")
-                .clicked()
-            {
-                self.apply_grid(structure::GridAction::RemoveGroup(gi));
-            }
+        srt.item(ui, "Effects", |ui| {
+            effects_ui::effects_section(ui, &mut self.comp, FxTarget::Group(gi))
         });
-        effects_ui::effects_section(ui, &mut self.comp, FxTarget::Group(gi));
+        srt.end(ui);
     }
 
     /// Layer panel `m`: settings of its layer (pinned, or the selected one).
@@ -4882,95 +4915,114 @@ impl LavmfxApp {
             ui.label(RichText::new("Name").weak());
             ui.text_edit_singleline(&mut layer.name.value);
         });
-        widgets::dashboard_section(ui, &mut layer.dashboard, ids, ("layer", layer.id), true);
-        section(ui, "Layer", |ui| {
-            param_row(
-                ui,
-                "Master",
-                &mut layer.master,
-                RowOpts {
-                    animate: true,
-                    ..Default::default()
-                },
-            );
-            if view_cf {
-                choice_row(ui, "Crossfader", ("layer-cf", li), &mut layer.crossfadergroup, |_| true);
-            }
-            bool_row(ui, "Bypass", &mut layer.bypassed.value, "Hide this layer");
-            bool_row(ui, "Solo", &mut layer.solo.value, "Show only soloed layers");
-            let mut v = !layer.video_off;
-            if bool_row(ui, "Video", &mut v, "Show this layer's video (V)") {
-                layer.video_off = !v;
-            }
-            let mut a = !layer.audio_off;
-            if view_audio && bool_row(ui, "Audio", &mut a, "Play this layer's audio (A)") {
-                layer.audio_off = !a;
-            }
-            bool_row(
-                ui,
-                "Ignore column",
-                &mut layer.ignorecolumntrigger.value,
-                "Column launches skip this layer",
-            );
+        // Right-click a section's band to put it elsewhere (saved with the composition).
+        let mut srt = widgets::Sorted::begin(ui, "Layer");
+        srt.item(ui, "Dashboard", |ui| {
+            widgets::dashboard_section(ui, &mut layer.dashboard, ids, ("layer", layer.id), true)
         });
-        section(ui, "Video", |ui| {
-            if let Some(v) = &mut layer.video {
+        srt.item(ui, "Layer", |ui| {
+            section(ui, "Layer", |ui| {
                 param_row(
                     ui,
-                    "Opacity",
-                    &mut v.track.opacity,
+                    "Master",
+                    &mut layer.master,
                     RowOpts {
                         animate: true,
                         ..Default::default()
                     },
                 );
-            }
-            if let Some(b) = layer.blend_mode_mut(ids) {
-                choice_row(ui, "Blend Mode", ("layer-blend", li), b, |m| shader_blend(m).is_some());
-            }
+                if view_cf {
+                    choice_row(ui, "Crossfader", ("layer-cf", li), &mut layer.crossfadergroup, |_| true);
+                }
+                bool_row(ui, "Bypass", &mut layer.bypassed.value, "Hide this layer");
+                bool_row(ui, "Solo", &mut layer.solo.value, "Show only soloed layers");
+                let mut v = !layer.video_off;
+                if bool_row(ui, "Video", &mut v, "Show this layer's video (V)") {
+                    layer.video_off = !v;
+                }
+                let mut a = !layer.audio_off;
+                if view_audio && bool_row(ui, "Audio", &mut a, "Play this layer's audio (A)") {
+                    layer.audio_off = !a;
+                }
+                bool_row(
+                    ui,
+                    "Ignore column",
+                    &mut layer.ignorecolumntrigger.value,
+                    "Column launches skip this layer",
+                );
+            })
+        });
+        srt.item(ui, "Video", |ui| {
+            section(ui, "Video", |ui| {
+                if let Some(v) = &mut layer.video {
+                    param_row(
+                        ui,
+                        "Opacity",
+                        &mut v.track.opacity,
+                        RowOpts {
+                            animate: true,
+                            ..Default::default()
+                        },
+                    );
+                }
+                if let Some(b) = layer.blend_mode_mut(ids) {
+                    choice_row(ui, "Blend Mode", ("layer-blend", li), b, |m| shader_blend(m).is_some());
+                }
+            })
         });
         if let Some(a) = layer.audio.as_mut().filter(|_| view_audio) {
-            section(ui, "Audio", |ui| {
-                widgets::audio_rows(ui, a, true);
-                audio_fx_ui::audio_fx_rows(ui, a, ids, ("layer", li));
+            srt.item(ui, "Audio", |ui| {
+                section(ui, "Audio", |ui| {
+                    widgets::audio_rows(ui, a, true);
+                    audio_fx_ui::audio_fx_rows(ui, a, ids, ("layer", li));
+                })
             });
         }
-        section(ui, "Transition", |ui| {
-            param_row(
-                ui,
-                "Duration",
-                &mut layer.transition.duration,
-                RowOpts {
-                    wheel: Some(Wheel::Log { smallest: 0.05 }),
-                    hover: "Fade time when a new clip starts or the layer is cleared (0 = cut)",
-                    ..Default::default()
-                },
-            );
-            choice_row(ui, "Mode", ("layer-trans", li), &mut layer.transition.blend_mode, |m| {
-                shader_blend(m).is_some()
-            });
+        srt.item(ui, "Transition", |ui| {
+            section(ui, "Transition", |ui| {
+                param_row(
+                    ui,
+                    "Duration",
+                    &mut layer.transition.duration,
+                    RowOpts {
+                        wheel: Some(Wheel::Log { smallest: 0.05 }),
+                        hover: "Fade time when a new clip starts or the layer is cleared (0 = cut)",
+                        ..Default::default()
+                    },
+                );
+                choice_row(ui, "Mode", ("layer-trans", li), &mut layer.transition.blend_mode, |m| {
+                    shader_blend(m).is_some()
+                });
+            })
         });
-        section(ui, "Autopilot", |ui| {
-            widgets::autopilot_buttons(ui, layer, ids);
-            let mut on_beat = layer.autopilot_on_beat();
-            widgets::toggle(
-                ui,
-                &mut on_beat,
-                "On beat",
-                "Change on the next beat detected on the External FFT input instead of the next bar \
+        srt.item(ui, "Autopilot", |ui| {
+            section(ui, "Autopilot", |ui| {
+                widgets::autopilot_buttons(ui, layer, ids);
+                let mut on_beat = layer.autopilot_on_beat();
+                widgets::toggle(
+                    ui,
+                    &mut on_beat,
+                    "On beat",
+                    "Change on the next beat detected on the External FFT input instead of the next bar \
                  (without a beat within a bar it changes anyway)",
-            );
-            if on_beat != layer.autopilot_on_beat() {
-                layer.set_autopilot_on_beat(ids, on_beat);
-            }
-            ui.label(
-                RichText::new("Moves on when a clip has played its Loops (Clip panel › Autopilot).")
-                    .weak()
-                    .small(),
-            );
+                );
+                if on_beat != layer.autopilot_on_beat() {
+                    layer.set_autopilot_on_beat(ids, on_beat);
+                }
+                ui.label(
+                    RichText::new("Moves on when a clip has played its Loops (Clip panel › Autopilot).")
+                        .weak()
+                        .small(),
+                );
+            })
         });
-        effects_ui::transform_block(ui, &mut self.comp, FxTarget::Layer(li));
-        effects_ui::effects_section(ui, &mut self.comp, FxTarget::Layer(li));
+        srt.item(ui, "Transform", |ui| {
+            effects_ui::transform_block(ui, &mut self.comp, FxTarget::Layer(li))
+        });
+        srt.item(ui, "Effects", |ui| {
+            effects_ui::effects_section(ui, &mut self.comp, FxTarget::Layer(li))
+        });
+        srt.end(ui);
     }
 
     fn preview(&mut self, ui: &mut egui::Ui) {
@@ -5431,6 +5483,10 @@ impl eframe::App for LavmfxApp {
             let folds = widgets::saved_folds(&ctx);
             if folds != self.comp.view_state.folds {
                 self.comp.view_state.folds = folds;
+            }
+            let orders = widgets::saved_orders(&ctx);
+            if orders != self.comp.view_state.orders {
+                self.comp.view_state.orders = orders;
             }
         }
         widgets::guard_wheel(&ctx);
