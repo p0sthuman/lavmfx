@@ -16,14 +16,11 @@ When a check needs sound, start at a low volume.
 
 ## Hardware we don't have
 
-- **Game controllers:** use Shortcuts › Edit Gamepad… (Ctrl+G).
-  - The pad is listed and "Last: …" follows your presses.
-  - A learnt button launches a column.
-  - A trigger moves a fader.
-  - A stick nudges a value while held, and stops at rest. Stick drift should
-    be ignored.
-  - Mapping a button to a layer's Bypass flips it on each press.
-  - Mappings survive a restart.
+- **Game controllers:**
+  - Mappings are kept with the app, not the composition: open another
+    composition and they still work there.
+  - Scroll the clip grid down, then use the buttons in the Edit Gamepad
+    window: they react, also where grid slots lie under the window.
   - Please try different pads, on Linux and Windows.
 - **MIDI controllers:**
   - Learn on clip slots, column headers, cue buttons and the Parameter Cues
@@ -106,14 +103,9 @@ When a check needs sound, start at a low volume.
   - Try it on a real object with a projector: line the picture up with the
     Object and Projector rows, then calibrate it with Pick on canvas (6 or
     more points spread over the object) and report the error it shows.
-- **Reopening a saved composition:** fold and open sections in the
-  Composition, Layer, Group and Clip panels and in effects (also Transform's
-  Scale / Rotation / Anchor), select a clip, zoom the timeline, save, close
-  the app and open the file again: everything looks as it was. Folding alone
-  doesn't mark the composition as unsaved, and Undo doesn't unfold anything.
-- **Wheel on horizontal scroll bars:** with the pointer on the bottom scroll
-  bar of the clip grid or a panel, the wheel scrolls sideways. Also with a
-  touchpad.
+- **Wheel on horizontal scroll bars:** the wheel on the bottom scroll bar of
+  the clip grid or a panel scrolls sideways, now twice as far per notch. Is
+  the speed right?
 - **Slice Chase › Cycle:** save three or more sequences, turn Cycle on
   in a chase effect and drive Cycle Pos (P menu ›
   Timeline over 16 beats, or BPM / Beat / FFT): the effect steps through
@@ -174,16 +166,7 @@ When a check needs sound, start at a low volume.
   - Behaviour across a daylight-saving change.
   - `.ics` import from your calendar app, with weekly repeats, UNTIL and
     COUNT.
-- **SVG import:** drawings from different editors become slices, masks and
-  input masks. Curves should look round, and compound paths should split
-  into parts.
-- **Bezier masks:**
-  - Add, cut and feather.
-  - Edit anchors and handles on the canvas.
-  - Check the result on a real projector.
-- **Bezier warp handles:**
-  - Bending grid lines on a curved surface.
-  - Changing the grid density with handles on.
+- **Bezier masks:** check the result on a real projector.
 - **Image formats:** EXR and HDR photos should look the way they do in an
   image viewer. Also try TGA, PSD, DDS and QOI files from different tools.
 - **Audio effects:** each of the six, on clip, layer, group and composition
@@ -200,6 +183,29 @@ When a check needs sound, start at a low volume.
     wall.
   - Stepping on FFT hits, on the beat and by MIDI.
 
+- **Signals** (View › Panels › Signals):
+  - Add a Value and a Formula that reads it (e.g. `fader * 0.5`); the
+    meters follow the slider.
+  - Drag a signal by its ≡ handle onto a parameter row: the parameter
+    follows it. Try two signals on one parameter with each Combine mode,
+    and the … transform (invert, range, steps, smoothing).
+  - A broken formula shows its error and keeps the last good one running.
+  - `/composition/signals/<name>` over OSC and REST, and MIDI / key learn
+    on a value's slider.
+  - Save, reopen, undo / redo.
+- **Media Bin** (View › Panels › Media Bin):
+  - Drop files from the file manager onto it; drag grid clips in, and bin
+    clips onto grid slots, layer headers, page tabs and other bins' tabs.
+  - Bins (+, rename, remove) and pages (+, rename, move, remove).
+  - Each voice mode with two or three layers ticked under Layers.
+  - Quantise 1 Bar with the clock running: a clip waits (amber) until the bar.
+  - Preload on: launches start at once.
+  - Auto-eject on a clip set to play once.
+  - Click a bin clip: it shows in the Clip panel; add an effect and change
+    its settings there while it plays.
+  - Search, sort, Wall / List, thumbnail size.
+  - Save, reopen, undo / redo of page and clip edits. Opening the panel on a
+    new composition doesn't mark it as unsaved.
 - **NDI HX sources** (phone camera apps, HX cameras, Screen Capture HX):
   received like any NDI source; check the colours and that 4K HX keeps up.
 

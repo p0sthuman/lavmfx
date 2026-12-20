@@ -165,6 +165,9 @@ pub struct Learn {
     addresses_at: Option<Instant>,
     /// Click taken from the input this frame (hit-tested in `raw_input_hook`).
     clicked: Option<egui::Pos2>,
+    /// The learn window last frame: clicks there are its own, even over a
+    /// target under it (a scrolled grid puts slots there).
+    window: Option<egui::Rect>,
 }
 
 /// Frame-local registry in egui's memory (widgets are free functions).
@@ -637,6 +640,7 @@ impl LavmfxApp {
             addresses: HashMap::new(),
             addresses_at: None,
             clicked: None,
+            window: None,
         });
     }
 
@@ -651,7 +655,7 @@ impl LavmfxApp {
                 button: egui::PointerButton::Primary,
                 pressed,
                 ..
-            } if l.rects.iter().any(|(r, _)| r.contains(*pos)) => {
+            } if !l.window.is_some_and(|w| w.contains(*pos)) && l.rects.iter().any(|(r, _)| r.contains(*pos)) => {
                 if *pressed {
                     hit = Some(*pos);
                 }
@@ -793,6 +797,10 @@ impl LavmfxApp {
             egui::Id::unique("learn-overlay"),
         ));
         for (r, a) in &l.rects {
+            // Not over the learn window (its own clicks win there too).
+            if l.window.is_some_and(|w| w.contains(r.center())) {
+                continue;
+            }
             let sel = l.target.as_deref() == Some(a.as_str());
             let mapped = labels.get(a.as_str());
             let fill = if sel {
@@ -839,7 +847,7 @@ impl LavmfxApp {
         let mut remove: Option<usize> = None;
         let mut clear = false;
         let mut done = false;
-        egui::Window::new(title)
+        let shown = egui::Window::new(title)
             .open(&mut open)
             .resizable(false)
             .default_pos(ctx.content_rect().right_top() + egui::vec2(-340.0, 60.0))
@@ -992,6 +1000,9 @@ impl LavmfxApp {
                     }
                 });
             });
+        if let Some(l) = &mut self.learn {
+            l.window = shown.map(|r| r.response.rect);
+        }
         if let Some(i) = remove {
             match kind {
                 LearnKind::Keyboard => {

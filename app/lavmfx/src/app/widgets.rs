@@ -1159,6 +1159,10 @@ pub fn guard_wheel(ctx: &egui::Context) {
     wheel_on_horizontal_bar(ctx);
 }
 
+/// How much further the wheel scrolls on a horizontal bar than egui scrolls
+/// a page vertically (user: rows are short, columns are long).
+const BAR_WHEEL_SPEED: f32 = 2.0;
+
 /// With the pointer on a horizontal scroll bar (the clip grid's, a panel's),
 /// the wheel scrolls sideways: its up / down turns into left / right before
 /// any scroll area reads it. egui would scroll vertically there.
@@ -1175,7 +1179,7 @@ fn wheel_on_horizontal_bar(ctx: &egui::Context) {
     if on_bar {
         ctx.input_mut(|i| {
             let d = i.smooth_scroll_delta;
-            i.smooth_scroll_delta = egui::vec2(d.x + d.y, 0.0);
+            i.smooth_scroll_delta = egui::vec2(d.x + d.y * BAR_WHEEL_SPEED, 0.0);
         });
     }
 }
