@@ -448,6 +448,58 @@ fn compare(a: &Clip, b: &Clip, key: SortKey) -> Ordering {
     }
 }
 
+/// Most files of the shown page opened ahead when a bin preloads (each is a
+/// decoder thread holding its first frame).
+pub const MAX_PRELOAD: usize = 8;
+
+impl MediaBin {
+    /// The Beat Snap option a launch from this bin waits for: the bin's
+    /// quantise, or `composition` (the composition's Beat Snap) when it's
+    /// "Composition Determined".
+    pub fn snap_option<'a>(&'a self, composition: &'a str) -> &'a str {
+        if self.quantise == CLIP_BEAT_SNAP[0] {
+            composition
+        } else {
+            &self.quantise
+        }
+    }
+
+    /// Ids and files of the clips to open ahead: the first
+    /// [`MAX_PRELOAD`] file clips of the shown page (none when preload is
+    /// off). Sources and generators need no opening.
+    pub fn preload_files(&self) -> Vec<(Id, String)> {
+        if !self.preload {
+            return Vec::new();
+        }
+        let Some(p) = self.current() else {
+            return Vec::new();
+        };
+        p.clips
+            .iter()
+            .filter(|c| c.source().is_none() && !c.is_missing())
+            .filter_map(|c| Some((c.id, c.video_path()?.to_string())))
+            .take(MAX_PRELOAD)
+            .collect()
+    }
+}
+
+/// Put a copy of bin clip `id` into the playback stage
+/// ([`Timeline::staged`](crate::timeline::Timeline::staged), reached through
+/// [`STAGE_DECK`](crate::timeline::STAGE_DECK)) under its own id, which is
+/// positive, unlike the timeline's staged clips; its index there. `None`
+/// when no bin has the clip.
+pub fn stage(comp: &mut Composition, id: Id) -> Option<usize> {
+    if let Some(i) = comp.timeline.staged_index(id) {
+        return Some(i);
+    }
+    let (b, slot) = comp.find_bin_clip(id)?;
+    let mut clip = comp.bins[b].clip(slot)?.clone();
+    clip.selected = None;
+    clip.connected = None;
+    comp.timeline.staged.push(clip);
+    Some(comp.timeline.staged.len() - 1)
+}
+
 impl Composition {
     pub fn bin(&self, id: Id) -> Option<&MediaBin> {
         self.bins.iter().find(|b| b.id == id)
@@ -790,6 +842,49 @@ mod tests {
         assert_eq!(prev.bin(id).unwrap().clip_count(), 0);
         let prev = h.undo(&prev).unwrap();
         assert!(prev.bins.is_empty());
+    }
+
+    #[test]
+    fn staged_for_playback() {
+        use crate::timeline::{STAGE_DECK, restage};
+        let mut c = comp();
+        let id = c.add_bin("");
+        let clip = file_clip(&mut c, "a", 500.0);
+        let cid = clip.id;
+        c.bin_mut(id).unwrap().insert(0, 0, clip);
+        let col = stage(&mut c, cid).unwrap();
+        assert_eq!(stage(&mut c, cid), Some(col), "staged once");
+        assert_eq!(c.clip(STAGE_DECK, 0, col).unwrap().id, cid);
+        assert!(stage(&mut c, cid + 1000).is_none());
+        // Staged again after an undo dropped the stage.
+        c.timeline.staged.clear();
+        assert_eq!(restage(&mut c, cid), Some(0));
+        assert_eq!(c.timeline.staged[0].name.value, "a");
+    }
+
+    #[test]
+    fn quantise_and_preload() {
+        let mut c = comp();
+        let id = c.add_bin("");
+        for n in 0..(MAX_PRELOAD + 2) {
+            let clip = file_clip(&mut c, &format!("f{n}"), 500.0);
+            c.bin_mut(id).unwrap().insert(0, usize::MAX, clip);
+        }
+        let mut g = Clip::empty(&mut c.ids);
+        assert!(g.load_source(&mut c.ids, "Gradient"));
+        c.bin_mut(id).unwrap().insert(0, 0, g);
+        let b = c.bin_mut(id).unwrap();
+        assert_eq!(b.snap_option("1 Bar"), "1 Bar");
+        b.set_quantise("1/4 Bar");
+        assert_eq!(b.snap_option("1 Bar"), "1/4 Bar");
+        assert!(b.preload_files().is_empty(), "preload off");
+        b.preload = true;
+        let files = b.preload_files();
+        assert_eq!(files.len(), MAX_PRELOAD);
+        assert_eq!(files[0].1, "/m/f0.mov", "sources need no opening");
+        b.add_page(&mut IdGen::new(), "");
+        b.set_page(1);
+        assert!(b.preload_files().is_empty(), "only the shown page");
     }
 
     #[test]

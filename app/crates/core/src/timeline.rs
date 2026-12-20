@@ -574,6 +574,22 @@ pub fn stage(comp: &mut Composition, id: u64) -> Option<usize> {
     Some(comp.timeline.staged.len() - 1)
 }
 
+/// Whether staged clip id `sid` belongs to the timeline (negative), not to
+/// a Media Bin (positive: the bin clip's own id, see [`crate::bin::stage`]).
+pub fn is_timeline_staged(sid: Id) -> bool {
+    sid < 0
+}
+
+/// Stage the clip a staged id stands for again (after an undo or a
+/// [`unstage_except`] dropped it): a timeline clip or a bin clip.
+pub fn restage(comp: &mut Composition, sid: Id) -> Option<usize> {
+    if is_timeline_staged(sid) {
+        stage(comp, sid.unsigned_abs())
+    } else {
+        crate::bin::stage(comp, sid)
+    }
+}
+
 /// Pass control writes aimed at grid clips (animation lanes on
 /// `/composition/layers/L/clips/C/…`) on to the staged copies of those clips,
 /// which are what plays while the timeline shows them; how many parameters
@@ -603,6 +619,9 @@ pub fn mirror_to_staged(
     }
     let mut n = 0;
     for i in 0..comp.timeline.staged.len() {
+        if !is_timeline_staged(comp.timeline.staged[i].id) {
+            continue;
+        }
         let tl_id = comp.timeline.staged[i].id.unsigned_abs();
         let Some(TlSource::Grid(gid)) = comp.timeline.clip(tl_id).map(|c| c.source.clone()) else {
             continue;

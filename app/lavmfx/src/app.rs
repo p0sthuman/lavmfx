@@ -37,6 +37,7 @@ mod signals_ui;
 mod smpte;
 mod tablet;
 pub(crate) use dock::config_dir;
+mod bin_run;
 mod ffgl_host;
 mod gpu_check;
 mod help;
@@ -245,6 +246,7 @@ pub struct LavmfxApp {
     cue_state: cues_ui::CueState,
     /// The playing timeline (transport, what it put on which layer).
     tl_run: timeline_run::TimelineRun,
+    bin_run: bin_run::BinRun,
     /// Timeline › Render running.
     show_render: Option<show_render::ShowRender>,
     /// Timeline proxies (PROXY, Make proxies).
@@ -417,6 +419,7 @@ impl LavmfxApp {
             lasers: Default::default(),
             cue_state: Default::default(),
             tl_run: Default::default(),
+            bin_run: Default::default(),
             show_render: None,
             proxies: Default::default(),
             tl_view: Default::default(),
@@ -452,6 +455,7 @@ impl LavmfxApp {
             app.outputs.set_mode(OutputMode::Windowed(0));
         }
         app.mark_saved();
+        app.debug_bin_hook();
         // Debug: `LAVMFX_SCREENSHOT_TESTCARD=1` starts with Show Test Card on.
         if std::env::var_os("LAVMFX_SCREENSHOT").is_some() && std::env::var_os("LAVMFX_SCREENSHOT_TESTCARD").is_some() {
             app.outputs.test_card = true;
@@ -1095,6 +1099,7 @@ impl LavmfxApp {
                 self.cue_state = Default::default();
                 self.finish_show_render(Some("another composition was opened".into()));
                 self.tl_run = Default::default();
+                self.bin_run.clear();
                 self.tl_view.selected = None;
                 self.comp = c;
                 self.restore_view = true;
@@ -1953,14 +1958,10 @@ impl LavmfxApp {
             layer.clips[ci].load_folder(&mut self.comp.ids, &path.to_string_lossy());
             return true;
         }
-        if !lavmfx_media::is_media_file(path) && path.extension().is_some() {
-            self.status = format!("Not a video, image or audio file: {}", path.display());
-            return false;
-        }
-        let info = match lavmfx_media::probe(path) {
+        let info = match probe_media(path) {
             Ok(i) => i,
             Err(e) => {
-                self.status = format!("Can't open: {e}");
+                self.status = e;
                 return false;
             }
         };
@@ -1970,17 +1971,14 @@ impl LavmfxApp {
         let Some(layer) = self.comp.layers.get_mut(li) else {
             return false;
         };
-        let stem = path
-            .file_stem()
-            .map(|s| s.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        layer.clips[ci].load_video(&mut self.comp.ids, &stem, playback::file_info(&info));
-        // Preferences › Defaults (transport, play mode, direction).
-        self.prefs
-            .apply_clip_defaults(&mut layer.clips[ci], &mut self.comp.ids, self.clock.bpm);
-        if info.is_still {
-            layer.clips[ci].set_still_transport(&mut self.comp.ids, self.clock.bpm);
-        }
+        load_media(
+            &mut layer.clips[ci],
+            &mut self.comp.ids,
+            &self.prefs,
+            self.clock.bpm,
+            path,
+            &info,
+        );
         true
     }
 
@@ -5160,6 +5158,7 @@ impl eframe::App for LavmfxApp {
         self.tick_timeline();
         prof::mark("timeline");
         self.tick_launches();
+        self.tick_bins();
         self.poll_openings();
         prof::mark("launches/openings");
         self.sync_resolution();
@@ -6747,6 +6746,35 @@ fn debug_screenshot(ctx: &egui::Context, started: Instant) {
                 }
             },
         )));
+    }
+}
+
+/// File info of a media file, or why it can't be a clip (status text).
+fn probe_media(path: &Path) -> Result<lavmfx_media::MediaInfo, String> {
+    if !lavmfx_media::is_media_file(path) && path.extension().is_some() {
+        return Err(format!("Not a video, image or audio file: {}", path.display()));
+    }
+    lavmfx_media::probe(path).map_err(|e| format!("Can't open: {e}"))
+}
+
+/// Put a probed media file into `clip` (keeps its id), with Preferences ›
+/// Defaults (transport, play mode, direction) applied.
+fn load_media(
+    clip: &mut lavmfx_core::Clip,
+    ids: &mut lavmfx_core::IdGen,
+    prefs: &prefs::Preferences,
+    bpm: f64,
+    path: &Path,
+    info: &lavmfx_media::MediaInfo,
+) {
+    let stem = path
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    clip.load_video(ids, &stem, playback::file_info(info));
+    prefs.apply_clip_defaults(clip, ids, bpm);
+    if info.is_still {
+        clip.set_still_transport(ids, bpm);
     }
 }
 
