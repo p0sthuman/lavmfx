@@ -1,0 +1,888 @@
+//! Media Bin panels (`Tab::Bin(n)`): a bin's pages as tabs, its clips as a
+//! wrapping wall of thumbnails (or a list), search and sort, and the bin's
+//! playback settings (target layers, voice mode, quantise, auto-eject,
+//! preload). A click on a clip launches it ([`LavmfxApp::trigger_bin`]).
+//!
+//! Dragging: a bin clip dropped on another clip or a page tab moves there
+//! (Alt / Ctrl: a copy), on a grid slot it's copied into the slot, on a
+//! layer header it plays on that layer. Grid clips and files dropped on a
+//! bin are added to the shown page.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+
+use eframe::egui::{self, Rect, RichText, Sense, pos2, vec2};
+use lavmfx_core::Id;
+use lavmfx_core::bin::{SortKey, Voice};
+use lavmfx_core::defaults::CLIP_BEAT_SNAP;
+
+use super::{LavmfxApp, dock, theme, widgets};
+
+/// A bin clip being dragged.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BinClipDrag {
+    pub bin: Id,
+    pub clip: Id,
+}
+
+/// How a bin panel shows its clips (per panel, not saved).
+#[derive(Debug, Clone)]
+pub struct BinView {
+    /// Thumbnail width in points.
+    pub size: f32,
+    pub list: bool,
+    pub search: String,
+    /// Bin name being edited.
+    rename: Option<String>,
+    /// Page (index, name) being renamed.
+    page_rename: Option<(usize, String)>,
+}
+
+impl Default for BinView {
+    fn default() -> Self {
+        Self {
+            size: 112.0,
+            list: false,
+            search: String::new(),
+            rename: None,
+            page_rename: None,
+        }
+    }
+}
+
+const MIN_SIZE: f32 = 64.0;
+const MAX_SIZE: f32 = 240.0;
+/// Height of the name strip under each thumbnail.
+const NAME_H: f32 = 18.0;
+const ROW_H: f32 = 20.0;
+
+/// Where a drop lands in the bin panels, from the rects they drew. Kept for
+/// one more frame, since a drag ends in panels drawn before or after them.
+#[derive(Default)]
+pub struct BinDrops {
+    cur: DropRects,
+    prev: DropRects,
+}
+
+#[derive(Default)]
+struct DropRects {
+    /// Whole clip area of a panel: (rect, bin, page, clips on the page).
+    zones: Vec<(Rect, Id, usize, usize)>,
+    /// One clip: (rect, bin, page, index).
+    tiles: Vec<(Rect, Id, usize, usize)>,
+    /// A page tab: (rect, bin, page).
+    tabs: Vec<(Rect, Id, usize)>,
+}
+
+/// What a drop on the bins hits.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum BinTarget {
+    /// Insert on a page at an index.
+    At { bin: Id, page: usize, index: usize },
+    /// The end of a page (a page tab).
+    Page { bin: Id, page: usize },
+}
+
+impl BinDrops {
+    /// Once a frame, before the panels.
+    pub fn new_frame(&mut self) {
+        self.prev = std::mem::take(&mut self.cur);
+    }
+
+    pub fn at(&self, p: egui::Pos2) -> Option<BinTarget> {
+        [&self.cur, &self.prev].into_iter().find_map(|r| r.at(p))
+    }
+
+    /// The rect a target would show its outline on.
+    fn rect_of(&self, t: BinTarget) -> Option<Rect> {
+        [&self.cur, &self.prev].into_iter().find_map(|r| match t {
+            BinTarget::At { bin, page, .. } => r.zones.iter().find(|z| z.1 == bin && z.2 == page).map(|z| z.0),
+            BinTarget::Page { bin, page } => r.tabs.iter().find(|z| z.1 == bin && z.2 == page).map(|z| z.0),
+        })
+    }
+}
+
+impl DropRects {
+    fn at(&self, p: egui::Pos2) -> Option<BinTarget> {
+        if let Some(&(_, bin, page)) = self.tabs.iter().find(|t| t.0.contains(p)) {
+            return Some(BinTarget::Page { bin, page });
+        }
+        if let Some(&(r, bin, page, i)) = self.tiles.iter().find(|t| t.0.contains(p)) {
+            // The right half of a clip inserts after it.
+            let index = if p.x > r.center().x { i + 1 } else { i };
+            return Some(BinTarget::At { bin, page, index });
+        }
+        let &(_, bin, page, n) = self.zones.iter().find(|z| z.0.contains(p))?;
+        Some(BinTarget::At { bin, page, index: n })
+    }
+}
+
+/// Changes picked in a panel, applied after drawing it.
+enum Act {
+    Trigger(Id),
+    Remove(usize),
+    ToPage(usize, usize),
+    SetPage(usize),
+    AddPage,
+    RemovePage(usize),
+    RenamePage(usize, String),
+    MovePage(usize, usize),
+    RenameBin(String),
+    RemoveBin,
+    NewBin,
+    Voice(Voice),
+    Quantise(&'static str),
+    ToggleTarget(Id),
+    AutoEject(bool),
+    Preload(bool),
+    Sort(SortKey, bool),
+}
+
+/// Label on a clip without a thumbnail (sources, effect clips…).
+pub(super) fn source_badge(src: &lavmfx_core::sources::ClipSource) -> &'static str {
+    use lavmfx_core::sources::ClipSource;
+    match src {
+        ClipSource::Effect => "FX",
+        ClipSource::Generator(_) => "SOURCE",
+        ClipSource::Ndi(_) => "NDI",
+        ClipSource::Share(_) => lavmfx_media::share::backend(),
+        ClipSource::Capture(_) => "CAMERA",
+        ClipSource::Folder(_) => "FOLDER",
+        ClipSource::Stack(_) => "STACK",
+    }
+}
+
+/// One line of text cut to `width` with "…".
+fn fit(
+    painter: &egui::Painter,
+    text: &str,
+    size: f32,
+    width: f32,
+    color: egui::Color32,
+) -> std::sync::Arc<egui::Galley> {
+    let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), egui::FontId::proportional(size), color);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(width.max(1.0));
+    painter.layout_job(job)
+}
+
+fn duration_text(c: &lavmfx_core::Clip) -> String {
+    let ms = c
+        .video
+        .as_ref()
+        .and_then(|v| v.fileinfo.as_ref())
+        .map_or(0.0, |f| f.duration_ms);
+    if ms <= 0.0 {
+        return String::new();
+    }
+    let s = (ms / 1000.0).round() as u64;
+    format!("{}:{:02}", s / 60, s % 60)
+}
+
+impl LavmfxApp {
+    /// Add a new bin and show its panel.
+    pub(crate) fn new_bin(&mut self) {
+        if self.comp.bins.len() > usize::from(u8::MAX) {
+            self.status = "No more Media Bins".into();
+            return;
+        }
+        self.comp.add_bin("");
+        dock::open_bin_tab(&mut self.dock, (self.comp.bins.len() - 1) as u8);
+    }
+
+    /// View › Panels: one entry per bin, and New Media Bin.
+    pub(super) fn bins_view_menu(&mut self, ui: &mut egui::Ui) {
+        for (i, b) in self.comp.bins.iter().enumerate().take(usize::from(u8::MAX) + 1) {
+            let t = dock::Tab::Bin(i as u8);
+            let mut shown = dock::is_visible(&self.dock, t);
+            if ui.checkbox(&mut shown, format!("Media Bin: {}", b.name)).clicked() {
+                dock::show_or_hide_tab(&mut self.dock, t);
+            }
+        }
+        if ui.button("New Media Bin").clicked() {
+            self.new_bin();
+            ui.close();
+        }
+    }
+
+    pub(super) fn bin_panel(&mut self, ui: &mut egui::Ui, n: usize) {
+        let Some(bin) = self.comp.bins.get(n) else {
+            ui.add_space(8.0);
+            ui.label(RichText::new("This composition has no Media Bin here.").weak());
+            if ui.button("New Media Bin").clicked() {
+                self.new_bin();
+            }
+            return;
+        };
+        let bin_id = bin.id;
+        let mut view = self.bin_views.remove(&n).unwrap_or_default();
+        let mut acts = Vec::new();
+        self.bin_top_bar(ui, n, &mut view, &mut acts);
+        self.bin_page_tabs(ui, n, &mut view, &mut acts);
+        ui.separator();
+        self.bin_clips(ui, n, &view, &mut acts);
+        self.bin_views.insert(n, view);
+        self.apply_bin_acts(bin_id, acts);
+    }
+
+    fn bin_top_bar(&mut self, ui: &mut egui::Ui, n: usize, view: &mut BinView, acts: &mut Vec<Act>) {
+        let bin = &self.comp.bins[n];
+        let layers: Vec<(Id, String)> = self.comp.layers.iter().map(|l| (l.id, l.name.value.clone())).collect();
+        ui.horizontal_wrapped(|ui| {
+            match &mut view.rename {
+                Some(name) => {
+                    let r = ui.add(egui::TextEdit::singleline(name).desired_width(120.0));
+                    r.request_focus();
+                    if r.lost_focus() {
+                        if ui.input(|i| !i.key_pressed(egui::Key::Escape)) {
+                            acts.push(Act::RenameBin(name.clone()));
+                        }
+                        view.rename = None;
+                    }
+                }
+                None => {
+                    ui.menu_button(RichText::new(&bin.name).strong(), |ui| {
+                        if ui.button("Rename…").clicked() {
+                            view.rename = Some(bin.name.clone());
+                            ui.close();
+                        }
+                        if ui.button("New Media Bin").clicked() {
+                            acts.push(Act::NewBin);
+                            ui.close();
+                        }
+                        ui.separator();
+                        if ui.button("Remove this bin").clicked() {
+                            acts.push(Act::RemoveBin);
+                            ui.close();
+                        }
+                    })
+                    .response
+                    .on_hover_text("Rename, add or remove bins");
+                }
+            }
+            ui.separator();
+            // Target layers.
+            let names: Vec<String> = bin
+                .targets
+                .iter()
+                .filter_map(|t| layers.iter().position(|(id, _)| id == t).map(|i| (i + 1).to_string()))
+                .collect();
+            let label = if bin.voice == Voice::Selected {
+                "Layer: selected".to_string()
+            } else if names.is_empty() {
+                "Layers: none".to_string()
+            } else {
+                format!("Layers: {}", names.join(", "))
+            };
+            ui.menu_button(label, |ui| {
+                ui.label(RichText::new("Plays on").weak());
+                for (id, name) in layers.iter().rev() {
+                    let mut on = bin.targets.contains(id);
+                    if ui.checkbox(&mut on, name).clicked() {
+                        acts.push(Act::ToggleTarget(*id));
+                    }
+                }
+                if bin.voice == Voice::Selected {
+                    ui.label(
+                        RichText::new("Voice Selected plays on the selected layer")
+                            .small()
+                            .weak(),
+                    );
+                }
+            })
+            .response
+            .on_hover_text("The layers this bin plays on (with no layer ticked: the selected layer)");
+            egui::ComboBox::from_id_salt(("bin-voice", n))
+                .selected_text(format!("Voice: {}", bin.voice.name()))
+                .width(110.0)
+                .show_ui(ui, |ui| {
+                    for v in Voice::ALL {
+                        let hover = match v {
+                            Voice::Selected => "Play on the selected layer",
+                            Voice::Mono => "Play on the first ticked layer; each launch replaces the last",
+                            Voice::Cycle => "Play on the ticked layers in turn",
+                            Voice::Poly => "Play on a ticked layer that's free, else the one that started longest ago",
+                        };
+                        if ui
+                            .selectable_label(bin.voice == v, v.name())
+                            .on_hover_text(hover)
+                            .clicked()
+                        {
+                            acts.push(Act::Voice(v));
+                        }
+                    }
+                });
+            egui::ComboBox::from_id_salt(("bin-quantise", n))
+                .selected_text(if bin.quantise == CLIP_BEAT_SNAP[0] {
+                    "Quantise: comp".to_string()
+                } else {
+                    format!("Quantise: {}", bin.quantise)
+                })
+                .width(130.0)
+                .show_ui(ui, |ui| {
+                    for o in CLIP_BEAT_SNAP {
+                        if ui.selectable_label(bin.quantise == *o, *o).clicked() {
+                            acts.push(Act::Quantise(o));
+                        }
+                    }
+                })
+                .response
+                .on_hover_text("Launches wait for this beat boundary (comp: the composition's Clip Beat Snap)");
+            let mut eject = bin.auto_eject;
+            if ui
+                .checkbox(&mut eject, "Auto-eject")
+                .on_hover_text("Take a clip off its layer once it has played through")
+                .changed()
+            {
+                acts.push(Act::AutoEject(eject));
+            }
+            let mut preload = bin.preload;
+            if ui
+                .checkbox(&mut preload, "Preload")
+                .on_hover_text(format!(
+                    "Keep the files of the shown page open (the first {}), so launches start at once",
+                    lavmfx_core::bin::MAX_PRELOAD
+                ))
+                .changed()
+            {
+                acts.push(Act::Preload(preload));
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.menu_button("Sort", |ui| {
+                for (key, name) in [
+                    (SortKey::Name, "By name"),
+                    (SortKey::Path, "By file path"),
+                    (SortKey::Duration, "By length"),
+                ] {
+                    ui.horizontal(|ui| {
+                        if ui.button(name).clicked() {
+                            acts.push(Act::Sort(key, false));
+                            ui.close();
+                        }
+                        if ui.small_button("↓").on_hover_text("Reversed").clicked() {
+                            acts.push(Act::Sort(key, true));
+                            ui.close();
+                        }
+                    });
+                }
+            })
+            .response
+            .on_hover_text("Sort this page's clips");
+            ui.selectable_value(&mut view.list, false, "Wall");
+            ui.selectable_value(&mut view.list, true, "List");
+            if !view.list {
+                ui.add_sized(
+                    vec2(80.0, ui.spacing().interact_size.y),
+                    egui::Slider::new(&mut view.size, MIN_SIZE..=MAX_SIZE).show_value(false),
+                )
+                .on_hover_text("Thumbnail size");
+            }
+            widgets::search_field(ui, &mut view.search, "Search name or path");
+        });
+    }
+
+    fn bin_page_tabs(&mut self, ui: &mut egui::Ui, n: usize, view: &mut BinView, acts: &mut Vec<Act>) {
+        let bin = &self.comp.bins[n];
+        let (bin_id, shown, count) = (bin.id, bin.page, bin.pages.len());
+        let pal = theme::pal(ui);
+        let dragging_clip = egui::DragAndDrop::has_payload_of_type::<BinClipDrag>(ui.ctx());
+        let pos = ui.ctx().pointer_latest_pos();
+        ui.horizontal_wrapped(|ui| {
+            for (i, page) in bin.pages.iter().enumerate() {
+                if let Some((pi, name)) = &mut view.page_rename
+                    && *pi == i
+                {
+                    let r = ui.add(egui::TextEdit::singleline(name).desired_width(90.0));
+                    r.request_focus();
+                    if r.lost_focus() {
+                        if ui.input(|i| !i.key_pressed(egui::Key::Escape)) {
+                            acts.push(Act::RenamePage(i, name.clone()));
+                        }
+                        view.page_rename = None;
+                    }
+                    continue;
+                }
+                let label = format!("{} ({})", page.name, page.clips.len());
+                let r = ui.selectable_label(i == shown, label);
+                self.bin_drops.cur.tabs.push((r.rect, bin_id, i));
+                if dragging_clip && pos.is_some_and(|p| r.rect.contains(p)) {
+                    ui.painter()
+                        .rect_stroke(r.rect, 3.0, egui::Stroke::new(2.0, pal.drop), egui::StrokeKind::Inside);
+                }
+                if r.clicked() {
+                    acts.push(Act::SetPage(i));
+                }
+                if r.double_clicked() {
+                    view.page_rename = Some((i, page.name.clone()));
+                }
+                r.context_menu(|ui| {
+                    if ui.button("Rename…").clicked() {
+                        view.page_rename = Some((i, page.name.clone()));
+                        ui.close();
+                    }
+                    if i > 0 && ui.button("Move left").clicked() {
+                        acts.push(Act::MovePage(i, i - 1));
+                        ui.close();
+                    }
+                    if i + 1 < count && ui.button("Move right").clicked() {
+                        acts.push(Act::MovePage(i, i + 1));
+                        ui.close();
+                    }
+                    ui.separator();
+                    let r = ui.add_enabled(count > 1, egui::Button::new("Remove page"));
+                    if r.clicked() {
+                        acts.push(Act::RemovePage(i));
+                        ui.close();
+                    }
+                });
+            }
+            if ui.small_button("+").on_hover_text("New page").clicked() {
+                acts.push(Act::AddPage);
+            }
+        });
+    }
+
+    fn bin_clips(&mut self, ui: &mut egui::Ui, n: usize, view: &BinView, acts: &mut Vec<Act>) {
+        let playing = self.bin_clips_playing();
+        let bin_id = self.comp.bins[n].id;
+        let waiting = self.bin_waiting(bin_id);
+        let pal = theme::pal(ui);
+        let ctx = ui.ctx().clone();
+        let pos = ctx.pointer_latest_pos();
+        let page_i = self.comp.bins[n].page;
+        let shown: Vec<usize> = self.comp.bins[n].search(page_i, &view.search);
+        // Something that could land here is being dragged: a bin clip, grid clips or files.
+        let bin_drag = egui::DragAndDrop::payload::<BinClipDrag>(&ctx).map(|d| *d);
+        let incoming = bin_drag.is_some() || self.clip_drag.is_some() || ctx.input(|i| !i.raw.hovered_files.is_empty());
+        let area = ui.available_rect_before_wrap();
+        let thumbs = &mut self.thumbs;
+        let drops = &mut self.bin_drops;
+        let bin = &self.comp.bins[n];
+        let Some(page) = bin.pages.get(page_i) else { return };
+        drops.cur.zones.push((area, bin_id, page_i, page.clips.len()));
+        if page.clips.is_empty() {
+            ui.add_space(12.0);
+            ui.label(RichText::new("Drop files or clips from the grid here").weak().italics());
+        } else if shown.is_empty() {
+            ui.label(RichText::new("No clip matches the search").weak());
+        }
+        let mut tile_rects: Vec<(Rect, usize)> = Vec::new();
+        egui::ScrollArea::vertical()
+            .id_salt(("bin-scroll", n))
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                let draw_clip = |ui: &mut egui::Ui, rect: Rect, i: usize, thumbs: &mut crate::thumbs::Thumbs| {
+                    let clip = &page.clips[i];
+                    let r = ui.interact(rect, ui.scope_id().with(("bin-clip", clip.id)), Sense::click_and_drag());
+                    let on = playing.contains(&clip.id);
+                    let wait = waiting.contains(&clip.id);
+                    let path = clip.video_path().filter(|_| !clip.is_missing());
+                    let p = ui.painter_at(rect.expand(1.0));
+                    let fill = if r.hovered() { pal.button_hover } else { pal.button };
+                    p.rect_filled(rect, 3.0, fill);
+                    let strip = if view.list {
+                        rect
+                    } else {
+                        Rect::from_min_max(pos2(rect.left(), rect.bottom() - NAME_H), rect.max)
+                    };
+                    let picture = if view.list {
+                        Rect::from_min_size(rect.min, vec2(ROW_H * 16.0 / 9.0, ROW_H))
+                    } else {
+                        Rect::from_min_max(rect.min, pos2(rect.right(), strip.top()))
+                    };
+                    let thumb = path
+                        .filter(|p| !lavmfx_media::is_audio_file(std::path::Path::new(p)))
+                        .and_then(|p| thumbs.get(p))
+                        .map(|t| (t.id(), t.size_vec2()));
+                    match (thumb, clip.source()) {
+                        (Some((tex, size)), _) => {
+                            let inner = picture.shrink(2.0);
+                            let scale = (inner.width() / size.x).min(inner.height() / size.y);
+                            let img = Rect::from_center_size(inner.center(), size * scale);
+                            p.image(
+                                tex,
+                                img,
+                                Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+                                egui::Color32::WHITE,
+                            );
+                        }
+                        (None, Some(src)) if !view.list => {
+                            p.text(
+                                picture.center(),
+                                egui::Align2::CENTER_CENTER,
+                                source_badge(src),
+                                egui::FontId::proportional(13.0),
+                                pal.text,
+                            );
+                        }
+                        _ => {}
+                    }
+                    if view.list {
+                        if on || wait {
+                            let band = if on { pal.accent } else { pal.pending };
+                            p.rect_filled(rect.with_min_x(picture.right() + 2.0), 3.0, band.gamma_multiply(0.35));
+                        }
+                        let x = picture.right() + 6.0;
+                        let dur = duration_text(clip);
+                        let dur_w = 44.0;
+                        let name_w = (rect.width() * 0.45).min(rect.right() - x - dur_w);
+                        let g = fit(&p, &clip.name.value, 12.0, name_w, pal.text);
+                        p.galley(pos2(x, rect.center().y - g.size().y / 2.0), g, pal.text);
+                        let g = fit(&p, &dur, 11.0, dur_w, pal.text_weak);
+                        p.galley(
+                            pos2(x + name_w + 6.0, rect.center().y - g.size().y / 2.0),
+                            g,
+                            pal.text_weak,
+                        );
+                        let rest = rect.right() - (x + name_w + dur_w + 12.0);
+                        let g = fit(&p, path.unwrap_or_default(), 11.0, rest, pal.text_weak);
+                        p.galley(
+                            pos2(x + name_w + dur_w + 12.0, rect.center().y - g.size().y / 2.0),
+                            g,
+                            pal.text_weak,
+                        );
+                    } else {
+                        let band = if on {
+                            pal.accent
+                        } else if wait {
+                            pal.pending
+                        } else {
+                            pal.band
+                        };
+                        p.rect_filled(
+                            strip,
+                            egui::CornerRadius {
+                                nw: 0,
+                                ne: 0,
+                                sw: 3,
+                                se: 3,
+                            },
+                            band,
+                        );
+                        let text = if on { pal.on_accent } else { pal.text };
+                        let g = fit(&p, &clip.name.value, 10.5, strip.width() - 8.0, text);
+                        p.galley(pos2(strip.left() + 4.0, strip.center().y - g.size().y / 2.0), g, text);
+                    }
+                    let mut hover = clip.name.value.clone();
+                    if let Some(path) = clip.video_path() {
+                        hover.push('\n');
+                        hover.push_str(path);
+                    }
+                    if clip.is_missing() {
+                        hover.push_str("\n(missing file)");
+                    }
+                    (r.on_hover_text(hover), clip.id)
+                };
+                let handle = |r: egui::Response, id: Id, i: usize, acts: &mut Vec<Act>| {
+                    if r.clicked() {
+                        acts.push(Act::Trigger(id));
+                    }
+                    if r.drag_started() {
+                        r.dnd_set_drag_payload(BinClipDrag { bin: bin_id, clip: id });
+                    }
+                    r.context_menu(|ui| {
+                        if ui.button("Launch").clicked() {
+                            acts.push(Act::Trigger(id));
+                            ui.close();
+                        }
+                        if bin.pages.len() > 1 {
+                            ui.menu_button("Move to page", |ui| {
+                                for (pi, pg) in bin.pages.iter().enumerate() {
+                                    if pi != page_i && ui.button(&pg.name).clicked() {
+                                        acts.push(Act::ToPage(i, pi));
+                                        ui.close();
+                                    }
+                                }
+                            });
+                        }
+                        ui.separator();
+                        if ui.button("Remove from bin").clicked() {
+                            acts.push(Act::Remove(i));
+                            ui.close();
+                        }
+                    });
+                };
+                if view.list {
+                    for &i in &shown {
+                        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::hover());
+                        tile_rects.push((rect, i));
+                        if ui.is_rect_visible(rect) {
+                            let (r, id) = draw_clip(ui, rect, i, thumbs);
+                            handle(r, id, i, acts);
+                        }
+                    }
+                } else {
+                    let w = view.size;
+                    let h = w * 9.0 / 16.0 + NAME_H;
+                    ui.horizontal_wrapped(|ui| {
+                        for &i in &shown {
+                            let (rect, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
+                            tile_rects.push((rect, i));
+                            if ui.is_rect_visible(rect) {
+                                let (r, id) = draw_clip(ui, rect, i, thumbs);
+                                handle(r, id, i, acts);
+                            }
+                        }
+                    });
+                }
+            });
+        let clip_area = ui.min_rect().intersect(area);
+        for &(r, i) in &tile_rects {
+            if clip_area.intersects(r) {
+                drops.cur.tiles.push((r.intersect(clip_area), bin_id, page_i, i));
+            }
+        }
+        // Where a drag would land: an insertion line, or the whole area outlined.
+        if incoming
+            && let Some(p) = pos
+            && area.contains(p)
+        {
+            let painter = ui.painter_at(area);
+            match drops.cur.at(p) {
+                Some(BinTarget::At { index, .. }) if index < page.clips.len() || !tile_rects.is_empty() => {
+                    let line = tile_rects
+                        .iter()
+                        .find(|(_, i)| *i == index)
+                        .map(|(r, _)| {
+                            if view.list {
+                                (r.left_top(), r.right_top())
+                            } else {
+                                (r.left_top(), r.left_bottom())
+                            }
+                        })
+                        .or_else(|| {
+                            tile_rects.last().map(|(r, _)| {
+                                if view.list {
+                                    (r.left_bottom(), r.right_bottom())
+                                } else {
+                                    (r.right_top(), r.right_bottom())
+                                }
+                            })
+                        });
+                    if let Some((a, b)) = line {
+                        let off = if view.list { vec2(0.0, -1.5) } else { vec2(-2.0, 0.0) };
+                        painter.line_segment([a + off, b + off], egui::Stroke::new(3.0, pal.drop));
+                    }
+                }
+                _ => {
+                    painter.rect_stroke(
+                        area.shrink(1.0),
+                        3.0,
+                        egui::Stroke::new(2.0, pal.drop),
+                        egui::StrokeKind::Inside,
+                    );
+                }
+            }
+        }
+    }
+
+    fn apply_bin_acts(&mut self, bin_id: Id, acts: Vec<Act>) {
+        for a in acts {
+            if let Act::Trigger(clip) = a {
+                self.trigger_bin(bin_id, clip);
+                continue;
+            }
+            if let Act::NewBin = a {
+                self.new_bin();
+                continue;
+            }
+            if let Act::RemoveBin = a {
+                self.comp.remove_bin(bin_id);
+                continue;
+            }
+            let Some(b) = self.comp.bin_mut(bin_id) else { return };
+            let page = b.page;
+            match a {
+                Act::Remove(i) => {
+                    b.remove((page, i));
+                }
+                Act::ToPage(i, to) => {
+                    let end = b.pages.get(to).map_or(0, |p| p.clips.len());
+                    b.move_clip((page, i), (to, end));
+                }
+                Act::SetPage(i) => b.set_page(i),
+                Act::AddPage => {
+                    let i = self.comp.add_bin_page(bin_id, "");
+                    if let (Some(i), Some(b)) = (i, self.comp.bin_mut(bin_id)) {
+                        b.set_page(i);
+                    }
+                }
+                Act::RemovePage(i) => {
+                    b.remove_page(i);
+                }
+                Act::RenamePage(i, name) => {
+                    b.rename_page(i, &name);
+                }
+                Act::MovePage(from, to) => {
+                    b.move_page(from, to);
+                }
+                Act::RenameBin(name) if !name.trim().is_empty() => b.name = name.trim().to_string(),
+                Act::Voice(v) => b.voice = v,
+                Act::Quantise(o) => {
+                    b.set_quantise(o);
+                }
+                Act::ToggleTarget(l) => b.toggle_target(l),
+                Act::AutoEject(on) => b.auto_eject = on,
+                Act::Preload(on) => b.preload = on,
+                Act::Sort(key, desc) => {
+                    b.sort_page(page, key, desc);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Grid clips dropped on a bin: copies go to the page at the drop.
+    pub(super) fn grid_clips_to_bin(&mut self, slots: &[(usize, usize)], t: BinTarget) {
+        let (bin, page, mut index) = match t {
+            BinTarget::At { bin, page, index } => (bin, page, index),
+            BinTarget::Page { bin, page } => (bin, page, usize::MAX),
+        };
+        let mut added = 0;
+        for &(l, c) in slots {
+            let Some(clip) = self.comp.layers.get(l).and_then(|x| x.clips.get(c)).cloned() else {
+                continue;
+            };
+            if let Some((_, at)) = self.comp.insert_bin_copy(bin, page, index, &clip) {
+                index = at + 1;
+                added += 1;
+            }
+        }
+        if let Some(b) = self.comp.bin_mut(bin) {
+            b.set_page(page);
+            self.status = format!("{added} clip(s) copied to {}", b.name);
+        }
+    }
+
+    /// Files dropped on a bin: added to the page at the drop.
+    pub(super) fn files_to_bin(&mut self, files: &[PathBuf], t: BinTarget) {
+        let (bin, page, mut index) = match t {
+            BinTarget::At { bin, page, index } => (bin, page, index),
+            BinTarget::Page { bin, page } => (bin, page, usize::MAX),
+        };
+        let mut added = 0;
+        for f in files {
+            if let Some(id) = self.add_file_to_bin(bin, page, f)
+                && let Some(b) = self.comp.bin_mut(bin)
+                && let Some((p, i)) = b.find(id)
+            {
+                let to = index.min(b.pages[p].clips.len() - 1);
+                b.move_clip((p, i), (page, to));
+                index = to + 1;
+                added += 1;
+            }
+        }
+        if let Some(b) = self.comp.bin_mut(bin) {
+            b.set_page(page);
+            if added < files.len() && added > 0 {
+                self.status = format!("{added} of {} files added to {}", files.len(), b.name);
+            }
+        }
+    }
+
+    /// A dragged bin clip released this frame: where it lands.
+    pub(super) fn bin_drag_release(&mut self, ctx: &egui::Context) {
+        if !egui::DragAndDrop::has_payload_of_type::<BinClipDrag>(ctx) {
+            return;
+        }
+        let (pos, released, copy) = ctx.input(|i| {
+            (
+                i.pointer.latest_pos(),
+                i.pointer.any_released(),
+                i.modifiers.alt || i.modifiers.command,
+            )
+        });
+        let Some(p) = pos else { return };
+        if !released {
+            self.bin_drag_label(ctx, p, copy);
+            return;
+        }
+        let Some(d) = super::effects_ui::take::<BinClipDrag>(ctx).map(|d| *d) else {
+            return;
+        };
+        let Some((b, slot)) = self.comp.find_bin_clip(d.clip) else {
+            return;
+        };
+        // On a layer header: plays there.
+        if let Some(&(_, li)) = self.header_rects.iter().find(|(r, _)| r.contains(p)) {
+            self.trigger_bin_on(d.bin, d.clip, li);
+            return;
+        }
+        // On a grid slot: a copy goes there.
+        if let Some((l, c)) = self.slot_at(p) {
+            let clip = self.comp.bins[b].pages[slot.0].clips[slot.1].duplicate(&mut self.comp.ids);
+            let name = clip.name.value.clone();
+            self.comp.layers[l].clips[c] = clip;
+            self.comp.ensure_spare_column();
+            self.status = format!("{name} copied to layer {}, column {}", l + 1, c + 1);
+            return;
+        }
+        let Some(t) = self.bin_drops.at(p) else { return };
+        let (to_bin, page, index) = match t {
+            BinTarget::At { bin, page, index } => (bin, page, index),
+            BinTarget::Page { bin, page } => (bin, page, usize::MAX),
+        };
+        if copy || to_bin != d.bin {
+            let clip = self.comp.bins[b].pages[slot.0].clips[slot.1].clone();
+            if copy {
+                self.comp.insert_bin_copy(to_bin, page, index, &clip);
+            } else if let Some(moved) = self.comp.bins[b].remove(slot)
+                && let Some(target) = self.comp.bin_mut(to_bin)
+            {
+                target.insert(page, index, moved);
+            }
+            return;
+        }
+        // Within the bin: on the same page the index counts without the clip itself.
+        let to = if page == slot.0 && index > slot.1 && index != usize::MAX {
+            index - 1
+        } else {
+            index
+        };
+        let len = self.comp.bins[b].pages.get(page).map_or(0, |p| p.clips.len());
+        let to = if page == slot.0 { to.min(len - 1) } else { to.min(len) };
+        self.comp.bins[b].move_clip(slot, (page, to));
+    }
+
+    /// The label next to the pointer while a bin clip is dragged.
+    fn bin_drag_label(&self, ctx: &egui::Context, p: egui::Pos2, copy: bool) {
+        let text = if let Some(&(_, li)) = self.header_rects.iter().find(|(r, _)| r.contains(p)) {
+            format!("Play on layer {}", li + 1)
+        } else if let Some((l, c)) = self.slot_at(p) {
+            format!("Copy to layer {}, column {}", l + 1, c + 1)
+        } else if let Some(t) = self.bin_drops.at(p) {
+            if let Some(r) = self.bin_drops.rect_of(t)
+                && matches!(t, BinTarget::Page { .. })
+            {
+                let painter = ctx.layer_painter(egui::LayerId::new(
+                    egui::Order::Foreground,
+                    egui::Id::unique("bin-drag"),
+                ));
+                painter.rect_stroke(
+                    r,
+                    3.0,
+                    egui::Stroke::new(2.0, theme::cur().drop),
+                    egui::StrokeKind::Inside,
+                );
+            }
+            (if copy { "Copy here" } else { "Move here" }).to_string()
+        } else {
+            return;
+        };
+        let painter = ctx.layer_painter(egui::LayerId::new(
+            egui::Order::Tooltip,
+            egui::Id::unique("bin-drag-label"),
+        ));
+        let galley = painter.layout_no_wrap(text, egui::FontId::proportional(13.0), theme::cur().overlay_text);
+        let at = p + vec2(14.0, 14.0);
+        painter.rect_filled(
+            Rect::from_min_size(at, galley.size()).expand(5.0),
+            4.0,
+            theme::cur().overlay,
+        );
+        painter.galley(at, galley, theme::cur().overlay_text);
+    }
+}
+
+/// Per-panel views by tab index.
+pub type BinViews = HashMap<usize, BinView>;
