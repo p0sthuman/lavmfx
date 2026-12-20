@@ -134,6 +134,8 @@ enum Act {
     RemoveBin(usize),
     NewBin,
     ShowBin(usize),
+    FollowFolder(Id),
+    StopFolder(Id),
     Voice(Voice),
     Quantise(&'static str),
     ToggleTarget(Id),
@@ -441,7 +443,17 @@ impl LavmfxApp {
                     continue;
                 }
                 let label = format!("{} ({})", page.name, page.clips.len());
-                let r = ui.selectable_label(i == shown, label);
+                // A folder page: in italics, its folder on hover.
+                let text = if page.folder.is_some() {
+                    RichText::new(label).italics()
+                } else {
+                    RichText::new(label)
+                };
+                let r = ui.selectable_label(i == shown, text);
+                let r = match &page.folder {
+                    Some(f) => r.on_hover_text(format!("Follows the folder {f}")),
+                    None => r,
+                };
                 self.bin_drops.cur.tabs.push((r.rect, bin_id, i));
                 if dragging_clip && pos.is_some_and(|p| r.rect.contains(p)) {
                     ui.painter()
@@ -464,6 +476,24 @@ impl LavmfxApp {
                     }
                     if i + 1 < count && ui.button("Move right").clicked() {
                         acts.push(Act::MovePage(i, i + 1));
+                        ui.close();
+                    }
+                    ui.separator();
+                    let follow = if page.folder.is_some() {
+                        "Follow another folder…"
+                    } else {
+                        "Follow a folder…"
+                    };
+                    if ui
+                        .button(follow)
+                        .on_hover_text("The page's clips follow the media files in a folder as they come and go")
+                        .clicked()
+                    {
+                        acts.push(Act::FollowFolder(page.id));
+                        ui.close();
+                    }
+                    if page.folder.is_some() && ui.button("Stop following the folder").clicked() {
+                        acts.push(Act::StopFolder(page.id));
                         ui.close();
                     }
                     ui.separator();
@@ -499,9 +529,16 @@ impl LavmfxApp {
         let bin = &self.comp.bins[n];
         let Some(page) = bin.pages.get(page_i) else { return };
         drops.cur.zones.push((area, bin_id, page_i, page.clips.len()));
-        if page.clips.is_empty() {
+        if page.clips.is_empty() && page.folder.is_some() {
             ui.add_space(12.0);
-            ui.label(RichText::new("Drop files or clips from the grid here").weak().italics());
+            ui.label(RichText::new("No media files in the folder yet").weak().italics());
+        } else if page.clips.is_empty() {
+            ui.add_space(12.0);
+            ui.label(
+                RichText::new("Drop files, folders or clips from the grid here")
+                    .weak()
+                    .italics(),
+            );
         } else if shown.is_empty() {
             ui.label(RichText::new("No clip matches the search").weak());
         }
@@ -754,6 +791,14 @@ impl LavmfxApp {
                     continue;
                 }
                 Act::ShowBin(_) => continue,
+                Act::FollowFolder(page) => {
+                    self.pick_bin_folder(bin_id, page);
+                    continue;
+                }
+                Act::StopFolder(page) => {
+                    self.set_bin_folder(bin_id, page, None);
+                    continue;
+                }
                 _ => {}
             }
             let Some(b) = self.comp.bin_mut(bin_id) else { return };
@@ -825,8 +870,27 @@ impl LavmfxApp {
             BinTarget::At { bin, page, index } => (bin, page, index),
             BinTarget::Page { bin, page } => (bin, page, usize::MAX),
         };
+        // A folder becomes a page of its own that follows it.
+        let (dirs, files): (Vec<&PathBuf>, Vec<&PathBuf>) = files.iter().partition(|f| f.is_dir());
+        let mut shown = page;
+        for d in &dirs {
+            let dir = d.to_string_lossy().into_owned();
+            let name = lavmfx_core::bin::folder_page_name(&dir);
+            if let Some(i) = self.comp.add_bin_page(bin, &name)
+                && let Some(pid) = self.comp.bin(bin).map(|b| b.pages[i].id)
+            {
+                self.set_bin_folder(bin, pid, Some(dir));
+                shown = i;
+            }
+        }
+        if files.is_empty() {
+            if let Some(b) = self.comp.bin_mut(bin) {
+                b.set_page(shown);
+            }
+            return;
+        }
         let mut added = 0;
-        for f in files {
+        for f in &files {
             if let Some(id) = self.add_file_to_bin(bin, page, f)
                 && let Some(b) = self.comp.bin_mut(bin)
                 && let Some((p, i)) = b.find(id)

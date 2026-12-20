@@ -7,6 +7,8 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
 use lavmfx_core::Id;
 use lavmfx_core::bin;
@@ -36,6 +38,52 @@ pub struct BinRun {
     /// Clips whose file failed to open ahead: not tried again while they
     /// stay on a preloading page.
     failed: HashSet<Id>,
+    /// Folder pages: scans running (by page id) and when each last ran.
+    scans: HashMap<Id, mpsc::Receiver<FolderScan>>,
+    scanned: HashMap<Id, Instant>,
+    /// Folders that can't be read, reported once (by page id).
+    folder_errors: HashSet<Id>,
+    /// "Follow a folder…" dialog: (bin, page id, its answer).
+    folder_pick: Option<(Id, Id, mpsc::Receiver<Option<PathBuf>>)>,
+}
+
+/// How often a followed folder is read again.
+const RESCAN: Duration = Duration::from_secs(2);
+
+/// A scan of a page's folder: its media files, and the new ones probed.
+struct FolderScan {
+    files: Vec<String>,
+    probed: Vec<(String, lavmfx_media::MediaInfo)>,
+    error: Option<String>,
+}
+
+/// Read `dir` and probe the media files not in `known` (on a worker thread).
+fn scan_folder(dir: PathBuf, known: HashSet<String>) -> mpsc::Receiver<FolderScan> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let r = match lavmfx_core::folder::scan(&dir, lavmfx_media::is_media_file) {
+            Ok(items) => {
+                let files: Vec<String> = items.iter().map(|i| i.path.to_string_lossy().into_owned()).collect();
+                let probed = files
+                    .iter()
+                    .filter(|f| !known.contains(*f))
+                    .filter_map(|f| Some((f.clone(), super::probe_media(std::path::Path::new(f)).ok()?)))
+                    .collect();
+                FolderScan {
+                    files,
+                    probed,
+                    error: None,
+                }
+            }
+            Err(e) => FolderScan {
+                files: Vec::new(),
+                probed: Vec::new(),
+                error: Some(format!("{}: {e}", dir.display())),
+            },
+        };
+        let _ = tx.send(r);
+    });
+    rx
 }
 
 impl BinRun {
@@ -233,6 +281,16 @@ impl LavmfxApp {
             b.set_targets(&layer.into_iter().collect::<Vec<_>>());
             b.preload = true;
         }
+        // `LAVMFX_SCREENSHOT_BIN_FOLDER=<dir>`: a page following that folder, shown.
+        if let Some(dir) = std::env::var_os("LAVMFX_SCREENSHOT_BIN_FOLDER")
+            && let Some(i) = self.comp.add_bin_page(id, "")
+            && let Some(pid) = self.comp.bin(id).map(|b| b.pages[i].id)
+        {
+            self.set_bin_folder(id, pid, Some(dir.to_string_lossy().into_owned()));
+            if let Some(b) = self.comp.bin_mut(id) {
+                b.set_page(i);
+            }
+        }
         super::dock::open_bin_tab(&mut self.dock, 0);
         let view = self.bin_views.entry(0).or_default();
         view.bin = self.comp.bins.len() - 1;
@@ -276,6 +334,7 @@ impl LavmfxApp {
             }
         }
         self.tick_bin_preload();
+        self.tick_bin_folders();
         if !self.tl_run.playing() {
             self.unstage_unused();
         }
@@ -320,6 +379,143 @@ impl LavmfxApp {
             self.bin_run.ahead.remove(&id);
             self.bin_run.failed.insert(id);
         }
+    }
+
+    /// Ask for a folder for page `page` of bin `bin` to follow.
+    pub(crate) fn pick_bin_folder(&mut self, bin: Id, page: Id) {
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(rfd::FileDialog::new().set_title("Folder for this page").pick_folder());
+        });
+        self.bin_run.folder_pick = Some((bin, page, rx));
+    }
+
+    /// Set the folder page `page` of bin `bin` follows (None: stop). A page
+    /// still named "Page n" takes the folder's name.
+    pub(crate) fn set_bin_folder(&mut self, bin: Id, page: Id, folder: Option<String>) {
+        let Some(p) = self
+            .comp
+            .bin_mut(bin)
+            .and_then(|b| b.pages.iter_mut().find(|p| p.id == page))
+        else {
+            return;
+        };
+        if let Some(f) = &folder
+            && p.name.starts_with("Page ")
+        {
+            p.name = bin::folder_page_name(f);
+        }
+        p.folder = folder;
+        self.bin_run.scanned.remove(&page);
+        self.bin_run.folder_errors.remove(&page);
+    }
+
+    /// Folder pages: read their folders now and then (on a worker) and
+    /// bring the pages in step.
+    fn tick_bin_folders(&mut self) {
+        if let Some((bin, page, rx)) = &self.bin_run.folder_pick {
+            match rx.try_recv() {
+                Ok(dir) => {
+                    let (bin, page) = (*bin, *page);
+                    self.bin_run.folder_pick = None;
+                    if let Some(d) = dir {
+                        self.set_bin_folder(bin, page, Some(d.to_string_lossy().into_owned()));
+                    }
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
+                Err(mpsc::TryRecvError::Disconnected) => self.bin_run.folder_pick = None,
+            }
+        }
+        // Start scans that are due.
+        let now = Instant::now();
+        let due: Vec<(Id, String, HashSet<String>)> = self
+            .comp
+            .bins
+            .iter()
+            .flat_map(|b| b.pages.iter())
+            .filter_map(|p| Some((p, p.folder.clone()?)))
+            .filter(|(p, _)| {
+                !self.bin_run.scans.contains_key(&p.id)
+                    && self
+                        .bin_run
+                        .scanned
+                        .get(&p.id)
+                        .is_none_or(|t| now.duration_since(*t) >= RESCAN)
+            })
+            .map(|(p, dir)| {
+                let known = p
+                    .clips
+                    .iter()
+                    .filter_map(|c| c.video_path().map(str::to_owned))
+                    .collect();
+                (p.id, dir, known)
+            })
+            .collect();
+        for (page, dir, known) in due {
+            self.bin_run.scanned.insert(page, now);
+            self.bin_run.scans.insert(page, scan_folder(PathBuf::from(dir), known));
+        }
+        // Finished scans.
+        let done: Vec<(Id, FolderScan)> = self
+            .bin_run
+            .scans
+            .iter()
+            .filter_map(|(id, rx)| rx.try_recv().ok().map(|r| (*id, r)))
+            .collect();
+        for (page_id, scan) in done {
+            self.bin_run.scans.remove(&page_id);
+            self.apply_folder_scan(page_id, scan);
+        }
+    }
+
+    fn apply_folder_scan(&mut self, page_id: Id, scan: FolderScan) {
+        let Some((b, p)) = self
+            .comp
+            .bins
+            .iter()
+            .enumerate()
+            .find_map(|(b, bin)| bin.pages.iter().position(|p| p.id == page_id).map(|p| (b, p)))
+        else {
+            return;
+        };
+        if let Some(e) = scan.error {
+            // A folder that's gone (an unplugged drive…): the clips stay.
+            if self.bin_run.folder_errors.insert(page_id) {
+                self.status = format!("Can't read the page's folder {e}");
+            }
+            return;
+        }
+        self.bin_run.folder_errors.remove(&page_id);
+        let plan = self.comp.bins[b].pages[p].sync_plan(&scan.files);
+        if plan.is_empty() {
+            return;
+        }
+        let mut new = Vec::new();
+        for f in &plan.add {
+            let Some((_, info)) = scan.probed.iter().find(|(x, _)| x == f) else {
+                continue; // couldn't be read: tried again next scan
+            };
+            let mut clip = lavmfx_core::Clip::empty(&mut self.comp.ids);
+            super::load_media(
+                &mut clip,
+                &mut self.comp.ids,
+                &self.prefs,
+                self.clock.bpm,
+                Path::new(f),
+                info,
+            );
+            new.push(clip);
+        }
+        let (added, removed) = (new.len(), plan.remove.len());
+        if added + removed == 0 {
+            return;
+        }
+        let page = &mut self.comp.bins[b].pages[p];
+        page.apply_sync(&plan.remove, new);
+        log::info!(
+            "bin page {}: {added} added, {removed} removed from its folder",
+            page.name
+        );
     }
 
     /// Whether bin clip `id` is on a layer now (its preloaded player was used).
