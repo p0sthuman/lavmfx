@@ -193,6 +193,16 @@ When a check needs sound, start at a low volume.
   - `/composition/signals/<name>` over OSC and REST, and MIDI / key learn
     on a value's slider.
   - Save, reopen, undo / redo.
+- **Step sequencer** (Signals › + Add › Sequencer):
+  - Draw number bars, switch bool steps, step through index choices, pick
+    colours; each track drives a parameter it's dropped on, on the beat.
+  - Click step numbers to skip steps; try every direction, Seconds,
+    Position (bind a signal to it) and Manual with a learned MIDI pad on
+    Next.
+  - Right-click an effect's colour (e.g. Colorize) › Follow a colour track:
+    the colour changes with the steps; picking a colour by hand wins until
+    the next step.
+  - Save, reopen, undo / redo.
 - **Media Bin** (View › Panels › Media Bin; passed on Linux 2026-12-20):
   - On Windows and macOS: right-click a clip › Show in file manager selects
     the file; dropping files and folders from the file manager.

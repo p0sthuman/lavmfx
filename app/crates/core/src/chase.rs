@@ -718,7 +718,7 @@ pub enum Advance {
     Manual,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum Direction {
     #[default]
     Forward,
@@ -726,6 +726,19 @@ pub enum Direction {
     PingPong,
     /// Any other step (never the same twice).
     Random,
+}
+
+impl Direction {
+    pub const ALL: [(Direction, &'static str); 4] = [
+        (Direction::Forward, "Forward"),
+        (Direction::Backward, "Backward"),
+        (Direction::PingPong, "Ping-Pong"),
+        (Direction::Random, "Random"),
+    ];
+
+    pub fn name(self) -> &'static str {
+        Self::ALL.iter().find(|(d, _)| *d == self).map_or("?", |(_, n)| n)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -1148,7 +1161,8 @@ impl Chaser {
 }
 
 /// Sequence step for step count `c` of `n` (`prev` = the step shown before).
-fn pick(d: Direction, c: i64, n: usize, prev: usize, seed: u64) -> usize {
+/// Random picks any step but `prev`, the same one for the same `c` and seed.
+pub fn pick(d: Direction, c: i64, n: usize, prev: usize, seed: u64) -> usize {
     let n64 = n.max(1) as i64;
     match d {
         Direction::Forward => c.rem_euclid(n64) as usize,

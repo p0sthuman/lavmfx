@@ -12,6 +12,12 @@
 //!
 //! LFO nodes ([`NodeKind::Lfo`], [`lfo`]) make waves over seconds or beats.
 //!
+//! Step sequencers ([`NodeKind::Sequencer`], [`seq`]) hold tracks, and each
+//! track is a signal of its own: it has its own id and a name from the same
+//! name space as the nodes, so it binds, appears in formulas and meters
+//! like a node. Colour tracks also put their colour on the frame
+//! ([`SignalFrame::colour`]) for colour parameters to follow.
+//!
 //! Formula nodes ([`NodeKind::Expr`], language in [`expr`]) read other
 //! signals by name. Each frame they are evaluated after the nodes they read;
 //! a formula that reads itself through others (a cycle), or names a signal
@@ -21,6 +27,7 @@ pub mod api;
 pub mod expr;
 pub mod inputs;
 pub mod lfo;
+pub mod seq;
 
 use serde::{Deserialize, Serialize};
 
@@ -58,8 +65,9 @@ pub struct SignalNode {
 struct NodeRuntime {
     /// Source the program was compiled from, and the result.
     compiled: Option<(String, Result<Program, ExprError>)>,
-    /// Signal node index per program ref, resolved this frame.
-    deps: Vec<Option<usize>>,
+    /// Per program ref: the node it reads and, for a sequencer track, which
+    /// track; resolved this frame.
+    deps: Vec<Option<(usize, Option<usize>)>>,
     error: Option<String>,
 }
 
@@ -89,6 +97,10 @@ pub enum NodeKind {
     /// A wave over seconds or beats ([`lfo`]); its settings are parameters
     /// (`/composition/signals/<name>/length`, `phase`, `width`, `restart`).
     Lfo(Box<lfo::Lfo>),
+    /// A step sequencer ([`seq`]); each of its tracks is a signal. Its
+    /// settings are parameters (`…/length`, `position`, `restart`, `next`,
+    /// `prev`); the node's own output is the playing step, 0..1.
+    Sequencer(Box<seq::Sequencer>),
 }
 
 impl NodeKind {
@@ -105,8 +117,21 @@ impl NodeKind {
             NodeKind::Value { .. } => "Value",
             NodeKind::Expr { .. } => "Formula",
             NodeKind::Lfo(_) => "LFO",
+            NodeKind::Sequencer(_) => "Sequencer",
         }
     }
+}
+
+/// One signal as the bus publishes it: a node, or a sequencer track.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Output {
+    pub id: Id,
+    pub name: String,
+    pub out: f64,
+    /// Colour tracks: the colour this frame.
+    pub colour: Option<[f32; 4]>,
+    /// The sequencer a track belongs to (None for nodes).
+    pub parent: Option<Id>,
 }
 
 /// What nodes can read this frame.
@@ -126,6 +151,8 @@ pub struct SignalCtx<'a> {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct SignalFrame {
     values: Vec<(Id, f64)>,
+    /// Colour tracks' colours, sorted by id.
+    colours: Vec<(Id, [f32; 4])>,
 }
 
 impl SignalFrame {
@@ -135,6 +162,14 @@ impl SignalFrame {
             .binary_search_by_key(&id, |(i, _)| *i)
             .ok()
             .map(|k| self.values[k].1)
+    }
+
+    /// Colour of colour track `id` this frame.
+    pub fn colour(&self, id: Id) -> Option<[f32; 4]> {
+        self.colours
+            .binary_search_by_key(&id, |(i, _)| *i)
+            .ok()
+            .map(|k| self.colours[k].1)
     }
 
     pub fn is_empty(&self) -> bool {
@@ -193,12 +228,113 @@ impl Signals {
         self.nodes.iter().find(|s| norm(&s.name) == n)
     }
 
-    /// A free name `"<stem> <n>"` with the lowest n ≥ 1.
+    /// The signal (node or sequencer track) called `name`.
+    pub fn id_by_name(&self, name: &str) -> Option<Id> {
+        let n = norm(name);
+        self.outputs_iter()
+            .find(|(_, nm, _)| norm(nm) == n)
+            .map(|(id, _, _)| id)
+    }
+
+    /// Every signal: (id, name, parent sequencer for tracks), nodes before
+    /// their tracks.
+    fn outputs_iter(&self) -> impl Iterator<Item = (Id, &str, Option<Id>)> {
+        self.nodes.iter().flat_map(|n| {
+            let tracks: &[seq::Track] = match &n.kind {
+                NodeKind::Sequencer(q) => &q.tracks,
+                _ => &[],
+            };
+            std::iter::once((n.id, n.name.as_str(), None))
+                .chain(tracks.iter().map(|t| (t.id, t.name.as_str(), Some(n.id))))
+        })
+    }
+
+    /// Every signal with this frame's output, in panel order (a
+    /// sequencer's tracks right after it).
+    pub fn outputs(&self) -> Vec<Output> {
+        let mut v = Vec::new();
+        for n in &self.nodes {
+            v.push(Output {
+                id: n.id,
+                name: n.name.clone(),
+                out: n.out,
+                colour: None,
+                parent: None,
+            });
+            if let NodeKind::Sequencer(q) = &n.kind {
+                v.extend(q.tracks.iter().map(|t| Output {
+                    id: t.id,
+                    name: t.name.clone(),
+                    out: t.out,
+                    colour: (t.kind == seq::TrackKind::Colour).then_some(t.rgba),
+                    parent: Some(n.id),
+                }));
+            }
+        }
+        v
+    }
+
+    /// This frame's output of signal `id` (a node or a track).
+    pub fn output(&self, id: Id) -> Option<f64> {
+        if let Some(n) = self.node(id) {
+            return Some(n.out);
+        }
+        self.track(id).map(|(_, t)| t.out)
+    }
+
+    /// Name of signal `id` (a node or a track).
+    pub fn name_of(&self, id: Id) -> Option<&str> {
+        self.outputs_iter().find(|(i, _, _)| *i == id).map(|(_, n, _)| n)
+    }
+
+    /// Sequencer track `id`, with its sequencer's node id.
+    pub fn track(&self, id: Id) -> Option<(Id, &seq::Track)> {
+        self.nodes.iter().find_map(|n| match &n.kind {
+            NodeKind::Sequencer(q) => q.track(id).map(|t| (n.id, t)),
+            _ => None,
+        })
+    }
+
+    pub fn track_mut(&mut self, id: Id) -> Option<&mut seq::Track> {
+        self.nodes.iter_mut().find_map(|n| match &mut n.kind {
+            NodeKind::Sequencer(q) => q.track_mut(id),
+            _ => None,
+        })
+    }
+
+    /// Sequencer node `id`.
+    pub fn sequencer_mut(&mut self, id: Id) -> Option<&mut seq::Sequencer> {
+        match &mut self.node_mut(id)?.kind {
+            NodeKind::Sequencer(q) => Some(q),
+            _ => None,
+        }
+    }
+
+    /// A free name `"<stem> <n>"` with the lowest n ≥ 1 (unused by nodes
+    /// and tracks).
     pub fn free_name(&self, stem: &str) -> String {
         (1..)
             .map(|i| format!("{stem} {i}"))
-            .find(|s| self.by_name(s).is_none())
+            .find(|s| self.id_by_name(s).is_none())
             .unwrap_or_default()
+    }
+
+    /// Add a sequencer with one number track; returns the node's id.
+    pub fn add_sequencer(&mut self, ids: &mut IdGen) -> Id {
+        let q = seq::Sequencer::new(ids);
+        let id = self.add(ids, NodeKind::Sequencer(Box::new(q)));
+        self.add_track(ids, id, seq::TrackKind::Number);
+        id
+    }
+
+    /// Add a track of `kind` to sequencer `seq_id`, with a free name;
+    /// returns its signal id (None if `seq_id` isn't a sequencer).
+    pub fn add_track(&mut self, ids: &mut IdGen, seq_id: Id, kind: seq::TrackKind) -> Option<Id> {
+        let name = self.free_name("Track");
+        let q = self.sequencer_mut(seq_id)?;
+        let id = ids.alloc();
+        q.tracks.push(seq::Track::new(id, name, kind, q.steps));
+        Some(id)
     }
 
     /// Add a node with a free name; returns its id.
@@ -240,25 +376,38 @@ impl Signals {
         }
     }
 
-    /// Every node's range parameters (value, LFO settings), for the drive.
+    /// Every node's range parameters (value, LFO and sequencer settings),
+    /// for the drive.
     pub fn range_params_mut(&mut self) -> impl Iterator<Item = &mut RangeParam> {
         self.nodes.iter_mut().flat_map(|n| -> Vec<&mut RangeParam> {
             match &mut n.kind {
                 NodeKind::Value { value } => vec![value],
                 NodeKind::Expr { .. } => vec![],
                 NodeKind::Lfo(l) => vec![&mut l.length, &mut l.phase, &mut l.width],
+                NodeKind::Sequencer(q) => vec![&mut q.length, &mut q.position],
             }
         })
     }
 
-    /// Remove node `id`; `false` if there's none.
+    /// Remove node or sequencer track `id`; `false` if there's none.
     pub fn remove(&mut self, id: Id) -> bool {
         let before = self.nodes.len();
         self.nodes.retain(|n| n.id != id);
-        self.nodes.len() != before
+        if self.nodes.len() != before {
+            return true;
+        }
+        for n in &mut self.nodes {
+            if let NodeKind::Sequencer(q) = &mut n.kind
+                && let Some(i) = q.tracks.iter().position(|t| t.id == id)
+            {
+                q.tracks.remove(i);
+                return true;
+            }
+        }
+        false
     }
 
-    /// Rename node `id` (trimmed). Its own current name is allowed.
+    /// Rename node or track `id` (trimmed). Its own current name is allowed.
     pub fn rename(&mut self, id: Id, name: &str) -> Result<(), NameError> {
         let name = name.trim();
         if name.is_empty() {
@@ -267,11 +416,14 @@ impl Signals {
         if !valid_name(name) {
             return Err(NameError::Invalid);
         }
-        if self.by_name(name).is_some_and(|n| n.id != id) {
+        if self.id_by_name(name).is_some_and(|other| other != id) {
             return Err(NameError::Taken);
         }
-        let node = self.node_mut(id).ok_or(NameError::Empty)?;
-        node.name = name.to_owned();
+        if let Some(node) = self.node_mut(id) {
+            node.name = name.to_owned();
+        } else {
+            self.track_mut(id).ok_or(NameError::Empty)?.name = name.to_owned();
+        }
         Ok(())
     }
 
@@ -301,7 +453,7 @@ impl Signals {
             // A recording LFO reads its source's latest output (this frame's
             // if it came first, else last frame's).
             let rec_src = match &self.nodes[i].kind {
-                NodeKind::Lfo(l) => l.rec.as_ref().map(|r| self.node(r.source).map(|n| n.out)),
+                NodeKind::Lfo(l) => l.rec.as_ref().map(|r| self.output(r.source)),
                 _ => None,
             };
             let seed = lfo::seed(self.nodes[i].id);
@@ -309,15 +461,28 @@ impl Signals {
                 self.nodes[i].out = l.step(ctx, seed, rec_src.flatten());
                 continue;
             }
+            if let NodeKind::Sequencer(q) = &mut self.nodes[i].kind {
+                q.step(ctx, seed);
+                let n = q.len();
+                self.nodes[i].out = if n > 1 { q.cur as f64 / (n - 1) as f64 } else { 0.0 };
+                continue;
+            }
             let out = match &self.nodes[i].kind {
                 NodeKind::Value { value } => value.value,
-                NodeKind::Lfo(_) => unreachable!("stepped above"),
+                NodeKind::Lfo(_) | NodeKind::Sequencer(_) => unreachable!("stepped above"),
                 NodeKind::Expr { .. } => {
                     let n = &self.nodes[i];
                     match (&n.rt.compiled, &n.rt.error) {
                         (Some((_, Ok(p))), None) => {
                             let k = n.rt.deps.len();
-                            let read = |d: &Option<usize>| d.map_or(0.0, |j| self.nodes[j].out);
+                            let read = |d: &Option<(usize, Option<usize>)>| match *d {
+                                None => 0.0,
+                                Some((j, None)) => self.nodes[j].out,
+                                Some((j, Some(t))) => match &self.nodes[j].kind {
+                                    NodeKind::Sequencer(q) => q.tracks.get(t).map_or(0.0, |t| t.out),
+                                    _ => 0.0,
+                                },
+                            };
                             if k <= buf.len() {
                                 for (b, d) in buf.iter_mut().zip(&n.rt.deps) {
                                     *b = read(d);
@@ -334,15 +499,35 @@ impl Signals {
             };
             self.nodes[i].out = out;
         }
-        let mut values: Vec<(Id, f64)> = self.nodes.iter().map(|n| (n.id, n.out)).collect();
+        let mut values = Vec::with_capacity(self.nodes.len());
+        let mut colours = Vec::new();
+        for n in &self.nodes {
+            values.push((n.id, n.out));
+            if let NodeKind::Sequencer(q) = &n.kind {
+                for t in &q.tracks {
+                    values.push((t.id, t.out));
+                    if t.kind == seq::TrackKind::Colour {
+                        colours.push((t.id, t.rgba));
+                    }
+                }
+            }
+        }
         values.sort_unstable_by_key(|(i, _)| *i);
-        SignalFrame { values }
+        colours.sort_unstable_by_key(|(i, _)| *i);
+        SignalFrame { values, colours }
     }
 
-    /// Compile changed formulas and find the nodes they read.
+    /// Compile changed formulas and find the nodes (and tracks) they read.
     fn resolve(&mut self) {
-        let index: std::collections::HashMap<String, usize> =
-            self.nodes.iter().enumerate().map(|(i, n)| (norm(&n.name), i)).collect();
+        let mut index: std::collections::HashMap<String, (usize, Option<usize>)> = Default::default();
+        for (i, n) in self.nodes.iter().enumerate() {
+            index.insert(norm(&n.name), (i, None));
+            if let NodeKind::Sequencer(q) = &n.kind {
+                for (k, t) in q.tracks.iter().enumerate() {
+                    index.insert(norm(&t.name), (i, Some(k)));
+                }
+            }
+        }
         for n in &mut self.nodes {
             let NodeKind::Expr { formula } = &n.kind else {
                 n.rt = NodeRuntime::default();
@@ -399,7 +584,7 @@ impl Signals {
             }
             mark[i] = Mark::Open;
             stack.push(i);
-            for d in nodes[i].rt.deps.iter().flatten() {
+            for (d, _) in nodes[i].rt.deps.iter().flatten() {
                 visit(*d, nodes, mark, stack, out, cyc);
             }
             stack.pop();
@@ -779,6 +964,144 @@ mod tests {
         c.select_deck(0);
         run(&mut c, 0.2);
         assert_eq!(opacity(&c.layers[0].clips[0]), 0.2, "grid");
+    }
+
+    /// Each sequencer track is a signal: named in the bus's name space,
+    /// read by formulas, bound by parameters, on the frame.
+    #[test]
+    fn sequencer_tracks_are_signals() {
+        use seq::TrackKind;
+        let mut c = Composition::new("T", 1, 1);
+        let q = c.signals.add_sequencer(&mut c.ids);
+        assert_eq!(c.signals.node(q).unwrap().name, "Sequencer 1");
+        let NodeKind::Sequencer(sq) = &c.signals.node(q).unwrap().kind else {
+            panic!("a sequencer")
+        };
+        let t1 = sq.tracks[0].id;
+        assert_eq!(c.signals.name_of(t1), Some("Track 1"));
+        let t2 = c.signals.add_track(&mut c.ids, q, TrackKind::Bool).unwrap();
+        assert_eq!(c.signals.name_of(t2), Some("Track 2"));
+        assert_eq!(c.signals.add_track(&mut c.ids, 999, TrackKind::Bool), None);
+        // One name space: a value can't take a track's name, and the other way.
+        let v = c.signals.add_value(&mut c.ids, 0.5);
+        assert_eq!(c.signals.rename(v, "track_1"), Err(NameError::Taken));
+        assert_eq!(c.signals.rename(t1, "Value 1"), Err(NameError::Taken));
+        c.signals.rename(t1, "Kick").unwrap();
+        assert_eq!(c.signals.id_by_name("kick"), Some(t1));
+        assert_eq!(c.signals.free_name("Track"), "Track 1", "freed by the rename");
+        {
+            let sq = c.signals.sequencer_mut(q).unwrap();
+            sq.set_steps(4);
+            for (i, v) in [0.2, 0.4, 0.6, 0.8].into_iter().enumerate() {
+                sq.tracks[0].set(i, v);
+            }
+            sq.tracks[1].set(1, 1.0);
+        }
+        let f = c.signals.add(
+            &mut c.ids,
+            NodeKind::Expr {
+                formula: "kick * 10 + track_2".into(),
+            },
+        );
+        c.layers[0].master.inputs.get_or_insert_with(Default::default).bind(t1);
+        let ctx = SignalCtx {
+            beats: 0.3,
+            ..Default::default()
+        };
+        let fr = c.signals.step(&ctx);
+        assert_eq!(fr.get(t1), Some(0.4), "step 2");
+        assert_eq!(fr.get(t2), Some(1.0));
+        assert_eq!(fr.get(f), Some(5.0));
+        assert!((fr.get(q).unwrap() - 1.0 / 3.0).abs() < 1e-12, "the node: step 2 of 4");
+        assert_eq!(c.signals.output(t1), Some(0.4));
+        c.drive(&crate::drive::DriveFrame {
+            signals: Some(&fr),
+            ..Default::default()
+        });
+        assert_eq!(c.layers[0].master.value, 0.4, "bound to the track");
+        let outs = c.signals.outputs();
+        let names: Vec<&str> = outs.iter().map(|o| o.name.as_str()).collect();
+        assert_eq!(names, ["Sequencer 1", "Kick", "Track 2", "Value 1", "Formula 1"]);
+        assert_eq!(outs[1].parent, Some(q));
+        // Removing a track: formulas reading it report it.
+        assert!(c.signals.remove(t2));
+        c.signals.step(&ctx);
+        assert_eq!(c.signals.node(f).unwrap().error(), Some("no signal called 'track2'"));
+        // Settings are parameters; tracks aren't addresses.
+        let sel = crate::control::Selection::default();
+        for (addr, v) in [
+            ("/composition/signals/sequencer1/length", 0.5),
+            ("/composition/signals/sequencer1/position", 0.5),
+        ] {
+            assert_eq!(
+                crate::control::apply(&mut c, &sel, addr, &crate::control::Value::Float(v)),
+                crate::control::Outcome::Changed,
+                "{addr}"
+            );
+        }
+        let NodeKind::Sequencer(sq) = &c.signals.node(q).unwrap().kind else {
+            unreachable!()
+        };
+        assert_eq!(sq.position.value, 0.5);
+        // Save and load.
+        let back: Composition = serde_json::from_str(&serde_json::to_string(&c).unwrap()).unwrap();
+        assert_eq!(back.signals.name_of(t1), Some("Kick"));
+        assert_eq!(
+            serde_json::to_string(&back.signals).unwrap(),
+            serde_json::to_string(&c.signals).unwrap()
+        );
+    }
+
+    /// A colour parameter follows a colour track; picking a colour by hand
+    /// wins until the track changes colour.
+    #[test]
+    fn colour_params_follow_colour_tracks() {
+        use crate::param::{ColorParam, Param};
+        let mut c = Composition::new("T", 1, 1);
+        let q = c.signals.add_sequencer(&mut c.ids);
+        let t = c.signals.add_track(&mut c.ids, q, seq::TrackKind::Colour).unwrap();
+        {
+            let sq = c.signals.sequencer_mut(q).unwrap();
+            sq.set_steps(2);
+            let tr = sq.track_mut(t).unwrap();
+            tr.set_colour(0, [1.0, 0.0, 0.0, 1.0]);
+            tr.set_colour(1, [0.0, 0.0, 1.0, 1.0]);
+        }
+        let mut col = ColorParam::new(c.ids.alloc(), "#00ff00ff");
+        col.inputs.get_or_insert_with(Default::default).bind(t);
+        c.dashboard.insert("Tint".into(), Param::Color(col));
+        let mut h = History::default();
+        h.reset(&c);
+        let run = |c: &mut Composition, beats: f64| {
+            let f = c.signals.step(&SignalCtx {
+                beats,
+                ..Default::default()
+            });
+            assert_eq!(f.colour(t), Some(c.signals.track(t).unwrap().1.rgba));
+            c.drive(&crate::drive::DriveFrame {
+                signals: Some(&f),
+                ..Default::default()
+            });
+            match c.dashboard.get("Tint") {
+                Some(Param::Color(p)) => p.value.clone(),
+                _ => unreachable!(),
+            }
+        };
+        assert_eq!(run(&mut c, 0.0), "#ff0000ff");
+        assert_eq!(run(&mut c, 0.3), "#0000ffff");
+        assert!(!h.commit(&c), "following isn't an edit");
+        // A hand pick leads until the track's colour changes.
+        if let Some(Param::Color(p)) = c.dashboard.get_mut("Tint") {
+            p.value = "#123456ff".into();
+        }
+        assert_eq!(run(&mut c, 0.4), "#123456ff");
+        assert_eq!(run(&mut c, 0.5), "#ff0000ff");
+        // Saved with the binding, not the runtime state.
+        let json = serde_json::to_string(&c.dashboard).unwrap();
+        assert!(json.contains("\"bindings\"") && !json.contains("rt_last"), "{json}");
+        // A plain colour keeps its JSON.
+        let plain = serde_json::to_value(ColorParam::new(1, "#fff")).unwrap();
+        assert!(plain.get("inputs").is_none());
     }
 
     #[test]

@@ -23,6 +23,109 @@ use crate::control::skip_runtime;
 use crate::drive::{Envelope, Inputs};
 use crate::id::Id;
 
+/// A colour parameter's bound colour tracks (on
+/// [`crate::param::ColorParam::inputs`]). The colour that changed last
+/// wins, the parameter's own colour too (a pick in the panel, OSC, a cue):
+/// it stays until a bound track changes colour again.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ColorInputs {
+    pub bindings: Vec<ColorBinding>,
+    /// What this pass wrote last (runtime).
+    #[serde(rename = "rt_last", skip_serializing_if = "skip_runtime")]
+    last: Option<String>,
+    /// The binding that sets the colour now; None = the own colour (runtime).
+    #[serde(rename = "rt_active", skip_serializing_if = "skip_runtime")]
+    active: Option<usize>,
+}
+
+/// One colour track a colour parameter follows.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ColorBinding {
+    pub signal: Id,
+    #[serde(default = "yes")]
+    pub enabled: bool,
+    /// Colour last frame (runtime).
+    #[serde(default, rename = "rt_in", skip_serializing_if = "skip_runtime")]
+    last_in: Option<[f32; 4]>,
+}
+
+impl ColorInputs {
+    /// Inputs that take part (enabled bindings).
+    pub fn is_active(&self) -> bool {
+        self.bindings.iter().any(|b| b.enabled)
+    }
+
+    /// The binding that sets the colour now (None = the own colour).
+    pub fn active(&self) -> Option<usize> {
+        self.active
+    }
+
+    /// Bind colour track `signal`; `false` if it's bound already.
+    pub fn bind(&mut self, signal: Id) -> bool {
+        if self.bindings.iter().any(|b| b.signal == signal) {
+            return false;
+        }
+        self.bindings.push(ColorBinding {
+            signal,
+            enabled: true,
+            last_in: None,
+        });
+        true
+    }
+
+    /// Unbind `signal` (None: all); true if any went.
+    pub fn unbind(&mut self, signal: Option<Id>) -> bool {
+        let before = self.bindings.len();
+        self.bindings.retain(|b| signal.is_some_and(|s| s != b.signal));
+        self.active = None;
+        self.bindings.len() != before
+    }
+
+    /// The colour for this frame, given the parameter's colour now.
+    /// `None`: leave it as it is.
+    pub fn apply(&mut self, value: &str, frame: &SignalFrame) -> Option<String> {
+        if self.last.as_deref() != Some(value) {
+            // Changed by something else: the own colour leads.
+            self.active = None;
+        }
+        for (k, b) in self.bindings.iter_mut().enumerate() {
+            if !b.enabled {
+                continue;
+            }
+            let Some(c) = frame.colour(b.signal) else {
+                b.last_in = None;
+                continue;
+            };
+            if b.last_in != Some(c) {
+                self.active = Some(k);
+            }
+            b.last_in = Some(c);
+        }
+        let c = self.bindings.get(self.active?)?.last_in?;
+        let text = crate::effects::format_color(c);
+        self.last = Some(text.clone());
+        (text != value).then_some(text)
+    }
+}
+
+impl crate::param::ColorParam {
+    /// Follow the bound colour tracks for this frame.
+    pub fn drive_step(&mut self, i: &Inputs) {
+        if let (Some(inp), Some(frame)) = (&mut self.inputs, i.signals)
+            && inp.is_active()
+            && let Some(v) = inp.apply(&self.value, frame)
+        {
+            self.value = v;
+        }
+    }
+
+    /// Has enabled bound colour tracks.
+    pub fn has_inputs(&self) -> bool {
+        self.inputs.as_ref().is_some_and(|i| i.is_active())
+    }
+}
+
 /// How a parameter's inputs combine.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum Combine {

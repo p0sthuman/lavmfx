@@ -13,6 +13,7 @@ use eframe::egui::{self, RichText, vec2};
 use lavmfx_core::Id;
 use lavmfx_core::signal::inputs::{Combine, Transform};
 use lavmfx_core::signal::lfo::{self, Lfo, LoopMode, Unit, Wave};
+use lavmfx_core::signal::seq::{self, Advance, Sequencer, TrackKind};
 use lavmfx_core::signal::{NodeKind, Signals};
 
 use super::{LavmfxApp, theme, widgets};
@@ -27,6 +28,8 @@ pub struct SignalInfo {
     pub id: Id,
     pub name: String,
     pub out: f64,
+    /// Colour tracks: their colour (they can bind to colour parameters).
+    pub colour: Option<[f32; 4]>,
 }
 
 #[derive(Clone, Default)]
@@ -38,13 +41,15 @@ fn registry_id() -> egui::Id {
 
 /// Once a frame, before the panels: the signals parameter rows can show.
 pub fn publish(ctx: &egui::Context, s: &Signals) {
+    // Nodes and sequencer tracks: each track is a signal of its own.
     let list: Vec<SignalInfo> = s
-        .nodes
-        .iter()
-        .map(|n| SignalInfo {
-            id: n.id,
-            name: n.name.clone(),
-            out: n.out,
+        .outputs()
+        .into_iter()
+        .map(|o| SignalInfo {
+            id: o.id,
+            name: o.name,
+            out: o.out,
+            colour: o.colour,
         })
         .collect();
     ctx.data_mut(|d| d.insert_temp(registry_id(), Registry(Arc::new(list))));
@@ -81,6 +86,123 @@ pub fn row_drop(ui: &egui::Ui, rect: egui::Rect, p: &mut lavmfx_core::RangeParam
         && let Some(d) = super::effects_ui::take::<SignalDrag>(ctx)
     {
         bind(p, d.0);
+    }
+}
+
+/// A colour parameter row as a drop target: a dragged colour track binds
+/// on release (other signals aren't colours and are left alone).
+pub fn color_drop(ui: &egui::Ui, rect: egui::Rect, p: &mut lavmfx_core::param::ColorParam) {
+    let ctx = ui.ctx();
+    let Some(d) = egui::DragAndDrop::payload::<SignalDrag>(ctx) else {
+        return;
+    };
+    if !registry(ctx).iter().any(|s| s.id == d.0 && s.colour.is_some()) {
+        return;
+    }
+    let over = ctx.pointer_hover_pos().is_some_and(|q| rect.contains(q)) && ui.clip_rect().intersects(rect);
+    if !over {
+        return;
+    }
+    ui.painter().rect_stroke(
+        rect.expand(1.0),
+        2.0,
+        egui::Stroke::new(1.5, theme::pal(ui).drop),
+        egui::StrokeKind::Inside,
+    );
+    if ui.input(|i| i.pointer.any_released())
+        && let Some(d) = super::effects_ui::take::<SignalDrag>(ctx)
+    {
+        p.inputs.get_or_insert_with(Default::default).bind(d.0);
+    }
+}
+
+/// Right-click menu of a colour parameter: follow a colour track.
+pub fn color_menu(ui: &mut egui::Ui, p: &mut lavmfx_core::param::ColorParam) {
+    let list = registry(ui.ctx());
+    ui.label(RichText::new("Follow a colour track").weak());
+    let mut any = false;
+    for s in list.iter().filter(|s| s.colour.is_some()) {
+        any = true;
+        let bound = p
+            .inputs
+            .as_ref()
+            .is_some_and(|i| i.bindings.iter().any(|b| b.signal == s.id));
+        let label = format!("{}  {}", if bound { "●" } else { " " }, s.name);
+        if ui.button(label).clicked() {
+            let inp = p.inputs.get_or_insert_with(Default::default);
+            if bound {
+                inp.unbind(Some(s.id));
+            } else {
+                inp.bind(s.id);
+            }
+            if inp.bindings.is_empty() {
+                p.inputs = None;
+            }
+            ui.close();
+        }
+    }
+    if !any {
+        ui.label(
+            RichText::new("No colour tracks yet: add a Sequencer in the Signals panel, then a Colour track")
+                .small()
+                .weak(),
+        );
+    }
+}
+
+/// One line per colour track a colour parameter follows: name (lit while
+/// it sets the colour), swatch, on / off, unbind.
+pub fn color_rows(ui: &mut egui::Ui, p: &mut lavmfx_core::param::ColorParam) {
+    let Some(inp) = p.inputs.as_mut() else { return };
+    let list = registry(ui.ctx());
+    let pal = theme::pal(ui);
+    let active = inp.active();
+    let mut remove = None;
+    for (k, b) in inp.bindings.iter_mut().enumerate() {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 3.0;
+            ui.add_space(widgets::LABEL_W - 14.0);
+            let info = list.iter().find(|s| s.id == b.signal);
+            let name = info.map_or("(deleted)".to_owned(), |s| s.name.clone());
+            let leads = active == Some(k) && b.enabled;
+            let col = if info.is_none() || !b.enabled {
+                pal.text_weak
+            } else if leads {
+                pal.accent
+            } else {
+                pal.text
+            };
+            ui.label(RichText::new("←").small().color(col));
+            ui.add_sized(
+                [64.0, 16.0],
+                egui::Label::new(RichText::new(&name).small().color(col)).truncate(),
+            )
+            .on_hover_text(if leads {
+                format!("{name}: sets the colour now")
+            } else {
+                format!("{name}: picking a colour by hand wins until the track changes colour")
+            });
+            if let Some(c) = info.and_then(|s| s.colour) {
+                swatch(ui, c, vec2(40.0, 10.0));
+            }
+            let mut on = b.enabled;
+            if ui.checkbox(&mut on, "").on_hover_text("Input on / off").changed() {
+                b.enabled = on;
+            }
+            if ui
+                .add(egui::Button::new(RichText::new("×").small()).frame(false))
+                .on_hover_text("Unbind")
+                .clicked()
+            {
+                remove = Some(b.signal);
+            }
+        });
+    }
+    if let Some(id) = remove {
+        inp.unbind(Some(id));
+        if inp.bindings.is_empty() {
+            p.inputs = None;
+        }
     }
 }
 
@@ -343,6 +465,17 @@ fn kind_tag(k: &NodeKind) -> &'static str {
         NodeKind::Value { .. } => "VAL",
         NodeKind::Expr { .. } => "f(x)",
         NodeKind::Lfo(_) => "LFO",
+        NodeKind::Sequencer(_) => "SEQ",
+    }
+}
+
+/// Short tag of a track kind.
+fn track_tag(k: TrackKind) -> &'static str {
+    match k {
+        TrackKind::Number => "num",
+        TrackKind::Bool => "bool",
+        TrackKind::Index => "idx",
+        TrackKind::Colour => "col",
     }
 }
 
@@ -352,6 +485,7 @@ fn kind_hover(k: &NodeKind) -> &'static str {
         NodeKind::Value { .. } => "Value: set here or over OSC / MIDI",
         NodeKind::Expr { .. } => "Formula over other signals",
         NodeKind::Lfo(_) => "LFO: a repeating wave",
+        NodeKind::Sequencer(_) => "Step sequencer: each of its tracks is a signal",
     }
 }
 
@@ -380,11 +514,11 @@ impl LavmfxApp {
     /// the Signal Editor; drag ≡ onto a parameter to bind it.
     pub(super) fn signals_panel(&mut self, ui: &mut egui::Ui) {
         let pal = theme::pal(ui);
-        // 0 value, 1 formula, 2 LFO.
+        // 0 value, 1 formula, 2 LFO, 3 sequencer.
         let mut add_kind = None;
         ui.horizontal_wrapped(|ui| {
             ui.menu_button("+ Add ▾", |ui| {
-                let items: [(&str, &str); 3] = [
+                let items: [(&str, &str); 4] = [
                     ("Value", "A value you set here or over OSC / MIDI"),
                     (
                         "Formula",
@@ -393,6 +527,11 @@ impl LavmfxApp {
                     (
                         "LFO",
                         "A repeating wave over beats or seconds: sine, triangle, saw, square, random or a drawn curve",
+                    ),
+                    (
+                        "Sequencer",
+                        "Steps played by beat, time, a position or by hand; tracks of numbers, on / off, choices or \
+                         colours, each its own signal",
                     ),
                 ];
                 for (k, (label, hover)) in items.into_iter().enumerate() {
@@ -415,7 +554,8 @@ impl LavmfxApp {
             let kind = match k {
                 0 => NodeKind::value(ids, 0.0),
                 1 => NodeKind::Expr { formula: "0".into() },
-                _ => NodeKind::Lfo(Box::new(Lfo::new(ids))),
+                2 => NodeKind::Lfo(Box::new(Lfo::new(ids))),
+                _ => return self.comp.signals.add_sequencer(ids),
             };
             self.comp.signals.add(ids, kind)
         });
@@ -522,6 +662,14 @@ impl LavmfxApp {
             if let NodeKind::Expr { formula } = &mut node.kind {
                 formula_field(ui, &snapshot, id, formula, "list");
             }
+            // A sequencer's tracks, each a signal of its own.
+            if let NodeKind::Sequencer(q) = &mut node.kind {
+                for t in &mut q.tracks {
+                    if track_row(ui, &snapshot, t) {
+                        remove = Some(t.id);
+                    }
+                }
+            }
             if let Some(e) = node.error() {
                 ui.horizontal(|ui| {
                     ui.add_space(14.0);
@@ -562,6 +710,7 @@ impl LavmfxApp {
             );
             return;
         };
+        let mut track_edit = None;
         let Some(node) = self.comp.signals.node_mut(id) else {
             return;
         };
@@ -614,11 +763,95 @@ impl LavmfxApp {
             NodeKind::Lfo(l) => {
                 lfo_body(ui, &snapshot, id, l, address.as_deref().unwrap_or_default());
             }
+            NodeKind::Sequencer(q) => {
+                track_edit = seq_body(ui, &snapshot, id, q, address.as_deref().unwrap_or_default());
+            }
         }
         if let Some(e) = node.error() {
             ui.add(egui::Label::new(RichText::new(e).small().color(pal.danger)).wrap());
         }
+        match track_edit {
+            Some(TrackEdit::Add(kind)) => {
+                self.comp.signals.add_track(&mut self.comp.ids, id, kind);
+            }
+            Some(TrackEdit::Remove(t)) => {
+                self.comp.signals.remove(t);
+            }
+            None => {}
+        }
     }
+}
+
+/// A track added or removed in the sequencer editor (done outside the
+/// node's borrow, since new tracks need a free name from the whole bus).
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum TrackEdit {
+    Add(TrackKind),
+    Remove(Id),
+}
+
+/// One track under its sequencer in the list: ≡ handle, kind, name, meter
+/// (a swatch for colours), output, ×. True when × was clicked.
+fn track_row(ui: &mut egui::Ui, bus: &Signals, t: &mut seq::Track) -> bool {
+    let pal = theme::pal(ui);
+    let mut gone = false;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        ui.add_space(12.0);
+        let id = t.id;
+        let handle = ui
+            .dnd_drag_source(egui::Id::unique(("signal-drag", id)), SignalDrag(id), |ui| {
+                ui.label(RichText::new("≡").strong().color(pal.accent));
+            })
+            .response
+            .on_hover_text(if t.kind == TrackKind::Colour {
+                "Drag onto a parameter, or onto a colour, to bind it"
+            } else {
+                "Drag onto a parameter to bind it"
+            });
+        if handle.dragged() {
+            super::effects_ui::drag_label(ui.ctx(), &t.name);
+        }
+        ui.add_sized(
+            [26.0, 16.0],
+            egui::Label::new(RichText::new(track_tag(t.kind)).small().color(pal.text_weak)),
+        )
+        .on_hover_text(format!("{} track of the sequencer above", t.kind.name()));
+        name_field(ui, bus, id, &mut t.name, "list", 84.0);
+        let room = (ui.available_width() - 68.0).max(40.0);
+        if t.kind == TrackKind::Colour {
+            swatch(ui, t.rgba, vec2(room, 10.0));
+        } else {
+            meter(ui, t.out, false, room);
+        }
+        ui.add_sized(
+            [40.0, 16.0],
+            egui::Label::new(RichText::new(format!("{:.3}", t.out)).small().monospace()),
+        );
+        gone = ui
+            .add(egui::Button::new(RichText::new("×").small()).frame(false))
+            .on_hover_text("Remove this track (parameters bound to it go back to their own value)")
+            .clicked();
+    });
+    gone
+}
+
+/// A colour patch.
+fn swatch(ui: &mut egui::Ui, c: [f32; 4], size: egui::Vec2) -> egui::Response {
+    let (rect, r) = ui.allocate_exact_size(size, egui::Sense::hover());
+    ui.painter().rect_filled(rect, 2.0, rgba(c));
+    ui.painter().rect_stroke(
+        rect,
+        2.0,
+        egui::Stroke::new(1.0, theme::pal(ui).field),
+        egui::StrokeKind::Inside,
+    );
+    r
+}
+
+fn rgba(c: [f32; 4]) -> egui::Color32 {
+    let [r, g, b, a] = c.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8);
+    egui::Color32::from_rgba_unmultiplied(r, g, b, a)
 }
 
 /// A combo over a fixed list of `(value, name)`.
@@ -768,6 +1001,472 @@ fn lfo_body(ui: &mut egui::Ui, bus: &Signals, id: Id, l: &mut Lfo, address: &str
     } else {
         wave_preview(ui, l, lfo::seed(id), phase);
     }
+}
+
+/// A sequencer's settings, its step grid with the play head, and + Track.
+fn seq_body(ui: &mut egui::Ui, bus: &Signals, id: Id, q: &mut Sequencer, address: &str) -> Option<TrackEdit> {
+    let mut edit = None;
+    ui.horizontal_wrapped(|ui| {
+        ui.add_space(14.0);
+        ui.spacing_mut().item_spacing.x = 3.0;
+        enum_combo(
+            ui,
+            ("seq-advance", id),
+            "What moves the steps: Beats (on the clock's beat grid), Seconds, Position (0..1 across the steps: \
+             bind a signal to it) or Manual (Prev / Next)",
+            &mut q.advance,
+            &Advance::ALL,
+            72.0,
+        );
+        if q.advance != Advance::Position {
+            enum_combo(
+                ui,
+                ("seq-direction", id),
+                "Order of the steps",
+                &mut q.direction,
+                &lavmfx_core::chase::Direction::ALL,
+                80.0,
+            );
+        }
+        let mut n = q.steps;
+        if ui
+            .add(egui::DragValue::new(&mut n).range(1..=seq::MAX_STEPS).suffix(" steps"))
+            .on_hover_text("Number of steps (values past the end are kept for later)")
+            .changed()
+        {
+            q.set_steps(n);
+        }
+        let restart = ui
+            .button("Restart")
+            .on_hover_text(format!("Back to the first step · OSC / MIDI: {address}/restart"));
+        if restart.clicked() {
+            lavmfx_core::trigger::fire(q.restart.id);
+        }
+        super::shortcuts::learn_target(ui, restart.rect, super::shortcuts::LearnTarget::Param(q.restart.id));
+        if q.advance.timed() {
+            if ui
+                .button("/2")
+                .on_hover_text("Half speed (doubles the step length)")
+                .clicked()
+            {
+                q.scale_speed(0.5);
+            }
+            if ui
+                .button("×2")
+                .on_hover_text("Double speed (halves the step length)")
+                .clicked()
+            {
+                q.scale_speed(2.0);
+            }
+        }
+        if q.advance == Advance::Manual {
+            for (label, ev, what) in [("◀ Prev", q.prev.id, "prev"), ("Next ▶", q.next.id, "next")] {
+                let r = ui.button(label).on_hover_text(format!(
+                    "One step {} · OSC / MIDI: {address}/{what}",
+                    if what == "next" { "on" } else { "back" }
+                ));
+                if r.clicked() {
+                    lavmfx_core::trigger::fire(ev);
+                }
+                super::shortcuts::learn_target(ui, r.rect, super::shortcuts::LearnTarget::Param(ev));
+            }
+        }
+    });
+    let row = |ui: &mut egui::Ui, label: &str, p: &mut lavmfx_core::RangeParam, hover: &str, log: bool| {
+        widgets::param_row(
+            ui,
+            label,
+            p,
+            widgets::RowOpts {
+                animate: true,
+                wheel: log.then_some(widgets::Wheel::Log { smallest: 0.01 }),
+                hover,
+                ..Default::default()
+            },
+        );
+    };
+    match q.advance {
+        Advance::Beats => row(
+            ui,
+            "Length",
+            &mut q.length,
+            "One step in beats (0.25 = a sixteenth)",
+            true,
+        ),
+        Advance::Seconds => row(ui, "Length", &mut q.length, "One step in seconds", true),
+        Advance::Position => row(
+            ui,
+            "Position",
+            &mut q.position,
+            "Where across the steps (0..1, skipped steps left out): bind a signal or animate it",
+            false,
+        ),
+        Advance::Manual => {}
+    }
+    ui.add_space(2.0);
+    if let Some(e) = step_grid(ui, bus, id, q) {
+        edit = Some(e);
+    }
+    ui.horizontal(|ui| {
+        ui.add_space(14.0);
+        ui.menu_button("+ Track ▾", |ui| {
+            for (k, name) in TrackKind::ALL {
+                if ui.button(name).on_hover_text(track_hover(k)).clicked() {
+                    edit = Some(TrackEdit::Add(k));
+                    ui.close();
+                }
+            }
+        })
+        .response
+        .on_hover_text("Add a track: each track is a signal of its own");
+    });
+    edit
+}
+
+fn track_hover(k: TrackKind) -> &'static str {
+    match k {
+        TrackKind::Number => "A number 0..1 per step (drag the bars); can glide to the next step",
+        TrackKind::Bool => "On or off per step (click or paint); outputs 1 while a lit step's gate is open",
+        TrackKind::Index => "One of a few choices per step (click: up, right-click: down); outputs index / (count − 1)",
+        TrackKind::Colour => "A colour per step; colour parameters can follow it (its number is the hue)",
+    }
+}
+
+/// Width of the track names in the grid.
+const GRID_NAME_W: f32 = 96.0;
+
+/// Steps across, tracks down: the step numbers (click: skip), then a row per
+/// track with its cells; the playing step is outlined.
+fn step_grid(ui: &mut egui::Ui, bus: &Signals, id: Id, q: &mut Sequencer) -> Option<TrackEdit> {
+    let pal = theme::pal(ui);
+    let n = q.len();
+    let steps = q.steps;
+    let room = ui.available_width() - 14.0 - GRID_NAME_W - 6.0;
+    let cell = (room / n as f32).clamp(12.0, 30.0);
+    let width = cell * n as f32;
+    let (cur, phase) = (q.cur, q.phase as f32);
+    let mut edit = None;
+    // Step `i`'s column inside a row's rect.
+    let col = move |r: egui::Rect, i: usize| {
+        egui::Rect::from_min_size(egui::pos2(r.left() + i as f32 * cell, r.top()), vec2(cell, r.height()))
+    };
+    let at = move |r: egui::Rect, x: f32| (((x - r.left()) / cell).floor().max(0.0) as usize).min(n - 1);
+    let skip: Vec<bool> = (0..n).map(|i| q.skipped(i)).collect();
+    // Cell backgrounds and the play head, under a row's contents.
+    let back = move |ui: &egui::Ui, r: egui::Rect| {
+        for (i, &sk) in skip.iter().enumerate() {
+            let c = col(r, i).shrink2(vec2(1.0, 0.0));
+            let fill = if sk {
+                pal.panel
+            } else if (i / 4) % 2 == 0 {
+                pal.field
+            } else {
+                pal.field.gamma_multiply(0.8)
+            };
+            ui.painter().rect_filled(c, 2.0, fill);
+        }
+    };
+    let head = move |ui: &egui::Ui, r: egui::Rect| {
+        ui.painter().rect_stroke(
+            col(r, cur).shrink2(vec2(0.5, 0.0)),
+            2.0,
+            egui::Stroke::new(1.5, pal.accent),
+            egui::StrokeKind::Inside,
+        );
+    };
+    egui::ScrollArea::horizontal()
+        .id_salt(("seq-grid", id))
+        .auto_shrink([false, true])
+        .show(ui, |ui| {
+            // Step numbers: click to skip.
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                ui.add_space(14.0 + GRID_NAME_W);
+                let (r, resp) = ui.allocate_exact_size(vec2(width, 14.0), egui::Sense::click());
+                for i in 0..n {
+                    let c = col(r, i);
+                    let skipped = q.skipped(i);
+                    if i == cur && !skipped {
+                        ui.painter().rect_filled(c.shrink2(vec2(1.0, 0.0)), 2.0, pal.accent_dim);
+                        // How far through the step.
+                        let x = c.left() + 1.0 + (c.width() - 2.0) * phase;
+                        ui.painter().line_segment(
+                            [egui::pos2(x, c.bottom() - 2.0), egui::pos2(x, c.bottom())],
+                            (2.0, pal.accent),
+                        );
+                    }
+                    let every = if cell >= 18.0 { 1 } else { 4 };
+                    if i % every == 0 || skipped {
+                        let text = if skipped { "×".to_owned() } else { (i + 1).to_string() };
+                        ui.painter().text(
+                            c.center(),
+                            egui::Align2::CENTER_CENTER,
+                            text,
+                            egui::FontId::proportional(9.0),
+                            if skipped { pal.text_weak } else { pal.text },
+                        );
+                    }
+                }
+                let resp =
+                    resp.on_hover_text("Click a step number to skip that step (× : the play head passes over it)");
+                if resp.clicked()
+                    && let Some(p) = resp.interact_pointer_pos()
+                {
+                    let i = at(r, p.x);
+                    let on = !q.skipped(i);
+                    q.set_skip(i, on);
+                }
+            });
+            for t in &mut q.tracks {
+                let h = match t.kind {
+                    TrackKind::Number => 30.0,
+                    _ => 18.0,
+                };
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    ui.add_space(14.0);
+                    ui.allocate_ui_with_layout(
+                        vec2(GRID_NAME_W, h),
+                        egui::Layout::left_to_right(egui::Align::Center),
+                        |ui| {
+                            ui.set_width(GRID_NAME_W);
+                            ui.spacing_mut().item_spacing.x = 2.0;
+                            let (rect, r) = ui.allocate_exact_size(vec2(14.0, 16.0), egui::Sense::click());
+                            let col = if r.hovered() { pal.text_strong } else { pal.text_weak };
+                            widgets::paint_gear(ui.painter(), rect.center(), 5.5, col, pal.panel);
+                            let r = r.on_hover_text("Track settings: kind, glide, choices, gate, fill, remove");
+                            egui::Popup::menu(&r)
+                                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                                .show(|ui| {
+                                    if track_settings(ui, t, steps) {
+                                        edit = Some(TrackEdit::Remove(t.id));
+                                    }
+                                });
+                            name_field(ui, bus, t.id, &mut t.name, "grid", GRID_NAME_W - 22.0);
+                        },
+                    );
+                    match t.kind {
+                        TrackKind::Colour => {
+                            let (r, _) = ui.allocate_exact_size(vec2(width, h), egui::Sense::hover());
+                            back(ui, r);
+                            for i in 0..n {
+                                let c = col(r, i).shrink(1.5);
+                                let mut child = ui.new_child(egui::UiBuilder::new().max_rect(c));
+                                child.spacing_mut().interact_size = c.size();
+                                let mut v = rgba(t.colour(i));
+                                if egui::color_picker::color_edit_button_srgba(
+                                    &mut child,
+                                    &mut v,
+                                    egui::color_picker::Alpha::OnlyBlend,
+                                )
+                                .on_hover_text(format!("Step {}", i + 1))
+                                .changed()
+                                {
+                                    let [r, g, b, a] = v.to_srgba_unmultiplied();
+                                    t.set_colour(i, [r, g, b, a].map(|x| x as f32 / 255.0));
+                                }
+                            }
+                            head(ui, r);
+                        }
+                        _ => {
+                            let (r, resp) = ui.allocate_exact_size(vec2(width, h), egui::Sense::click_and_drag());
+                            back(ui, r);
+                            cells(ui, r, t, n, cell, &resp);
+                            paint_cells(ui, r, t, &resp, at);
+                            head(ui, r);
+                        }
+                    }
+                });
+            }
+        });
+    edit
+}
+
+/// Draw the cells of a number, bool or index track.
+fn cells(ui: &egui::Ui, r: egui::Rect, t: &seq::Track, n: usize, cell: f32, resp: &egui::Response) {
+    let pal = theme::pal(ui);
+    for i in 0..n {
+        let c = egui::Rect::from_min_size(egui::pos2(r.left() + i as f32 * cell, r.top()), vec2(cell, r.height()))
+            .shrink2(vec2(2.0, 2.0));
+        let v = t.value(i);
+        match t.kind {
+            TrackKind::Number => {
+                let mut bar = c;
+                bar.set_top(c.bottom() - c.height() * v as f32);
+                ui.painter().rect_filled(bar, 1.0, pal.accent);
+            }
+            TrackKind::Bool => {
+                if v >= 0.5 {
+                    let mut lit = c;
+                    if t.gate < 1.0 {
+                        lit.set_width((c.width() * t.gate.max(0.15) as f32).max(3.0));
+                    }
+                    ui.painter().rect_filled(lit, 2.0, pal.accent);
+                }
+            }
+            TrackKind::Index => {
+                ui.painter().text(
+                    c.center(),
+                    egui::Align2::CENTER_CENTER,
+                    format!("{}", v.round() as i64),
+                    egui::FontId::monospace(10.0),
+                    pal.text,
+                );
+            }
+            TrackKind::Colour => {}
+        }
+    }
+    let _ = resp.clone().on_hover_text(match t.kind {
+        TrackKind::Number => "Drag up and down across the steps to draw · right-click a step: 0",
+        TrackKind::Bool => "Click or drag across the steps to switch them on / off",
+        _ => "Click: next choice · right-click: previous",
+    });
+}
+
+/// Mouse edits of a number, bool or index row: numbers and bools paint
+/// across the steps while the button is held (bools take the state the
+/// first step got); index cells step through their choices.
+fn paint_cells(
+    ui: &egui::Ui,
+    r: egui::Rect,
+    t: &mut seq::Track,
+    resp: &egui::Response,
+    at: impl Fn(egui::Rect, f32) -> usize,
+) {
+    let Some(p) = ui.ctx().pointer_interact_pos() else {
+        return;
+    };
+    let key = egui::Id::unique(("seq-paint", t.id));
+    let (pressed, down, secondary) = ui.input(|i| {
+        (
+            i.pointer.primary_pressed(),
+            i.pointer.primary_down(),
+            i.pointer.secondary_clicked(),
+        )
+    });
+    let i = at(r, p.x);
+    match t.kind {
+        TrackKind::Number => {
+            if resp.is_pointer_button_down_on() && down {
+                let v = 1.0 - ((p.y - r.top()) / r.height()).clamp(0.0, 1.0);
+                t.set(i, f64::from(v));
+            } else if resp.secondary_clicked() {
+                t.set(i, 0.0);
+            }
+        }
+        TrackKind::Bool => {
+            if pressed && resp.hovered() {
+                let to = if t.value(i) >= 0.5 { 0.0 } else { 1.0 };
+                ui.data_mut(|d| d.insert_temp(key, to));
+            }
+            if resp.is_pointer_button_down_on()
+                && down
+                && let Some(to) = ui.data(|d| d.get_temp::<f64>(key))
+            {
+                t.set(i, to);
+            }
+        }
+        TrackKind::Index => {
+            let top = f64::from(t.choices() - 1);
+            if resp.clicked() {
+                let v = t.value(i) + 1.0;
+                t.set(i, if v > top { 0.0 } else { v });
+            } else if secondary && resp.hovered() {
+                let v = t.value(i) - 1.0;
+                t.set(i, if v < 0.0 { top } else { v });
+            }
+        }
+        TrackKind::Colour => {}
+    }
+}
+
+/// A track's settings popup; true when Remove was clicked.
+fn track_settings(ui: &mut egui::Ui, t: &mut seq::Track, steps: u32) -> bool {
+    ui.set_min_width(200.0);
+    let mut kind = t.kind;
+    ui.horizontal(|ui| {
+        ui.label("Kind");
+        enum_combo(
+            ui,
+            ("track-kind", t.id),
+            "What the track holds per step",
+            &mut kind,
+            &TrackKind::ALL,
+            90.0,
+        );
+    });
+    if kind != t.kind {
+        t.set_kind(kind, steps);
+    }
+    if t.kind.glides() {
+        ui.horizontal(|ui| {
+            ui.label("Glide");
+            enum_combo(
+                ui,
+                ("track-glide", t.id),
+                "From each step towards the next one (Hold: no glide)",
+                &mut t.glide,
+                &lavmfx_core::drive::Curve::ALL,
+                90.0,
+            );
+        });
+    }
+    match t.kind {
+        TrackKind::Index => {
+            ui.horizontal(|ui| {
+                ui.label("Choices");
+                let mut c = t.choices();
+                if ui
+                    .add(egui::DragValue::new(&mut c).range(2..=seq::MAX_COUNT))
+                    .on_hover_text("How many choices: outputs index / (choices − 1), so a parameter ranging 0..choices − 1 gets the index")
+                    .changed()
+                {
+                    t.count = c;
+                    t.set_kind(TrackKind::Index, steps);
+                }
+            });
+        }
+        TrackKind::Bool => {
+            ui.horizontal(|ui| {
+                ui.label("Gate");
+                let mut g = t.gate;
+                if ui
+                    .add(egui::Slider::new(&mut g, 0.0..=1.0).max_decimals(2))
+                    .on_hover_text(
+                        "Part of a lit step that outputs 1: shorter gates make lit steps in a row separate pulses",
+                    )
+                    .changed()
+                {
+                    t.gate = g;
+                }
+            });
+        }
+        _ => {}
+    }
+    ui.separator();
+    ui.horizontal(|ui| {
+        ui.label("Fill");
+        if ui.button("Clear").clicked() {
+            t.fill(seq::Fill::Clear, steps, 0);
+        }
+        if ui
+            .button("Ramp")
+            .on_hover_text("Up across the steps (colours: a rainbow)")
+            .clicked()
+        {
+            t.fill(seq::Fill::Ramp, steps, 0);
+        }
+        if ui.button("Random").clicked() {
+            let seed = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(1, |d| d.as_nanos() as u64);
+            t.fill(seq::Fill::Random, steps, seed);
+        }
+    });
+    ui.separator();
+    ui.button("Remove track")
+        .on_hover_text("Parameters bound to it go back to their own value")
+        .clicked()
 }
 
 /// The wave over one cycle with the live phase.

@@ -708,6 +708,69 @@ impl LavmfxApp {
                             }
                             app.selected_layer = Some(0);
                         }
+                        // `=seq`: a step sequencer in the Signal Editor below the list: 16 steps with
+                        // two skipped, a gliding number track (driving layer 1's master), a bool
+                        // track with a short gate, an index track and a rainbow colour track.
+                        Ok("seq") => {
+                            if let Some(p) = app.dock.find_tab(&dock::Tab::Clip) {
+                                app.dock[p.surface][p.node].append_tab(dock::Tab::Signals);
+                            }
+                            dock::focus_tab(&mut app.dock, dock::Tab::Signals);
+                            use lavmfx_core::signal::seq::{Fill, TrackKind};
+                            let ids = &mut app.comp.ids;
+                            let s = &mut app.comp.signals;
+                            let q = s.add_sequencer(ids);
+                            let b = s.add_track(ids, q, TrackKind::Bool);
+                            let x = s.add_track(ids, q, TrackKind::Index);
+                            let c = s.add_track(ids, q, TrackKind::Colour);
+                            let names = ["Level", "Kick", "Pick", "Tint"];
+                            let level = s.outputs()[1].id;
+                            for (id, name) in [Some(level), b, x, c].into_iter().zip(names) {
+                                if let Some(id) = id {
+                                    let _ = s.rename(id, name);
+                                }
+                            }
+                            if let Some(sq) = s.sequencer_mut(q) {
+                                sq.set_skip(6, true);
+                                sq.set_skip(7, true);
+                                let steps = sq.steps;
+                                for (k, t) in sq.tracks.iter_mut().enumerate() {
+                                    match k {
+                                        0 => {
+                                            t.fill(Fill::Ramp, steps, 0);
+                                            t.glide = lavmfx_core::drive::Curve::Smooth;
+                                        }
+                                        1 => {
+                                            for i in [0, 3, 4, 8, 11, 12, 14] {
+                                                t.set(i, 1.0);
+                                            }
+                                            t.gate = 0.5;
+                                        }
+                                        2 => {
+                                            t.count = 4;
+                                            t.fill(Fill::Random, steps, 7);
+                                        }
+                                        _ => t.fill(Fill::Ramp, steps, 0),
+                                    }
+                                }
+                            }
+                            app.selected_signal = Some(q);
+                            dock::open_signal_editor(&mut app.dock);
+                            if let Some(l) = app.comp.layers.first_mut() {
+                                l.master.inputs.get_or_insert_with(Default::default).bind(level);
+                            }
+                            // With `LAVMFX_SCREENSHOT_COMPFX=Colorize`: its colour follows Tint.
+                            if let (Some(v), Some(tint)) = (app.comp.video.as_mut(), c) {
+                                for e in &mut v.effects {
+                                    for p in e.params.values_mut() {
+                                        if let lavmfx_core::Param::Color(p) = p {
+                                            p.inputs.get_or_insert_with(Default::default).bind(tint);
+                                        }
+                                    }
+                                }
+                            }
+                            app.selected_layer = Some(0);
+                        }
                         // `=cues`: the Parameter Cues panel next to the Clip panel, with a base look,
                         // a recorded cue (armed, values shown) and a slow recall running.
                         Ok("cues") => {

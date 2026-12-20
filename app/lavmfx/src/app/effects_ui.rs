@@ -620,17 +620,22 @@ pub fn param_widget(
             bool_row(ui, k, &mut b.value, "");
         }
         Param::Color(c) => {
+            let top = ui.cursor().top();
             labelled(ui, k, |ui| {
                 let [r, g, b, a] = parse_color(&c.value).map(|v| (v * 255.0).round() as u8);
                 let mut col = Color32::from_rgba_unmultiplied(r, g, b, a);
-                if egui::color_picker::color_edit_button_srgba(ui, &mut col, egui::color_picker::Alpha::OnlyBlend)
-                    .changed()
-                {
+                let r = egui::color_picker::color_edit_button_srgba(ui, &mut col, egui::color_picker::Alpha::OnlyBlend);
+                if r.changed() {
                     let [r, g, b, a] = col.to_srgba_unmultiplied();
                     c.value = format_color([r, g, b, a].map(|v| v as f32 / 255.0));
                 }
+                // Right-click: follow a sequencer's colour track.
+                r.context_menu(|ui| super::signals_ui::color_menu(ui, c));
                 ui.label(RichText::new(&c.value).weak().small());
             });
+            let row = egui::Rect::from_x_y_ranges(ui.max_rect().x_range(), top..=ui.cursor().top());
+            super::signals_ui::color_drop(ui, row, c);
+            super::signals_ui::color_rows(ui, c);
         }
         Param::Int(i) => {
             labelled(ui, k, |ui| {

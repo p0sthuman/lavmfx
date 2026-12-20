@@ -1381,7 +1381,7 @@ pub fn reset_on_right_click(r: &egui::Response, p: &mut lavmfx_core::RangeParam,
 
 /// The P button and its source menu (FFT sources not yet).
 /// Cogwheel drawn as a shape (body, 8 teeth, hole).
-fn paint_gear(p: &egui::Painter, c: egui::Pos2, r: f32, col: Color32, hole: Color32) {
+pub fn paint_gear(p: &egui::Painter, c: egui::Pos2, r: f32, col: Color32, hole: Color32) {
     for k in 0..8 {
         let a = k as f32 * std::f32::consts::TAU / 8.0;
         let d = vec2(a.cos(), a.sin());
