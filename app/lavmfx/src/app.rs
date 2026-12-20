@@ -6070,8 +6070,8 @@ fn layer_header(
 
 /// Fader column: with View › Audio controls three faders
 /// **M** (master), **A** (volume, pink) and **V** (opacity, green), the letter
-/// on each knob; a click on the A / V knob switches the layer's audio / video
-/// off (grey knob) and on. Without audio controls: one **V** (video opacity)
+/// at each rail's foot; a click on the A / V fader switches the layer's audio /
+/// video off (grey line) and on. Without audio controls: one **V** (video opacity)
 /// fader as wide as the column (it used to be the master: imported layers
 /// with opacity 0 couldn't be brought up from the header).
 fn layer_faders(ui: &mut egui::Ui, layer: &mut lavmfx_core::Layer, audio_controls: bool) {
@@ -6119,7 +6119,7 @@ fn layer_faders(ui: &mut egui::Ui, layer: &mut lavmfx_core::Layer, audio_control
                 opacity(ui, layer, AV_W);
                 return;
             }
-            master(ui, layer, fader_w, "M", pal.button);
+            master(ui, layer, fader_w, "M", pal.text);
             // A: volume (dB); knob position = √(amplitude / max), 0 dB a bit below the middle.
             let a_col = if layer.audio_off { pal.button } else { pal.audio };
             if let Some(a) = layer.audio.as_mut() {
