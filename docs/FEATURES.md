@@ -76,6 +76,13 @@ Status words used below:
 
 - Any parameter can be driven by a timeline (LFO-style), BPM sync,
   envelopes or FFT bands. *stable*
+- **Signals** (View › Panels › Signals): named values and formulas
+  (`avg(fader_1, fader_2)`, `kick > 0.5 ? 1 : 0`, `sin($BEATS * pi)`) that
+  parameters follow. Drag a signal onto any parameter row to bind it. A
+  parameter can follow several signals: the one that moved last wins (your
+  own slider, MIDI or OSC move counts too), or they add, multiply, or take
+  the max / min. Each input has invert, range, steps, smoothing, a dead
+  band, a curve and a formula. Saved with the composition. *new*
 - **BPM Rate** drive: the value follows the tempo between a minimum and a
   maximum BPM. *new*
 - FFT from an audio input, from clips, from a layer or from the composition,
