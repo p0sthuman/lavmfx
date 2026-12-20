@@ -196,12 +196,7 @@ impl LavmfxApp {
                 use lavmfx_core::control::TargetSet;
                 let Some(b) = self.comp.bin_mut(bin_id) else { return };
                 match cmd {
-                    BinCmd::Voice(v) => {
-                        b.voice = v;
-                        if v == Voice::Mono {
-                            b.targets.truncate(1);
-                        }
-                    }
+                    BinCmd::Voice(v) => b.voice = v,
                     BinCmd::Trigger(o) => {
                         b.set_quantise(o);
                     }
@@ -215,16 +210,6 @@ impl LavmfxApp {
                     BinCmd::Targets(TargetSet::Selected) => {
                         b.targets.clear();
                         b.voice = Voice::Selected;
-                    }
-                    // Selected / Mono play on one layer: ticking one picks it.
-                    BinCmd::Target { layer, on } if !matches!(b.voice, Voice::Cycle | Voice::Poly) => {
-                        if on {
-                            b.targets = vec![layer];
-                            b.voice = Voice::Mono;
-                        } else if b.targets.contains(&layer) {
-                            b.targets.clear();
-                            b.voice = Voice::Selected;
-                        }
                     }
                     BinCmd::Target { layer, on } => {
                         if on != b.targets.contains(&layer) {
