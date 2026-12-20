@@ -383,6 +383,20 @@ impl Signals {
         }
     }
 
+    /// RESYNC: every LFO and sequencer back to its start at clock position
+    /// `beats` (the new bar 1), so they line up with the bar again, also
+    /// ones restarted off the grid by hand. Manual / Position sequencers
+    /// keep their step (nothing runs them on time).
+    pub fn restart_all(&mut self, beats: f64) {
+        for n in &mut self.nodes {
+            match &mut n.kind {
+                NodeKind::Lfo(l) => l.restart_at(beats),
+                NodeKind::Sequencer(q) if q.advance.timed() => q.restart_at(beats),
+                _ => {}
+            }
+        }
+    }
+
     /// Whether [`scale_speed`](Self::scale_speed) does anything for `id`.
     pub fn has_speed(&self, id: Id) -> bool {
         self.timed_node(id).is_some()
@@ -795,6 +809,32 @@ mod tests {
     use super::*;
     use crate::history::{History, undo_key};
     use crate::model::Composition;
+
+    #[test]
+    fn resync_restarts_lfos_and_timed_sequencers() {
+        let mut ids = IdGen::new();
+        let mut s = Signals::default();
+        let q = s.add_sequencer(&mut ids);
+        let manual = s.add_sequencer(&mut ids);
+        s.sequencer_mut(manual).unwrap().advance = seq::Advance::Manual;
+        let ctx = |beats| SignalCtx {
+            beats,
+            ..Default::default()
+        };
+        // Restarted by hand half a beat off the grid, then RESYNC at beat 0.
+        s.sequencer_mut(q).unwrap().restart_at(10.5);
+        s.step(&ctx(12.0));
+        s.restart_all(0.0);
+        s.step(&ctx(0.0));
+        let step = |s: &mut Signals, id| match &s.node(id).unwrap().kind {
+            NodeKind::Sequencer(q) => q.t,
+            _ => unreachable!(),
+        };
+        assert_eq!(step(&mut s, q), 0.0, "on step 1 at the new bar 1");
+        s.step(&ctx(1.0));
+        let len = s.sequencer_mut(q).unwrap().length.value;
+        assert_eq!(step(&mut s, q), 1.0 / len, "and on the grid after it");
+    }
 
     #[test]
     fn colour_sequencer_and_colour_tracks() {

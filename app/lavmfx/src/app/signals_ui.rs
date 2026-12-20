@@ -1474,7 +1474,8 @@ fn lfo_body(ui: &mut egui::Ui, bus: &Signals, id: Id, l: &mut Lfo, address: &str
             58.0,
         );
         let restart = ui.button("Restart").on_hover_text(format!(
-            "Back to the start of the cycle · OSC / MIDI: {address}/restart"
+            "Back to the start of the cycle, now (RESYNC restarts every LFO and sequencer on bar 1) \
+             · OSC / MIDI: {address}/restart"
         ));
         if restart.clicked() || (l.mode == LoopMode::Once && mode_before != LoopMode::Once) {
             lavmfx_core::trigger::fire(l.restart.id);
@@ -1607,9 +1608,10 @@ fn seq_body(ui: &mut egui::Ui, bus: &Signals, id: Id, q: &mut Sequencer, address
         {
             q.set_steps(n);
         }
-        let restart = ui
-            .button("Restart")
-            .on_hover_text(format!("Back to the first step · OSC / MIDI: {address}/restart"));
+        let restart = ui.button("Restart").on_hover_text(format!(
+            "Back to the first step, now: this sequencer only (RESYNC restarts every LFO and sequencer \
+                 on bar 1) · OSC / MIDI: {address}/restart"
+        ));
         if restart.clicked() {
             lavmfx_core::trigger::fire(q.restart.id);
         }

@@ -572,6 +572,9 @@ impl LavmfxApp {
             Some(l) => l.restart_bar(),
             None => self.clock.resync(),
         }
+        // LFOs and sequencers start again on the new bar 1 (next frame,
+        // once the clock has jumped).
+        self.resync_signals = true;
     }
 
     /// Ableton Link: the session's tempo and beat drive our clock; our
