@@ -2940,7 +2940,8 @@ impl LavmfxApp {
                         }
                         ui.close();
                     }
-                    if ui.small_button("🗑").on_hover_text("Delete this layout").clicked()
+                    let x = widgets::icon_button(ui, widgets::Icon::Close, false, egui::vec2(18.0, 18.0), true);
+                    if x.on_hover_text("Delete this layout").clicked()
                         && let Err(e) = dock::delete_named(&name)
                     {
                         self.status = format!("Delete layout: {e}");
