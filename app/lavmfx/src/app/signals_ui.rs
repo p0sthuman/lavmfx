@@ -32,6 +32,9 @@ pub struct SignalInfo {
     pub out: f64,
     /// Colour tracks: their colour (they can bind to colour parameters).
     pub colour: Option<[f32; 4]>,
+    /// It runs on time (an LFO, a timed sequencer or its track): input rows
+    /// offer /2 and ×2.
+    pub speed: bool,
 }
 
 #[derive(Clone, Default)]
@@ -49,6 +52,8 @@ struct LinkEdits(Vec<LinkEdit>);
 enum LinkEdit {
     Link(Id, String, LinkMode),
     Unlink(String, Option<Id>),
+    /// Scale signal `.0`'s speed by `.1`.
+    Speed(Id, f64),
 }
 
 fn link_registry_id() -> egui::Id {
@@ -77,6 +82,7 @@ pub fn publish(ctx: &egui::Context, s: &Signals, links: &[SignalLink]) {
             name: o.name,
             out: o.out,
             colour: o.colour,
+            speed: s.has_speed(o.id),
         })
         .collect();
     ctx.data_mut(|d| d.insert_temp(registry_id(), Registry(Arc::new(list))));
@@ -175,6 +181,23 @@ pub fn address_link(ui: &egui::Ui, r: &egui::Response, address: &str, mode: Link
             }
         }
     });
+}
+
+/// /2 and ×2 for an input row whose signal runs on time (the app scales
+/// the LFO's or sequencer's speed after the panels).
+fn speed_buttons(ui: &mut egui::Ui, info: Option<&SignalInfo>) {
+    let Some(s) = info.filter(|s| s.speed) else { return };
+    for (text, factor, hover) in [
+        ("/2", 0.5, "Half speed (doubles the length)"),
+        ("×2", 2.0, "Double speed (halves the length)"),
+    ] {
+        let r = ui
+            .add(egui::Button::new(RichText::new(text).small()).frame(false))
+            .on_hover_text(format!("{}: {hover}", s.name));
+        if r.clicked() {
+            push_link_edit(ui.ctx(), LinkEdit::Speed(s.id, factor));
+        }
+    }
 }
 
 fn push_link_edit(ctx: &egui::Context, e: LinkEdit) {
@@ -281,6 +304,7 @@ pub fn color_rows(ui: &mut egui::Ui, p: &mut lavmfx_core::param::ColorParam) {
             if ui.checkbox(&mut on, "").on_hover_text("Input on / off").changed() {
                 b.enabled = on;
             }
+            speed_buttons(ui, info);
             if ui
                 .add(egui::Button::new(RichText::new("×").small()).frame(false))
                 .on_hover_text("Unbind")
@@ -464,6 +488,7 @@ pub fn inputs_rows(ui: &mut egui::Ui, p: &mut lavmfx_core::RangeParam) {
             egui::Popup::menu(&r)
                 .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
                 .show(|ui| transform_editor(ui, &mut b.transform, (pid, k)));
+            speed_buttons(ui, info);
             if ui
                 .add(egui::Button::new(RichText::new("×").small()).frame(false))
                 .on_hover_text("Unbind")
@@ -927,6 +952,9 @@ impl LavmfxApp {
                 }
                 LinkEdit::Unlink(address, signal) => {
                     links::unlink(&mut self.comp.signal_links, &address, signal);
+                }
+                LinkEdit::Speed(signal, factor) => {
+                    self.comp.signals.scale_speed(signal, factor);
                 }
             }
         }
