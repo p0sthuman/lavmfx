@@ -189,6 +189,8 @@ pub struct Inputs<'a> {
     /// Signal bus outputs (for params with bound inputs); `None` leaves
     /// bound params as they are (renders, tests).
     pub signals: Option<&'a crate::signal::SignalFrame>,
+    /// Parameters to note for gesture loopers.
+    pub taps: Option<&'a crate::signal::Taps>,
 }
 
 impl Drive {
@@ -378,6 +380,9 @@ impl RangeParam {
         {
             let v = inp.apply(self.min, self.max, self.value, i);
             self.set(v);
+        }
+        if let Some(t) = i.taps {
+            t.note(self);
         }
     }
 
@@ -584,6 +589,8 @@ pub struct DriveFrame<'a> {
     pub beat: bool,
     /// Signal bus outputs this frame.
     pub signals: Option<&'a crate::signal::SignalFrame>,
+    /// Parameters to note for gesture loopers ([`crate::signal::Taps`]).
+    pub taps: Option<&'a crate::signal::Taps>,
     /// Which layer plays each staged clip (Media Bin and timeline launches):
     /// (index in `timeline.staged`, layer index). Their Layer FFT and
     /// Transition Phase come from that layer, as for a grid clip.
@@ -602,6 +609,7 @@ impl Default for DriveFrame<'_> {
             layers: Vec::new(),
             beat: false,
             signals: None,
+            taps: None,
             staged_layers: Vec::new(),
         }
     }
@@ -645,6 +653,7 @@ impl Composition {
             external_channels: f.external_channels,
             beat: f.beat,
             signals: f.signals,
+            taps: f.taps.filter(|t| !t.is_empty()),
             composition: f.composition,
             layer: f.composition,
             ..Default::default()

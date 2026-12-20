@@ -29,11 +29,20 @@
 //!
 //! A colour track binds to a colour parameter the same way; the parameter
 //! then follows the track's colour.
+//!
+//! Gesture loopers: `add {"type": "looper", looper keys?}`. Looper keys:
+//! `source` (`"input"`: its own fader; a signal's name; or a parameter's
+//! address, starting with `/`), `bars` (take length, 0 = until the next
+//! press), `quantise` (off, beat, bar), `input` (its fader, 0..1),
+//! `press` (record, play, once, overdub, replace, stop: like the
+//! parameters; clear: throws the take away). To make a parameter play the
+//! loop it records, `bind` it to the looper.
 
 use serde_json::{Value as J, json};
 
 use super::inputs::{Combine, ParamInputs, Transform};
 use super::lfo::{Lfo, LoopMode, Unit, Wave};
+use super::looper::{self, Looper, Quantise};
 use super::seq::{Advance, TrackKind};
 use super::{NodeKind, Signals};
 use crate::chase::Direction;
@@ -133,6 +142,23 @@ pub fn view(s: &Signals) -> J {
                             .collect::<Vec<_>>()
                             .into();
                     }
+                    NodeKind::Looper(l) => {
+                        o["type"] = "looper".into();
+                        o["source"] = match &l.source {
+                            looper::Source::Input => "input".into(),
+                            looper::Source::Signal(id) => s.name_of(*id).unwrap_or("(deleted)").into(),
+                            looper::Source::Param { label, .. } => label.clone().into(),
+                        };
+                        o["input"] = l.input.value.into();
+                        o["bars"] = l.bars.into();
+                        o["quantise"] = l.quantise.name().into();
+                        o["state"] = l.state.name().into();
+                        if let Some((a, at)) = l.pending {
+                            o["waiting"] = json!({ "action": a.name(), "at_beat": at });
+                        }
+                        o["length_beats"] = l.len_beats().into();
+                        o["address"] = format!("/composition/signals/{}", norm(&n.name)).into();
+                    }
                     NodeKind::Lfo(l) => {
                         o["type"] = "lfo".into();
                         o["wave"] = l.wave.name().into();
@@ -168,20 +194,21 @@ fn find(s: &Signals, name: &str) -> Result<crate::Id, ApiError> {
 /// Run one edit (`path` below `signals/`).
 pub fn edit(comp: &mut Composition, sel: &Selection, path: &str, body: &J) -> Result<J, ApiError> {
     match path {
-        "add" => add(comp, body),
+        "add" => add(comp, sel, body),
         "remove" => {
             let id = find(&comp.signals, need(body, "name")?)?;
             comp.signals.remove(id);
             Ok(json!({}))
         }
-        "set" => set(comp, body),
+        "set" => set(comp, sel, body),
         "bind" => bind(comp, sel, body),
         "unbind" => unbind(comp, sel, body),
         _ => Err(missing(format!("unknown signals edit '{path}'"))),
     }
 }
 
-fn add(comp: &mut Composition, body: &J) -> Result<J, ApiError> {
+fn add(comp: &mut Composition, sel: &Selection, body: &J) -> Result<J, ApiError> {
+    let src = looper_source(comp, sel, body)?;
     // Work on copies, so a refused request changes nothing (ids included).
     let mut s = comp.signals.clone();
     let mut ids = comp.ids.clone();
@@ -191,9 +218,10 @@ fn add(comp: &mut Composition, body: &J) -> Result<J, ApiError> {
             formula: text(body, "formula")?.unwrap_or("0").to_owned(),
         },
         "lfo" => NodeKind::Lfo(Box::new(Lfo::new(&mut ids))),
+        "looper" => NodeKind::Looper(Box::new(Looper::new(&mut ids))),
         "sequencer" => {
             let id = s.add_sequencer(&mut ids);
-            return finish_add(comp, s, ids, id, body);
+            return finish_add(comp, s, ids, id, body, src);
         }
         "track" => {
             let q = find(&s, need(body, "sequencer")?)?;
@@ -204,16 +232,16 @@ fn add(comp: &mut Composition, body: &J) -> Result<J, ApiError> {
             let id = s
                 .add_track(&mut ids, q, kind)
                 .ok_or_else(|| bad("'sequencer' must name a sequencer"))?;
-            return finish_add(comp, s, ids, id, body);
+            return finish_add(comp, s, ids, id, body, src);
         }
         t => {
             return Err(bad(format!(
-                "unknown type '{t}' (value, formula, lfo, sequencer, track)"
+                "unknown type '{t}' (value, formula, lfo, sequencer, track, looper)"
             )));
         }
     };
     let id = s.add(&mut ids, kind);
-    finish_add(comp, s, ids, id, body)
+    finish_add(comp, s, ids, id, body, src)
 }
 
 /// The keys of an `add` onto the new signal `id`, then the copies go live.
@@ -223,10 +251,12 @@ fn finish_add(
     ids: crate::IdGen,
     id: crate::Id,
     body: &J,
+    src: Option<looper::Source>,
 ) -> Result<J, ApiError> {
     lfo_keys(&mut s, id, body)?;
     seq_keys(&mut s, id, body)?;
     track_keys(&mut s, id, body)?;
+    let press = looper_keys(&mut s, id, body, src)?;
     if let Some(name) = text(body, "name")? {
         s.rename(id, name).map_err(|e| bad(format!("name '{name}': {e}")))?;
     }
@@ -236,11 +266,78 @@ fn finish_add(
     let name = s.name_of(id).unwrap_or_default().to_owned();
     comp.signals = s;
     comp.ids = ids;
+    if let Some(ev) = press {
+        crate::trigger::fire(ev);
+    }
     Ok(json!({ "name": name }))
 }
 
-fn set(comp: &mut Composition, body: &J) -> Result<J, ApiError> {
+/// The looper `source` of `body`, resolved (signal names, parameter
+/// addresses).
+fn looper_source(comp: &mut Composition, sel: &Selection, body: &J) -> Result<Option<looper::Source>, ApiError> {
+    let Some(src) = text(body, "source")? else {
+        return Ok(None);
+    };
+    if norm(src) == "input" {
+        return Ok(Some(looper::Source::Input));
+    }
+    if src.starts_with('/') {
+        let id = control::with_range(comp, sel, src, |p| (p.id, false))
+            .ok_or_else(|| missing(format!("no range parameter at '{src}'")))?;
+        return Ok(Some(looper::Source::Param {
+            id,
+            label: src.to_owned(),
+        }));
+    }
+    Ok(Some(looper::Source::Signal(find(&comp.signals, src)?)))
+}
+
+/// The looper keys of `body` onto node `id` (refused on other kinds); the
+/// event to fire for `press`, if any.
+fn looper_keys(
+    s: &mut Signals,
+    id: crate::Id,
+    body: &J,
+    src: Option<looper::Source>,
+) -> Result<Option<crate::Id>, ApiError> {
+    const KEYS: [&str; 5] = ["source", "bars", "quantise", "input", "press"];
+    if !KEYS.iter().any(|k| body.get(*k).is_some()) {
+        return Ok(None);
+    }
+    let Some(l) = s.looper_mut(id) else {
+        return Err(bad(format!("{} are only for looper signals", KEYS.join(", "))));
+    };
+    if let Some(src) = src {
+        if src == looper::Source::Signal(id) {
+            return Err(bad("a looper can't record itself"));
+        }
+        l.source = src;
+    }
+    if let Some(n) = num(body, "bars")? {
+        l.bars = n.round().clamp(0.0, f64::from(looper::MAX_BARS)) as u32;
+    }
+    if let Some(q) = text(body, "quantise")? {
+        l.quantise = by_name(&Quantise::ALL, "quantise", q)?;
+    }
+    if let Some(v) = num(body, "input")? {
+        l.input.set(v);
+    }
+    match text(body, "press")? {
+        None => Ok(None),
+        Some(a) if norm(a) == "clear" => {
+            l.clear();
+            Ok(None)
+        }
+        Some(a) => {
+            let a = by_name(&looper::Action::ALL, "press", a).map_err(|(c, m)| (c, format!("{m} (or clear)")))?;
+            Ok(l.events().iter().find(|(x, _)| *x == a).map(|(_, e)| e.id))
+        }
+    }
+}
+
+fn set(comp: &mut Composition, sel: &Selection, body: &J) -> Result<J, ApiError> {
     let id = find(&comp.signals, need(body, "name")?)?;
+    let src = looper_source(comp, sel, body)?;
     let mut s = comp.signals.clone();
     if let Some(v) = num(body, "value")?
         && !s.set_value(id, v)
@@ -257,8 +354,12 @@ fn set(comp: &mut Composition, body: &J) -> Result<J, ApiError> {
     lfo_keys(&mut s, id, body)?;
     seq_keys(&mut s, id, body)?;
     track_keys(&mut s, id, body)?;
+    let press = looper_keys(&mut s, id, body, src)?;
     if let Some(name) = text(body, "rename")? {
         s.rename(id, name).map_err(|e| bad(format!("name '{name}': {e}")))?;
+    }
+    if let Some(ev) = press {
+        crate::trigger::fire(ev);
     }
     let name = s.name_of(id).unwrap_or_default().to_owned();
     if body.get("restart").and_then(J::as_bool) == Some(true)
@@ -605,6 +706,52 @@ mod tests {
         assert_eq!(view(&c.signals)[1]["out"], 0.8);
         ok(&mut c, "remove", json!({ "name": "Double" }));
         assert_eq!(c.signals.nodes.len(), 1);
+    }
+
+    #[test]
+    fn loopers() {
+        let mut c = Composition::new("T", 1, 1);
+        ok(&mut c, "add", json!({ "type": "value" }));
+        let r = ok(
+            &mut c,
+            "add",
+            json!({ "type": "looper", "source": "value 1", "bars": 2, "quantise": "beat" }),
+        );
+        assert_eq!(r["name"], "Looper 1");
+        let v = view(&c.signals);
+        assert_eq!(v[1]["type"], "looper");
+        assert_eq!(v[1]["source"], "Value 1");
+        assert_eq!(v[1]["bars"], 2);
+        assert_eq!(v[1]["quantise"], "Beat");
+        assert_eq!(v[1]["state"], "Stopped");
+        // A parameter by address.
+        let addr = "/composition/layers/1/master";
+        ok(
+            &mut c,
+            "set",
+            json!({ "name": "looper 1", "source": addr, "input": 0.5 }),
+        );
+        assert_eq!(view(&c.signals)[1]["source"], addr);
+        assert_eq!(c.signals.param_sources(), [c.layers[0].master.id]);
+        ok(&mut c, "set", json!({ "name": "looper 1", "press": "record" }));
+        let l = c.signals.looper_mut(c.signals.id_by_name("looper 1").unwrap()).unwrap();
+        l.data = vec![0.5; 8];
+        ok(&mut c, "set", json!({ "name": "looper 1", "press": "clear" }));
+        assert_eq!(view(&c.signals)[1]["length_beats"], 0.0);
+        // Refused: unknown names, other kinds, itself.
+        assert_eq!(
+            err(&mut c, "set", json!({ "name": "looper 1", "press": "jump" })).0,
+            400
+        );
+        assert_eq!(
+            err(&mut c, "set", json!({ "name": "looper 1", "source": "/nothing/here" })).0,
+            404
+        );
+        assert_eq!(
+            err(&mut c, "set", json!({ "name": "looper 1", "source": "looper 1" })).0,
+            400
+        );
+        assert_eq!(err(&mut c, "set", json!({ "name": "value 1", "bars": 4 })).0, 400);
     }
 
     #[test]

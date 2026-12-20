@@ -18,6 +18,12 @@
 //! like a node. Colour tracks also put their colour on the frame
 //! ([`SignalFrame::colour`]) for colour parameters to follow.
 //!
+//! Gesture loopers ([`NodeKind::Looper`], [`looper`]) record a signal, a
+//! parameter or their own fader on the clock's grid and loop the take. A
+//! parameter reaches the bus through [`Taps`]: the drive notes the values
+//! of the parameters loopers record, and the next frame's [`SignalCtx`]
+//! hands them over.
+//!
 //! Formula nodes ([`NodeKind::Expr`], language in [`expr`]) read other
 //! signals by name. Each frame they are evaluated after the nodes they read;
 //! a formula that reads itself through others (a cycle), or names a signal
@@ -27,6 +33,7 @@ pub mod api;
 pub mod expr;
 pub mod inputs;
 pub mod lfo;
+pub mod looper;
 pub mod seq;
 
 use serde::{Deserialize, Serialize};
@@ -101,6 +108,10 @@ pub enum NodeKind {
     /// settings are parameters (`…/length`, `position`, `restart`, `next`,
     /// `prev`); the node's own output is the playing step, 0..1.
     Sequencer(Box<seq::Sequencer>),
+    /// A gesture looper ([`looper`]); its presses are parameters (`…/record`,
+    /// `play`, `playonce`, `overdub`, `replace`, `stop`) and so is its own
+    /// fader (`…/input`).
+    Looper(Box<looper::Looper>),
 }
 
 impl NodeKind {
@@ -118,6 +129,7 @@ impl NodeKind {
             NodeKind::Expr { .. } => "Formula",
             NodeKind::Lfo(_) => "LFO",
             NodeKind::Sequencer(_) => "Sequencer",
+            NodeKind::Looper(_) => "Looper",
         }
     }
 }
@@ -145,6 +157,63 @@ pub struct SignalCtx<'a> {
     pub tempo: f64,
     /// Event parameters pressed since the last frame ([`crate::trigger`]).
     pub fired: &'a [Id],
+    /// Parameters loopers record: (id, value 0..1 across the range), sorted
+    /// by id, as the drive left them last frame ([`Taps`]).
+    pub params: &'a [(Id, f64)],
+}
+
+impl SignalCtx<'_> {
+    /// Value of tapped parameter `id` (0..1).
+    pub fn param(&self, id: Id) -> Option<f64> {
+        self.params
+            .binary_search_by_key(&id, |(i, _)| *i)
+            .ok()
+            .map(|k| self.params[k].1)
+    }
+}
+
+/// Parameters to note during the drive (what loopers record), and what
+/// they held. Filled by [`crate::RangeParam::drive_step`].
+#[derive(Debug, Default)]
+pub struct Taps {
+    want: Vec<Id>,
+    got: std::cell::RefCell<Vec<(Id, f64)>>,
+}
+
+impl Taps {
+    pub fn new(mut want: Vec<Id>) -> Self {
+        want.sort_unstable();
+        want.dedup();
+        Self {
+            want,
+            got: Default::default(),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.want.is_empty()
+    }
+
+    /// Note `p`'s value if it's wanted.
+    pub fn note(&self, p: &RangeParam) {
+        if self.want.binary_search(&p.id).is_ok() {
+            let span = p.max - p.min;
+            let v = if span.abs() > 0.0 {
+                (p.value - p.min) / span
+            } else {
+                0.0
+            };
+            self.got.borrow_mut().push((p.id, v.clamp(0.0, 1.0)));
+        }
+    }
+
+    /// What was noted, sorted by id (the first note of each param).
+    pub fn into_values(self) -> Vec<(Id, f64)> {
+        let mut v = self.got.into_inner();
+        v.sort_by_key(|(i, _)| *i);
+        v.dedup_by_key(|(i, _)| *i);
+        v
+    }
 }
 
 /// Every node's output this frame, for parameters to read. Sorted by id.
@@ -385,8 +454,31 @@ impl Signals {
                 NodeKind::Expr { .. } => vec![],
                 NodeKind::Lfo(l) => vec![&mut l.length, &mut l.phase, &mut l.width],
                 NodeKind::Sequencer(q) => vec![&mut q.length, &mut q.position],
+                NodeKind::Looper(l) => vec![&mut l.input],
             }
         })
+    }
+
+    /// Parameters the loopers record (for [`Taps`]).
+    pub fn param_sources(&self) -> Vec<Id> {
+        self.nodes
+            .iter()
+            .filter_map(|n| match &n.kind {
+                NodeKind::Looper(l) => match l.source {
+                    looper::Source::Param { id, .. } => Some(id),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Looper node `id`.
+    pub fn looper_mut(&mut self, id: Id) -> Option<&mut looper::Looper> {
+        match &mut self.node_mut(id)?.kind {
+            NodeKind::Looper(l) => Some(l),
+            _ => None,
+        }
     }
 
     /// Remove node or sequencer track `id`; `false` if there's none.
@@ -461,6 +553,18 @@ impl Signals {
                 self.nodes[i].out = l.step(ctx, seed, rec_src.flatten());
                 continue;
             }
+            let looper_src = match &self.nodes[i].kind {
+                NodeKind::Looper(l) => match &l.source {
+                    looper::Source::Input => None,
+                    looper::Source::Signal(s) => self.output(*s),
+                    looper::Source::Param { id, .. } => ctx.param(*id),
+                },
+                _ => None,
+            };
+            if let NodeKind::Looper(l) = &mut self.nodes[i].kind {
+                self.nodes[i].out = l.step(ctx, looper_src);
+                continue;
+            }
             if let NodeKind::Sequencer(q) = &mut self.nodes[i].kind {
                 q.step(ctx, seed);
                 let n = q.len();
@@ -469,7 +573,7 @@ impl Signals {
             }
             let out = match &self.nodes[i].kind {
                 NodeKind::Value { value } => value.value,
-                NodeKind::Lfo(_) | NodeKind::Sequencer(_) => unreachable!("stepped above"),
+                NodeKind::Lfo(_) | NodeKind::Sequencer(_) | NodeKind::Looper(_) => unreachable!("stepped above"),
                 NodeKind::Expr { .. } => {
                     let n = &self.nodes[i];
                     match (&n.rt.compiled, &n.rt.error) {
@@ -502,6 +606,13 @@ impl Signals {
         let mut values = Vec::with_capacity(self.nodes.len());
         let mut colours = Vec::new();
         for n in &self.nodes {
+            // A looper that hasn't read its parameter yet stays off the
+            // frame, so what follows it keeps its value.
+            if let NodeKind::Looper(l) = &n.kind
+                && !l.ready()
+            {
+                continue;
+            }
             values.push((n.id, n.out));
             if let NodeKind::Sequencer(q) = &n.kind {
                 for t in &q.tracks {
@@ -1102,6 +1213,76 @@ mod tests {
         // A plain colour keeps its JSON.
         let plain = serde_json::to_value(ColorParam::new(1, "#fff")).unwrap();
         assert!(plain.get("inputs").is_none());
+    }
+
+    /// A parameter loops its own moves: the drive taps it, the looper
+    /// records it, and once bound it plays the take back. Playing isn't an
+    /// edit; the finished take is one.
+    #[test]
+    fn a_parameter_loops_its_own_moves() {
+        use looper::{Looper, Quantise, Source};
+        let mut c = Composition::new("T", 1, 1);
+        c.layers[0].master.set(0.25);
+        let mut l = Looper::new(&mut c.ids);
+        let pid = c.layers[0].master.id;
+        l.source = Source::Param {
+            id: pid,
+            label: "/composition/layers/1/master".into(),
+        };
+        l.quantise = Quantise::Off;
+        l.bars = 1;
+        let (rec, play) = (l.record.id, l.play.id);
+        let id = c.signals.add(&mut c.ids, NodeKind::Looper(Box::new(l)));
+        c.layers[0].master.inputs.get_or_insert_with(Default::default).bind(id);
+        let mut h = History::default();
+        h.reset(&c);
+        let mut tapped: Vec<(Id, f64)> = Vec::new();
+        let mut beats = 0.0;
+        let mut frame = |c: &mut Composition, fired: &[Id], hand: Option<f64>| {
+            if let Some(v) = hand {
+                c.layers[0].master.set(v);
+            }
+            beats += 1.0 / 30.0;
+            let f = c.signals.step(&SignalCtx {
+                beats,
+                dt: 1.0 / 60.0,
+                fired,
+                params: &tapped,
+                ..Default::default()
+            });
+            let taps = Taps::new(c.signals.param_sources());
+            c.drive(&crate::drive::DriveFrame {
+                signals: Some(&f),
+                taps: Some(&taps),
+                ..Default::default()
+            });
+            tapped = taps.into_values();
+            c.layers[0].master.value
+        };
+        // Not read yet: off the frame, the parameter keeps its value.
+        assert_eq!(frame(&mut c, &[], None), 0.25);
+        assert_eq!(frame(&mut c, &[], None), 0.25, "stopped: passes through");
+        assert!(!h.commit(&c));
+        frame(&mut c, &[rec], None);
+        // A hand ramp over the bar.
+        for k in 0..120 {
+            frame(&mut c, &[], Some(k as f64 / 120.0));
+        }
+        frame(&mut c, &[], None);
+        let looper = |c: &Composition| match &c.signals.node(id).unwrap().kind {
+            NodeKind::Looper(l) => l.state,
+            _ => unreachable!(),
+        };
+        assert_eq!(looper(&c), looper::State::Playing);
+        assert!(h.commit(&c), "the take is an edit");
+        // Plays the ramp back by itself.
+        let mut seen = Vec::new();
+        for _ in 0..60 {
+            seen.push(frame(&mut c, &[], None));
+        }
+        assert!(seen.windows(2).filter(|w| w[1] > w[0]).count() > 50, "{seen:?}");
+        assert!(!h.commit(&c), "playing isn't an edit");
+        let _ = play;
     }
 
     #[test]

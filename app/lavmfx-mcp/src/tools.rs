@@ -425,8 +425,8 @@ fn tools() -> Vec<Tool> {
         Tool {
             name: "get_signals",
             title: "Signals",
-            description: "The signal bus: named values, formulas, LFOs and step sequencers that parameters can \
-                follow. Each has a name, type (value, formula, lfo or sequencer), its value (0..1) or formula, \
+            description: "The signal bus: named values, formulas, LFOs, step sequencers and gesture loopers that \
+                parameters can follow. Each has a name, type (value, formula, lfo, sequencer or looper), its value (0..1) or formula, \
                 this frame's output 'out', an 'error' when a formula can't run (it outputs 0), and for values, \
                 LFOs and sequencers the control address (set_parameter works on a value's address, an LFO's \
                 <address>/length, /phase, /width and a sequencer's <address>/length, /position; trigger \
@@ -434,7 +434,11 @@ fn tools() -> Vec<Tool> {
                 phase, width and a 'recording' {signal, done 0..1} while one runs. Sequencers list advance, \
                 direction, steps, length, position, skip (step numbers), step (playing now, from 1) and tracks: \
                 each track is a signal of its own {name, kind, out, values per step, glide, count (index), \
-                gate (bool), colour (colour tracks)}.",
+                gate (bool), colour (colour tracks)}. Loopers list source (input, a signal or a parameter \
+                address), input (own fader), bars (0 = until the next press), quantise, state (Stopped, \
+                Recording, Playing, Overdub, Replace), waiting {action, at_beat} while a press waits for its \
+                line, and length_beats; their presses are <address>/record, /play, /playonce, /overdub, \
+                /replace, /stop (trigger) and the fader <address>/input.",
             read_only: true,
             schema: no_args,
         },
@@ -442,10 +446,16 @@ fn tools() -> Vec<Tool> {
             name: "edit_signals",
             title: "Edit signals and bind them to parameters",
             description: "Edit the signal bus (undoable). Signals are named by name (case, spaces and _ ignored).\n\
-                add {type: value | formula | lfo | sequencer, name?, value? (0..1), formula?, LFO keys?, \
-                sequencer keys?} → {name} (a sequencer starts with one number track);\n\
+                add {type: value | formula | lfo | sequencer | looper, name?, value? (0..1), formula?, LFO keys?, \
+                sequencer keys?, looper keys?} → {name} (a sequencer starts with one number track);\n\
                 add {type: track, sequencer, kind? (number, bool, index, colour), name?, track keys?} → {name};\n\
-                remove {name} (a track too); set {name, value? | formula?, rename?, LFO, sequencer or track keys?};\n\
+                remove {name} (a track too); set {name, value? | formula?, rename?, LFO, sequencer, track or \
+                looper keys?};\n\
+                looper keys: source (\"input\": its own fader; a signal name; a parameter address starting with \
+                /), bars (take length, 0..64; 0 = until the next press), quantise (off, beat, bar: starts and \
+                ends wait for the next line), input (0..1, its fader), press (record, play, once, overdub: \
+                write where the input moves, replace: write everything, stop, clear: throw the take away). \
+                Bind a parameter to the looper that records it to make it play the loop back;\n\
                 sequencer keys: advance (beats: one step per length beats on the clock's grid; seconds; position: \
                 position 0..1 across the steps; manual: next / prev), direction (forward, backward, ping-pong, \
                 random), steps (1..64), length (one step, 0.01..16), position (0..1), skip (list of step numbers \
@@ -467,9 +477,9 @@ fn tools() -> Vec<Tool> {
                 (Last Changed, its own value included) unless combine says otherwise.",
             read_only: false,
             schema: || {
-                json!({ "type": "object", "required": ["action"], "properties": {
+                let mut j = json!({ "type": "object", "required": ["action"], "properties": {
                     "action": { "type": "string", "enum": ["add", "remove", "set", "bind", "unbind"] },
-                    "type": { "type": "string", "enum": ["value", "formula", "lfo", "sequencer", "track"] },
+                    "type": { "type": "string", "enum": ["value", "formula", "lfo", "sequencer", "track", "looper"] },
                     "sequencer": { "type": "string" },
                     "advance": { "type": "string", "enum": ["beats", "seconds", "position", "manual"] },
                     "direction": { "type": "string", "enum": ["forward", "backward", "ping-pong", "random"] },
@@ -500,7 +510,15 @@ fn tools() -> Vec<Tool> {
                     "signal": { "type": "string" },
                     "combine": { "type": "string", "enum": ["Last Changed", "Add", "Multiply", "Max", "Min"] },
                     "transform": { "type": "object" }
-                }})
+                }});
+                // Looper keys (apart: one json! this big passes the macro's recursion limit).
+                j["properties"]["source"] = json!({ "type": "string" });
+                j["properties"]["bars"] = json!({ "type": "integer", "minimum": 0, "maximum": 64 });
+                j["properties"]["quantise"] = json!({ "type": "string", "enum": ["off", "beat", "bar"] });
+                j["properties"]["input"] = json!({ "type": "number", "minimum": 0, "maximum": 1 });
+                j["properties"]["press"] = json!({ "type": "string",
+                    "enum": ["record", "play", "once", "overdub", "replace", "stop", "clear"] });
+                j
             },
         },
         Tool {
