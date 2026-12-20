@@ -1349,9 +1349,11 @@ pub fn param_row(ui: &mut egui::Ui, label: &str, p: &mut lavmfx_core::RangeParam
         }
     });
     super::shortcuts::learn_target(ui, row.response.rect, super::shortcuts::LearnTarget::Param(p.id));
+    super::signals_ui::row_drop(ui, row.response.rect, p);
     if p.is_driven() {
         drive_controls(ui, p);
     }
+    super::signals_ui::inputs_rows(ui, p);
     row_separator(ui);
     res.changed |= p.value != before;
     res
@@ -1391,7 +1393,7 @@ fn drive_menu(ui: &mut egui::Ui, p: &mut lavmfx_core::RangeParam) {
     let pal = super::theme::pal(ui);
     let driven = p.is_driven();
     let (rect, r) = ui.allocate_exact_size(vec2(14.0, ROW_H), egui::Sense::click());
-    let col = if driven {
+    let col = if driven || p.has_inputs() {
         pal.accent
     } else if r.hovered() {
         pal.text_strong
@@ -1399,9 +1401,12 @@ fn drive_menu(ui: &mut egui::Ui, p: &mut lavmfx_core::RangeParam) {
         pal.text_weak.gamma_multiply(0.6)
     };
     paint_gear(ui.painter(), rect.center(), 5.5, col, pal.panel);
-    let r = match &p.drive {
-        Some(d) if driven => r.on_hover_text(format!("Animated: {} (click: change)", d.source.name())),
-        _ => r.on_hover_text("Parameter animation"),
+    let inputs = super::signals_ui::inputs_hover(p);
+    let r = match (&p.drive, inputs) {
+        (Some(d), Some(i)) if driven => r.on_hover_text(format!("Animated: {} · {i} (click: change)", d.source.name())),
+        (Some(d), None) if driven => r.on_hover_text(format!("Animated: {} (click: change)", d.source.name())),
+        (_, Some(i)) => r.on_hover_text(format!("{i} (click: change)")),
+        _ => r.on_hover_text("Parameter animation and signal inputs"),
     };
     let current = p.drive.as_ref().map_or(Source::Basic, |d| d.source);
     egui::Popup::menu(&r).show(|ui| {
@@ -1429,6 +1434,7 @@ fn drive_menu(ui: &mut egui::Ui, p: &mut lavmfx_core::RangeParam) {
             d.envelope = if on { None } else { Some(Default::default()) };
             ui.close();
         }
+        super::signals_ui::inputs_menu(ui, p);
     });
 }
 

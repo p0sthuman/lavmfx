@@ -40,10 +40,12 @@ pub enum Tab {
     Cues,
     /// Show timeline (tracks against show time).
     Timeline,
+    /// Signal bus: values and formulas parameters can follow.
+    Signals,
 }
 
 impl Tab {
-    pub const ALL: [Tab; 15] = [
+    pub const ALL: [Tab; 16] = [
         Tab::Clips,
         Tab::Monitor,
         Tab::Preview,
@@ -59,6 +61,7 @@ impl Tab {
         Tab::Render,
         Tab::Cues,
         Tab::Timeline,
+        Tab::Signals,
     ];
 
     pub fn title(self) -> &'static str {
@@ -77,6 +80,7 @@ impl Tab {
             Tab::Render => "Render Queue",
             Tab::Cues => "Parameter Cues",
             Tab::Timeline => "Timeline",
+            Tab::Signals => "Signals",
             Tab::Clip => "Clip",
         }
     }
@@ -552,6 +556,7 @@ impl TabViewer for Viewer<'_> {
             Tab::Render => self.app.render_queue_panel(ui),
             Tab::Cues => self.app.cues_panel(ui),
             Tab::Timeline => self.app.timeline_panel(ui),
+            Tab::Signals => self.app.signals_panel(ui),
             Tab::Clip => self.app.clip_panel(ui),
         }
         super::widgets::set_fold_scope(ui.ctx(), None);
@@ -574,6 +579,7 @@ impl TabViewer for Viewer<'_> {
             Tab::Render => "tab: render",
             Tab::Cues => "tab: cues",
             Tab::Timeline => "tab: timeline",
+            Tab::Signals => "tab: signals",
             Tab::Clip => "tab: clip",
         });
     }
@@ -647,9 +653,12 @@ mod tests {
         for name in PRESETS {
             let d = preset(name);
             for t in Tab::ALL {
-                // SMPTE, Cues and Timeline start hidden (View › Panels opens
-                // them); the Render Queue opens with the first render.
-                let want = usize::from(!matches!(t, Tab::Smpte | Tab::Render | Tab::Cues | Tab::Timeline));
+                // SMPTE, Cues, Timeline and Signals start hidden (View ›
+                // Panels opens them); the Render Queue opens with the first render.
+                let want = usize::from(!matches!(
+                    t,
+                    Tab::Smpte | Tab::Render | Tab::Cues | Tab::Timeline | Tab::Signals
+                ));
                 assert_eq!(
                     d.iter_all_tabs().filter(|(_, x)| **x == t).count(),
                     want,

@@ -33,6 +33,7 @@ mod remote;
 mod schedule;
 mod screens_ui;
 mod shortcuts;
+mod signals_ui;
 mod smpte;
 mod tablet;
 pub(crate) use dock::config_dir;
@@ -604,6 +605,37 @@ impl LavmfxApp {
                                 app.dock[p.surface][p.node].append_tab(dock::Tab::Timeline);
                             }
                             dock::focus_tab(&mut app.dock, dock::Tab::Timeline);
+                        }
+                        // `=signals`: the Signals panel next to the Clip panel, with a value, a
+                        // formula reading it and a broken formula; layer 1's master follows both.
+                        Ok("signals") => {
+                            if let Some(p) = app.dock.find_tab(&dock::Tab::Clip) {
+                                app.dock[p.surface][p.node].append_tab(dock::Tab::Signals);
+                            }
+                            dock::focus_tab(&mut app.dock, dock::Tab::Signals);
+                            dock::focus_tab(&mut app.dock, dock::Tab::Layer);
+                            use lavmfx_core::signal::NodeKind;
+                            let s = &mut app.comp.signals;
+                            let v = s.add(&mut app.comp.ids, NodeKind::Value { value: 0.6 });
+                            let _ = s.rename(v, "Fader");
+                            let f = s.add(
+                                &mut app.comp.ids,
+                                NodeKind::Expr {
+                                    formula: "fader * 0.5 + sin($BEATS * pi) * 0.25".into(),
+                                },
+                            );
+                            s.add(
+                                &mut app.comp.ids,
+                                NodeKind::Expr {
+                                    formula: "nope + 1".into(),
+                                },
+                            );
+                            if let Some(l) = app.comp.layers.first_mut() {
+                                let inp = l.master.inputs.get_or_insert_with(Default::default);
+                                inp.bind(v);
+                                inp.bind(f);
+                            }
+                            app.selected_layer = Some(0);
                         }
                         // `=cues`: the Parameter Cues panel next to the Clip panel, with a base look,
                         // a recorded cue (armed, values shown) and a slow recall running.
@@ -5255,6 +5287,7 @@ impl eframe::App for LavmfxApp {
         self.grid_view = egui::Rect::NOTHING; // set again if the grid is drawn
         self.preview_fx_keep = false;
         prof::mark("menu/toolbar/status");
+        signals_ui::publish(ui.ctx(), &self.comp.signals);
         egui::CentralPanel::no_frame().show(ui, |ui| dock::show(self, ui));
         prof::mark("dock panels");
         // A click anywhere but the auditioned browser item / the FX toggle
