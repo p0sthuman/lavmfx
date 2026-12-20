@@ -570,6 +570,37 @@ fn slider_impl(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn v(s: &[&str]) -> Vec<String> {
+        s.iter().map(|x| x.to_string()).collect()
+    }
+
+    #[test]
+    fn section_order_keeps_new_and_drops_gone_titles() {
+        let seen = v(&["Dashboard", "Layer", "Video", "Audio", "Effects"]);
+        assert_eq!(effective_order(&[], &seen), seen, "nothing saved: code order");
+        // Saved before Audio existed, and with a title that's gone now.
+        let saved = v(&["Video", "Gone", "Dashboard", "Layer", "Effects"]);
+        assert_eq!(
+            effective_order(&saved, &seen),
+            v(&["Video", "Audio", "Dashboard", "Layer", "Effects"]),
+            "Audio after its code predecessor (Video)"
+        );
+        let first_new = v(&["New", "Video"]);
+        assert_eq!(effective_order(&v(&["Video"]), &first_new), v(&["New", "Video"]));
+    }
+
+    #[test]
+    fn section_moves() {
+        let o = v(&["A", "B", "C"]);
+        assert_eq!(moved(&o, "B", SortMove::Up), Some(v(&["B", "A", "C"])));
+        assert_eq!(moved(&o, "A", SortMove::Up), Some(o.clone()), "already on top");
+        assert_eq!(moved(&o, "A", SortMove::Down), Some(v(&["B", "A", "C"])));
+        assert_eq!(moved(&o, "C", SortMove::Down), Some(o.clone()));
+        assert_eq!(moved(&o, "C", SortMove::Top), Some(v(&["C", "A", "B"])));
+        assert_eq!(moved(&o, "A", SortMove::Bottom), Some(v(&["B", "C", "A"])));
+        assert_eq!(moved(&o, "A", SortMove::Reset), None);
+    }
     use lavmfx_core::{DisplayUnits, ParameterView, RangeParam};
 
     #[test]
@@ -2386,10 +2417,259 @@ fn section_band(ui: &mut egui::Ui, id: egui::Id, title: &str, open: &mut bool, a
         egui::FontId::proportional(13.0),
         if dim { pal.text_weak } else { pal.text_strong },
     );
+    sort_menu(&r, title);
     Section {
         open: *open,
         header: band,
         title: r,
+    }
+}
+
+// ------------------------------------------------------------ sorted sections
+
+/// Section orders of the open composition, saved with it
+/// (`ViewState::orders`): panel → section titles, top first.
+type Orders = std::collections::BTreeMap<String, Vec<String>>;
+
+fn orders_id() -> egui::Id {
+    egui::Id::unique("lavmfx-section-orders")
+}
+
+/// Take the section orders of a composition just opened.
+pub fn load_orders(ctx: &egui::Context, orders: &Orders) {
+    ctx.data_mut(|d| d.insert_temp(orders_id(), orders.clone()));
+}
+
+/// The section orders to save with the composition.
+pub fn saved_orders(ctx: &egui::Context) -> Orders {
+    ctx.data(|d| d.get_temp::<Orders>(orders_id())).unwrap_or_default()
+}
+
+/// The item a [`Sorted`] is drawing: its first section band gets the
+/// move menu.
+#[derive(Clone)]
+struct SortItem {
+    panel: String,
+    title: String,
+    /// Order shown this frame, to move from.
+    order: Vec<String>,
+    menu_done: bool,
+}
+
+fn sort_item_id() -> egui::Id {
+    egui::Id::unique("lavmfx-sort-item")
+}
+
+/// What a sorted section's right-click menu asked for.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum SortMove {
+    Up,
+    Down,
+    Top,
+    Bottom,
+    Reset,
+}
+
+/// `order` with `title` moved; `None` for Reset (back to the code order).
+pub fn moved(order: &[String], title: &str, m: SortMove) -> Option<Vec<String>> {
+    let mut o = order.to_vec();
+    let Some(i) = o.iter().position(|t| t == title) else {
+        return Some(o);
+    };
+    let t = o.remove(i);
+    let to = match m {
+        SortMove::Up => i.saturating_sub(1),
+        SortMove::Down => (i + 1).min(o.len()),
+        SortMove::Top => 0,
+        SortMove::Bottom => o.len(),
+        SortMove::Reset => return None,
+    };
+    o.insert(to, t);
+    Some(o)
+}
+
+/// The order to show: the saved one (titles still there), with titles it
+/// doesn't know placed after their predecessor in code order.
+pub fn effective_order(saved: &[String], seen: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = saved.iter().filter(|t| seen.contains(t)).cloned().collect();
+    for (i, t) in seen.iter().enumerate() {
+        if out.contains(t) {
+            continue;
+        }
+        let at = i
+            .checked_sub(1)
+            .and_then(|p| out.iter().position(|x| *x == seen[p]))
+            .map_or(0, |p| p + 1);
+        out.insert(at, t.clone());
+    }
+    out
+}
+
+/// Right-click on the band of a sorted item: move it.
+fn sort_menu(r: &egui::Response, title: &str) {
+    let ctx = r.ctx.clone();
+    let Some(mut item) = ctx.data(|d| d.get_temp::<SortItem>(sort_item_id())) else {
+        return;
+    };
+    if item.menu_done || item.title != title {
+        return;
+    }
+    item.menu_done = true;
+    ctx.data_mut(|d| d.insert_temp(sort_item_id(), item.clone()));
+    let n = item.order.len();
+    let i = item.order.iter().position(|t| t == title).unwrap_or(0);
+    let mut pick = None;
+    r.context_menu(|ui| {
+        for (m, text, ok) in [
+            (SortMove::Up, "Move up", i > 0),
+            (SortMove::Down, "Move down", i + 1 < n),
+            (SortMove::Top, "Move to top", i > 0),
+            (SortMove::Bottom, "Move to bottom", i + 1 < n),
+        ] {
+            if ui.add_enabled(ok, egui::Button::new(text)).clicked() {
+                pick = Some(m);
+                ui.close();
+            }
+        }
+        ui.separator();
+        if ui
+            .button("Reset order")
+            .on_hover_text("This panel's sections back to their usual order")
+            .clicked()
+        {
+            pick = Some(SortMove::Reset);
+            ui.close();
+        }
+    });
+    let Some(m) = pick else { return };
+    ctx.data_mut(|d| {
+        let orders = d.get_temp_mut_or_default::<Orders>(orders_id());
+        match moved(&item.order, title, m) {
+            Some(o) => {
+                orders.insert(item.panel.clone(), o);
+            }
+            None => {
+                orders.remove(&item.panel);
+            }
+        }
+    });
+    ctx.request_repaint();
+}
+
+/// A run of panel sections the user can put in another order (right-click
+/// a section's band). Sections are drawn in code order, each placed where
+/// the saved order puts it, using the heights they had last frame.
+pub struct Sorted {
+    panel: String,
+    left: f32,
+    top: f32,
+    width: f32,
+    gap: f32,
+    order: Vec<String>,
+    heights: std::collections::HashMap<String, f32>,
+    seen: Vec<String>,
+    prev_seen: Vec<String>,
+    new_heights: std::collections::HashMap<String, f32>,
+    bottom: f32,
+}
+
+#[derive(Clone, Default)]
+struct SortedMemo {
+    seen: Vec<String>,
+    heights: std::collections::HashMap<String, f32>,
+}
+
+impl Sorted {
+    /// Start the run of `panel` (panels of one kind share an order).
+    pub fn begin(ui: &egui::Ui, panel: &str) -> Self {
+        let memo: SortedMemo = ui
+            .data(|d| d.get_temp(ui.scope_id().with(("sorted", panel))))
+            .unwrap_or_default();
+        let saved = ui.data(|d| d.get_temp::<Orders>(orders_id()).and_then(|o| o.get(panel).cloned()));
+        let order = effective_order(saved.as_deref().unwrap_or(&[]), &memo.seen);
+        let r = ui.available_rect_before_wrap();
+        Self {
+            panel: panel.to_owned(),
+            left: r.left(),
+            top: r.top(),
+            width: r.width(),
+            gap: ui.spacing().item_spacing.y,
+            order,
+            heights: memo.heights,
+            prev_seen: memo.seen,
+            seen: Vec::new(),
+            new_heights: Default::default(),
+            bottom: r.top(),
+        }
+    }
+
+    /// One sortable item (a section, maybe with what follows it) under
+    /// `title`, the title of its first section band.
+    pub fn item<R>(&mut self, ui: &mut egui::Ui, title: &str, body: impl FnOnce(&mut egui::Ui) -> R) -> R {
+        self.seen.push(title.to_owned());
+        let y = match self.order.iter().position(|t| t == title) {
+            Some(i) => {
+                self.top
+                    + self.order[..i]
+                        .iter()
+                        .map(|t| self.heights.get(t).copied().unwrap_or(0.0))
+                        .sum::<f32>()
+            }
+            // New this frame: below everything so far.
+            None => self.bottom,
+        };
+        let rect = egui::Rect::from_min_size(egui::pos2(self.left, y), vec2(self.width, f32::INFINITY));
+        let mut child = ui.new_child(
+            egui::UiBuilder::new()
+                .id_salt(("sorted-item", title))
+                .max_rect(rect)
+                .layout(egui::Layout::top_down(egui::Align::Min)),
+        );
+        ui.data_mut(|d| {
+            d.insert_temp(
+                sort_item_id(),
+                SortItem {
+                    panel: self.panel.clone(),
+                    title: title.to_owned(),
+                    order: self.order.clone(),
+                    menu_done: false,
+                },
+            )
+        });
+        let out = body(&mut child);
+        ui.data_mut(|d| d.remove::<SortItem>(sort_item_id()));
+        let h = child.min_rect().height() + self.gap;
+        self.new_heights.insert(title.to_owned(), h);
+        self.bottom = self.bottom.max(y + h);
+        out
+    }
+
+    /// End the run: take its room in `ui`.
+    pub fn end(self, ui: &mut egui::Ui) {
+        let total: f32 = self.new_heights.values().sum();
+        let changed = self.seen != self.prev_seen
+            || self
+                .new_heights
+                .iter()
+                .any(|(t, h)| (self.heights.get(t).copied().unwrap_or(-1.0) - h).abs() > 0.5);
+        let bottom = self.bottom.max(self.top + total);
+        ui.advance_cursor_after_rect(egui::Rect::from_min_max(
+            egui::pos2(self.left, self.top),
+            egui::pos2(self.left + self.width, bottom - self.gap),
+        ));
+        let key = ui.scope_id().with(("sorted", &self.panel));
+        ui.data_mut(|d| {
+            d.insert_temp(
+                key,
+                SortedMemo {
+                    seen: self.seen,
+                    heights: self.new_heights,
+                },
+            )
+        });
+        if changed {
+            ui.ctx().request_repaint();
+        }
     }
 }
 

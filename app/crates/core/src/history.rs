@@ -236,6 +236,9 @@ mod tests {
         h.reset(&c);
         let key = undo_key(&c);
         c.view_state.set_fold("Layer/\"Video\"", false, true);
+        c.view_state
+            .orders
+            .insert("Layer".into(), vec!["Video".into(), "Layer".into()]);
         c.view_state.selected_layer = Some(c.layers[0].id);
         assert!(!h.commit(&c), "folding a panel section isn't an undo step");
         assert_eq!(undo_key(&c), key, "nor an unsaved change");
