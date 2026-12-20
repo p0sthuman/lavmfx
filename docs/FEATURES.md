@@ -236,6 +236,11 @@ Status words used below:
   clicked thumbnail), or a layer or group as it plays, after its effects,
   e.g. the layer a Media Bin plays on. The choice is saved with the
   layout. *new*
+- **More Layer and Group panels**: View › Panels › New Layer Panel / New
+  Group Panel add up to seven more of each. A picker at the top of every
+  Layer / Group panel shows the selected layer (group), or always the one
+  picked there, so several layers can be edited side by side. Saved with
+  the layout. *new*
 - Themes: accent, background, panel and text colours, light or dark, and a
   UI scale. *stable*
 - Long labels end in "…" and show their full text on hover.

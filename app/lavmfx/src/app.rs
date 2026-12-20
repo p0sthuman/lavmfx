@@ -644,6 +644,13 @@ impl LavmfxApp {
                             dock::open_new_preview(&mut app.dock);
                             app.view.preview_sources[1] = dock::PreviewSource::Layer(0);
                         }
+                        // `=layers`: the Layer panel plus a second one pinned to layer 2.
+                        Ok("layers") => {
+                            dock::focus_tab(&mut app.dock, dock::Tab::Layer);
+                            dock::open_new_layer_panel(&mut app.dock);
+                            app.view.layer_pins[1] = Some(1);
+                            app.selected_layer = Some(0);
+                        }
                         // `=timeline`: the Timeline panel in place of the clip grid (with
                         // `LAVMFX_SCREENSHOT_TIMELINE` it shows the demo show).
                         Ok("timeline") => {
@@ -2854,8 +2861,14 @@ impl LavmfxApp {
             }
         }
         self.bins_view_menu(ui);
-        for n in 0..dock::MORE_PREVIEWS {
-            let t = dock::Tab::PreviewMore(n);
+        let more = (0..dock::MORE_PREVIEWS).flat_map(|n| {
+            [
+                dock::Tab::PreviewMore(n),
+                dock::Tab::LayerMore(n),
+                dock::Tab::GroupMore(n),
+            ]
+        });
+        for t in more.collect::<Vec<_>>() {
             if dock::is_open(&self.dock, t) {
                 let mut shown = true;
                 if ui.checkbox(&mut shown, t.title()).clicked() {
@@ -2870,6 +2883,26 @@ impl LavmfxApp {
         {
             if dock::open_new_preview(&mut self.dock).is_none() {
                 self.status = "All preview monitors are open".into();
+            }
+            ui.close();
+        }
+        if ui
+            .button("New Layer Panel")
+            .on_hover_text("Another Layer panel; its picker shows the selected layer or always one layer")
+            .clicked()
+        {
+            if dock::open_new_layer_panel(&mut self.dock).is_none() {
+                self.status = "All Layer panels are open".into();
+            }
+            ui.close();
+        }
+        if ui
+            .button("New Group Panel")
+            .on_hover_text("Another Group panel; its picker shows the selected group or always one group")
+            .clicked()
+        {
+            if dock::open_new_group_panel(&mut self.dock).is_none() {
+                self.status = "All Group panels are open".into();
             }
             ui.close();
         }
@@ -3153,14 +3186,12 @@ impl LavmfxApp {
     pub(crate) fn panel_fx_target(&self, tab: dock::Tab) -> Option<FxTarget> {
         match tab {
             dock::Tab::Clip => self.selected_clip.map(|(li, ci)| FxTarget::Clip(li, ci)),
-            dock::Tab::Layer => self
-                .selected_layer
-                .filter(|&l| l < self.comp.layers.len())
-                .map(FxTarget::Layer),
-            dock::Tab::Group => self
-                .selected_group
-                .filter(|&g| g < self.comp.layergroups.len())
-                .map(FxTarget::Group),
+            dock::Tab::Layer | dock::Tab::LayerMore(_) => {
+                self.layer_of_panel(tab.layer_index().unwrap_or(0)).map(FxTarget::Layer)
+            }
+            dock::Tab::Group | dock::Tab::GroupMore(_) => {
+                self.group_of_panel(tab.group_index().unwrap_or(0)).map(FxTarget::Group)
+            }
             dock::Tab::Composition => Some(FxTarget::Composition),
             _ => None,
         }
@@ -4589,12 +4620,70 @@ impl LavmfxApp {
         }
     }
 
-    /// Group panel: the selected layer group's name, blending, transition
+    /// The group Group panel `m` shows: its pin, else the selected group.
+    fn group_of_panel(&self, m: usize) -> Option<usize> {
+        let pin = self.view.group_pins.get(m).copied().flatten();
+        pin.or(self.selected_group).filter(|&g| g < self.comp.layergroups.len())
+    }
+
+    /// The layer Layer panel `m` shows: its pin, else the selected layer.
+    fn layer_of_panel(&self, m: usize) -> Option<usize> {
+        let pin = self.view.layer_pins.get(m).copied().flatten();
+        pin.or(self.selected_layer).filter(|&l| l < self.comp.layers.len())
+    }
+
+    /// The picker at the top of a Layer / Group panel: follow the
+    /// selection, or pin one layer / group.
+    fn panel_pin_picker(&mut self, ui: &mut egui::Ui, m: usize, group: bool) {
+        let (kind, count, pins) = if group {
+            ("Group", self.comp.layergroups.len(), &self.view.group_pins)
+        } else {
+            ("Layer", self.comp.layers.len(), &self.view.layer_pins)
+        };
+        let cur = pins.get(m).copied().flatten();
+        let name = |i: usize| {
+            let n = if group {
+                self.comp.layergroups.get(i).map(|g| &g.name.value)
+            } else {
+                self.comp.layers.get(i).map(|l| &l.name.value)
+            };
+            preview::numbered(kind, i, n)
+        };
+        let follow = format!("Selected {}", kind.to_lowercase());
+        let mut pick = cur;
+        egui::ComboBox::from_id_salt(("panel-pin", group, m))
+            .width(ui.available_width().min(220.0))
+            .selected_text(cur.map_or(follow.clone(), name))
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut pick, None, &follow)
+                    .on_hover_text(format!("Show whichever {} is selected", kind.to_lowercase()));
+                for i in 0..count {
+                    ui.selectable_value(&mut pick, Some(i), name(i));
+                }
+            })
+            .response
+            .on_hover_text(format!(
+                "What this panel shows: the selected {}, or always the one picked here \
+                 (View › Panels › New {kind} Panel opens another)",
+                kind.to_lowercase()
+            ));
+        let pins = if group {
+            &mut self.view.group_pins
+        } else {
+            &mut self.view.layer_pins
+        };
+        if let Some(p) = pins.get_mut(m) {
+            *p = pick;
+        }
+    }
+
+    /// Group panel `m`: its layer group's name, blending, transition
     /// (applies to all its layers), transport (its playing clips) and layers.
-    fn group_tab(&mut self, ui: &mut egui::Ui) {
+    fn group_tab(&mut self, ui: &mut egui::Ui, m: usize) {
         let view_cf = self.view.crossfader;
         let view_audio = self.view.audio_controls;
-        let Some(gi) = self.selected_group.filter(|&g| g < self.comp.layergroups.len()) else {
+        self.panel_pin_picker(ui, m, true);
+        let Some(gi) = self.group_of_panel(m) else {
             ui.add(
                 egui::Label::new(
                     RichText::new(
@@ -4763,11 +4852,12 @@ impl LavmfxApp {
         effects_ui::effects_section(ui, &mut self.comp, FxTarget::Group(gi));
     }
 
-    /// Settings of the selected layer.
-    fn layer_panel(&mut self, ui: &mut egui::Ui) {
+    /// Layer panel `m`: settings of its layer (pinned, or the selected one).
+    fn layer_panel(&mut self, ui: &mut egui::Ui, m: usize) {
         let view_cf = self.view.crossfader;
         let view_audio = self.view.audio_controls;
-        let Some(li) = self.selected_layer.filter(|&l| l < self.comp.layers.len()) else {
+        self.panel_pin_picker(ui, m, false);
+        let Some(li) = self.layer_of_panel(m) else {
             ui.add(egui::Label::new(RichText::new("Click a layer name to see its settings.").weak()).wrap());
             return;
         };

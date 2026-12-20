@@ -50,6 +50,11 @@ pub enum Tab {
     /// Another preview monitor (n = 0 is "Preview Monitor 2"); each shows
     /// what its picker says ([`PreviewSource`]). Not in [`Tab::ALL`].
     PreviewMore(u8),
+    /// Another Layer panel (n = 0 is "Layer Panel 2"), showing the layer
+    /// its picker pins (or the selected one). Not in [`Tab::ALL`].
+    LayerMore(u8),
+    /// Another Group panel, like [`Tab::LayerMore`].
+    GroupMore(u8),
 }
 
 /// Extra preview monitors at most (besides the Preview Monitor).
@@ -68,6 +73,24 @@ pub enum PreviewSource {
 }
 
 impl Tab {
+    /// Which Layer panel this is (0 = the Layer panel).
+    pub fn layer_index(self) -> Option<usize> {
+        match self {
+            Tab::Layer => Some(0),
+            Tab::LayerMore(n) if n < MORE_PREVIEWS => Some(usize::from(n) + 1),
+            _ => None,
+        }
+    }
+
+    /// Which Group panel this is (0 = the Group panel).
+    pub fn group_index(self) -> Option<usize> {
+        match self {
+            Tab::Group => Some(0),
+            Tab::GroupMore(n) if n < MORE_PREVIEWS => Some(usize::from(n) + 1),
+            _ => None,
+        }
+    }
+
     /// Which preview monitor this is (0 = the Preview Monitor).
     pub fn preview_index(self) -> Option<usize> {
         match self {
@@ -127,6 +150,24 @@ impl Tab {
                 5 => "Preview Monitor 7",
                 _ => "Preview Monitor 8",
             },
+            Tab::LayerMore(n) => match n {
+                0 => "Layer Panel 2",
+                1 => "Layer Panel 3",
+                2 => "Layer Panel 4",
+                3 => "Layer Panel 5",
+                4 => "Layer Panel 6",
+                5 => "Layer Panel 7",
+                _ => "Layer Panel 8",
+            },
+            Tab::GroupMore(n) => match n {
+                0 => "Group Panel 2",
+                1 => "Group Panel 3",
+                2 => "Group Panel 4",
+                3 => "Group Panel 5",
+                4 => "Group Panel 6",
+                5 => "Group Panel 7",
+                _ => "Group Panel 8",
+            },
             Tab::Clip => "Clip",
         }
     }
@@ -151,6 +192,11 @@ pub struct ViewOptions {
     /// What each preview monitor shows (0: the Preview Monitor, then
     /// Preview Monitor 2…).
     pub preview_sources: [PreviewSource; 1 + MORE_PREVIEWS as usize],
+    /// The layer each Layer panel shows (0: the Layer panel, then Layer
+    /// Panel 2…); None follows the selected layer.
+    pub layer_pins: [Option<usize>; 1 + MORE_PREVIEWS as usize],
+    /// The same for the Group panels.
+    pub group_pins: [Option<usize>; 1 + MORE_PREVIEWS as usize],
 }
 
 fn yes() -> bool {
@@ -166,6 +212,8 @@ impl Default for ViewOptions {
             audio_controls: true,
             toolbar: true,
             preview_sources: Default::default(),
+            layer_pins: Default::default(),
+            group_pins: Default::default(),
         }
     }
 }
@@ -451,12 +499,33 @@ pub fn open_bin_tab(dock: &mut DockState<Tab>, n: u8) {
 /// Open a new preview monitor (the first free number) next to an open
 /// one, else beside the composition monitor. None when all are open.
 pub fn open_new_preview(dock: &mut DockState<Tab>) -> Option<Tab> {
-    let tab = (0..MORE_PREVIEWS).map(Tab::PreviewMore).find(|t| !is_open(dock, *t))?;
+    open_new_panel(dock, Tab::PreviewMore, |t| t.preview_index().is_some(), Tab::Monitor)
+}
+
+/// Open a new Layer panel beside an open one. None when all are open.
+pub fn open_new_layer_panel(dock: &mut DockState<Tab>) -> Option<Tab> {
+    open_new_panel(dock, Tab::LayerMore, |t| t.layer_index().is_some(), Tab::Composition)
+}
+
+/// Open a new Group panel beside an open one. None when all are open.
+pub fn open_new_group_panel(dock: &mut DockState<Tab>) -> Option<Tab> {
+    open_new_panel(dock, Tab::GroupMore, |t| t.group_index().is_some(), Tab::Composition)
+}
+
+/// The first free `make(n)` tab, split right of a tab `same` says is of its
+/// kind (else of `fallback`), and brought to the front.
+fn open_new_panel(
+    dock: &mut DockState<Tab>,
+    make: fn(u8) -> Tab,
+    same: fn(&Tab) -> bool,
+    fallback: Tab,
+) -> Option<Tab> {
+    let tab = (0..MORE_PREVIEWS).map(make).find(|t| !is_open(dock, *t))?;
     let near = dock
         .iter_all_tabs()
-        .find(|(_, t)| t.preview_index().is_some())
+        .find(|(_, t)| same(t))
         .map(|(p, _)| p)
-        .or_else(|| dock.find_tab(&Tab::Monitor));
+        .or_else(|| dock.find_tab(&fallback));
     match near {
         Some(p) if p.surface == egui_dock::SurfaceIndex::main() => {
             dock.main_surface_mut().split_right(p.node, 0.5, vec![tab]);
@@ -653,8 +722,8 @@ impl TabViewer for Viewer<'_> {
             Tab::Preview => self.app.preview_monitor(ui, 0),
             Tab::PreviewMore(_) => self.app.preview_monitor(ui, tab.preview_index().unwrap_or(1)),
             Tab::Composition => self.app.composition_panel(ui),
-            Tab::Layer => self.app.layer_panel(ui),
-            Tab::Group => self.app.group_tab(ui),
+            Tab::Layer | Tab::LayerMore(_) => self.app.layer_panel(ui, tab.layer_index().unwrap_or(0)),
+            Tab::Group | Tab::GroupMore(_) => self.app.group_tab(ui, tab.group_index().unwrap_or(0)),
             Tab::Effects => self.app.effects_browser(ui),
             Tab::ExternalFft => self.app.external_fft_panel(ui),
             Tab::Sources => self.app.sources_browser(ui),
@@ -695,6 +764,8 @@ impl TabViewer for Viewer<'_> {
             Tab::SignalEditor => "tab: signal editor",
             Tab::Bin(_) => "tab: bin",
             Tab::PreviewMore(_) => "tab: preview",
+            Tab::LayerMore(_) => "tab: layer",
+            Tab::GroupMore(_) => "tab: group",
             Tab::Clip => "tab: clip",
         });
     }
