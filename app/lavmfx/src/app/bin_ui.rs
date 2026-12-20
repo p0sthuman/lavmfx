@@ -157,6 +157,8 @@ enum Act {
     Voice(Voice),
     Quantise(&'static str),
     ToggleTarget(Id),
+    /// Play on this one layer (Mono), or on the selected one (None).
+    OneLayer(Option<Id>),
     AutoEject(bool),
     Preload(bool),
     Sort(SortKey, bool),
@@ -408,12 +410,17 @@ impl LavmfxApp {
                 .iter()
                 .filter_map(|t| layers.iter().position(|(id, _)| id == t).map(|i| (i + 1).to_string()))
                 .collect();
+            // Selected / Mono play on one layer: a single choice. Cycle /
+            // Poly spread launches over several: ticks.
+            let several = matches!(bin.voice, Voice::Cycle | Voice::Poly);
             let label = if bin.voice == Voice::Selected {
                 "Layer: selected".to_string()
             } else if names.is_empty() {
                 "Layers: none".to_string()
-            } else {
+            } else if several {
                 format!("Layers: {}", names.join(", "))
+            } else {
+                format!("Layer: {}", names[0])
             };
             let addr = bin_address(n);
             let link = |ui: &egui::Ui, r: &egui::Response, seg: &str, mode| {
@@ -425,26 +432,36 @@ impl LavmfxApp {
             let r = ui
                 .menu_button(label, |ui| {
                     ui.label(RichText::new("Plays on").weak());
-                    for (k, (id, name)) in layers.iter().enumerate().rev() {
-                        let mut on = bin.targets.contains(id);
-                        let r = ui.checkbox(&mut on, name);
-                        link(ui, &r, &format!("layers/{}", k + 1), Follow);
-                        if r.clicked() {
-                            acts.push(Act::ToggleTarget(*id));
+                    if several {
+                        for (k, (id, name)) in layers.iter().enumerate().rev() {
+                            let mut on = bin.targets.contains(id);
+                            let r = ui.checkbox(&mut on, name);
+                            link(ui, &r, &format!("layers/{}", k + 1), Follow);
+                            if r.clicked() {
+                                acts.push(Act::ToggleTarget(*id));
+                            }
                         }
+                        return;
                     }
-                    if bin.voice == Voice::Selected {
-                        ui.label(
-                            RichText::new("Voice Selected plays on the selected layer")
-                                .small()
-                                .weak(),
-                        );
+                    let r = ui
+                        .radio(bin.voice == Voice::Selected, "Selected layer")
+                        .on_hover_text("Whichever layer is selected when a clip launches");
+                    if r.clicked() {
+                        acts.push(Act::OneLayer(None));
+                        ui.close();
+                    }
+                    for (id, name) in layers.iter().rev() {
+                        let on = bin.voice != Voice::Selected && bin.targets.first() == Some(id);
+                        if ui.radio(on, name).clicked() {
+                            acts.push(Act::OneLayer(Some(*id)));
+                            ui.close();
+                        }
                     }
                 })
                 .response
                 .on_hover_text(
-                    "The layers this bin plays on (with no layer ticked: the selected layer). \
-                 MIDI / OSC / a signal pick one layer (…/layer)",
+                    "The layer this bin plays on (Voice Cycle / Poly: the layers it spreads over). \
+                     MIDI / OSC / a signal pick one layer (…/layer)",
                 );
             link(ui, &r, "layer", Follow);
             let r = egui::ComboBox::from_id_salt(("bin-voice", n))
@@ -1127,7 +1144,23 @@ impl LavmfxApp {
                 Act::MovePage(from, to) => {
                     b.move_page(from, to);
                 }
-                Act::Voice(v) => b.voice = v,
+                Act::Voice(v) => {
+                    b.voice = v;
+                    // Mono plays on the first target only: keep just that one.
+                    if v == Voice::Mono {
+                        b.targets.truncate(1);
+                    }
+                }
+                Act::OneLayer(None) => {
+                    b.voice = Voice::Selected;
+                    b.targets.clear();
+                }
+                Act::OneLayer(Some(l)) => {
+                    b.targets = vec![l];
+                    if matches!(b.voice, Voice::Selected) {
+                        b.voice = Voice::Mono;
+                    }
+                }
                 Act::Quantise(o) => {
                     b.set_quantise(o);
                 }
