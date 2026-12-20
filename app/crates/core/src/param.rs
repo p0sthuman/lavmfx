@@ -174,6 +174,10 @@ pub struct ColorParam {
     pub palette: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub view: Option<ParameterView>,
+    /// Colour tracks of step sequencers it follows; boxed and skipped when
+    /// empty, so colours without inputs keep their size and JSON.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inputs: Option<Box<crate::signal::inputs::ColorInputs>>,
 }
 
 /// Value-less trigger (tap, resync, crossfader side A/B, ...).
@@ -376,6 +380,7 @@ impl ColorParam {
             value: value.into(),
             palette: Vec::new(),
             view: None,
+            inputs: None,
         }
     }
 }

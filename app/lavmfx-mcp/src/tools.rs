@@ -425,12 +425,16 @@ fn tools() -> Vec<Tool> {
         Tool {
             name: "get_signals",
             title: "Signals",
-            description: "The signal bus: named values, formulas and LFOs that parameters can follow. Each has a \
-                name, type (value, formula or lfo), its value (0..1) or formula, this frame's output 'out', an \
-                'error' when a formula can't run (it outputs 0), and for values and LFOs the control address \
-                (set_parameter works on a value's address, and on an LFO's <address>/length, /phase, /width; \
-                trigger <address>/restart). LFOs also list wave, unit, mode, length, phase, width and a \
-                'recording' {signal, done 0..1} while one runs.",
+            description: "The signal bus: named values, formulas, LFOs and step sequencers that parameters can \
+                follow. Each has a name, type (value, formula, lfo or sequencer), its value (0..1) or formula, \
+                this frame's output 'out', an 'error' when a formula can't run (it outputs 0), and for values, \
+                LFOs and sequencers the control address (set_parameter works on a value's address, an LFO's \
+                <address>/length, /phase, /width and a sequencer's <address>/length, /position; trigger \
+                <address>/restart, and a sequencer's /next, /prev). LFOs also list wave, unit, mode, length, \
+                phase, width and a 'recording' {signal, done 0..1} while one runs. Sequencers list advance, \
+                direction, steps, length, position, skip (step numbers), step (playing now, from 1) and tracks: \
+                each track is a signal of its own {name, kind, out, values per step, glide, count (index), \
+                gate (bool), colour (colour tracks)}.",
             read_only: true,
             schema: no_args,
         },
@@ -438,13 +442,22 @@ fn tools() -> Vec<Tool> {
             name: "edit_signals",
             title: "Edit signals and bind them to parameters",
             description: "Edit the signal bus (undoable). Signals are named by name (case, spaces and _ ignored).\n\
-                add {type: value | formula | lfo, name?, value? (0..1), formula?, LFO keys?} → {name};\n\
-                remove {name}; set {name, value? | formula?, rename?, LFO keys?};\n\
+                add {type: value | formula | lfo | sequencer, name?, value? (0..1), formula?, LFO keys?, \
+                sequencer keys?} → {name} (a sequencer starts with one number track);\n\
+                add {type: track, sequencer, kind? (number, bool, index, colour), name?, track keys?} → {name};\n\
+                remove {name} (a track too); set {name, value? | formula?, rename?, LFO, sequencer or track keys?};\n\
+                sequencer keys: advance (beats: one step per length beats on the clock's grid; seconds; position: \
+                position 0..1 across the steps; manual: next / prev), direction (forward, backward, ping-pong, \
+                random), steps (1..64), length (one step, 0.01..16), position (0..1), skip (list of step numbers \
+                to pass over, replaces), restart / next / prev: true;\n\
+                track keys: kind, glide (hold, linear, smooth, ease in, ease out: number and colour tracks), \
+                count (index tracks: choices; out = index / (count - 1)), gate (bool tracks: on part of the step), \
+                values (from step 1: numbers, bools 0 / 1, indices from 0; colour tracks: \"#rrggbb\" texts);\n\
                 LFO keys: wave (sine, triangle, saw up, saw down, square, random, smooth random, curve), \
                 unit (beats: on the clock's grid; seconds), mode (loop, bounce, once: plays after a restart), \
                 length (0.01..64 beats or seconds), phase (0..1 offset), width (0..1: triangle peak, square on \
                 time), restart: true, record: signal name (one cycle of it becomes the curve; null stops);\n\
-                bind {address (a range parameter), signal, combine? (Last Changed, Add, Multiply, Max, Min), \
+                bind {address (a range parameter, or a colour parameter with a colour track), signal, combine? (Last Changed, Add, Multiply, Max, Min), \
                 transform? {invert, lo, hi (0..1 of the parameter's range the signal covers), steps, smooth \
                 (seconds), deadband, formula (parameter units: $VAL, $MIN, $MAX)}} → {inputs};\n\
                 unbind {address, signal? (none = all)}.\n\
@@ -456,7 +469,20 @@ fn tools() -> Vec<Tool> {
             schema: || {
                 json!({ "type": "object", "required": ["action"], "properties": {
                     "action": { "type": "string", "enum": ["add", "remove", "set", "bind", "unbind"] },
-                    "type": { "type": "string", "enum": ["value", "formula", "lfo"] },
+                    "type": { "type": "string", "enum": ["value", "formula", "lfo", "sequencer", "track"] },
+                    "sequencer": { "type": "string" },
+                    "advance": { "type": "string", "enum": ["beats", "seconds", "position", "manual"] },
+                    "direction": { "type": "string", "enum": ["forward", "backward", "ping-pong", "random"] },
+                    "steps": { "type": "integer", "minimum": 1, "maximum": 64 },
+                    "position": { "type": "number", "minimum": 0, "maximum": 1 },
+                    "skip": { "type": "array", "items": { "type": "integer", "minimum": 1 } },
+                    "next": { "type": "boolean" },
+                    "prev": { "type": "boolean" },
+                    "kind": { "type": "string", "enum": ["number", "bool", "index", "colour"] },
+                    "glide": { "type": "string", "enum": ["hold", "linear", "smooth", "ease in", "ease out"] },
+                    "count": { "type": "integer", "minimum": 2, "maximum": 64 },
+                    "gate": { "type": "number", "minimum": 0, "maximum": 1 },
+                    "values": { "type": "array" },
                     "wave": { "type": "string", "enum": ["sine", "triangle", "saw up", "saw down", "square",
                         "random", "smooth random", "curve"] },
                     "unit": { "type": "string", "enum": ["beats", "seconds"] },

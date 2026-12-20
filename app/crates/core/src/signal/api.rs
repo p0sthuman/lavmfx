@@ -12,15 +12,33 @@
 //! smooth random, curve), `unit` (beats, seconds), `mode` (loop, bounce,
 //! once), `length`, `phase`, `width` (numbers), `restart: true`,
 //! `record: "<signal>"` (one cycle into the curve; `null` or `""` stops).
+//!
+//! Sequencers: `add {"type": "sequencer", sequencer keys?}` makes one with a
+//! number track; `add {"type": "track", "sequencer", "kind"?, "name"?, track
+//! keys?}` adds a track. Sequencer keys: `advance` (beats, seconds,
+//! position, manual), `direction` (forward, backward, ping-pong, random),
+//! `steps` (1..64), `length` (one step, beats or seconds), `position`
+//! (0..1), `skip` (the step numbers to pass over, from 1; replaces),
+//! `restart` / `next` / `prev: true` (presses). A track is a signal: `set`
+//! and `remove` take its name; track keys: `kind` (number, bool, index,
+//! colour), `glide` (hold, linear, smooth, ease in, ease out), `count`
+//! (index choices), `gate` (bool on time, 0..1), `values` (from step 1:
+//! numbers; colour tracks take `"#rrggbb"` texts).
 //! | `bind` | `{"address", "signal", "combine"?, "transform"?}` | `{"inputs"}` |
 //! | `unbind` | `{"address", "signal"?}` (none = all) | `{"inputs"}` |
+//!
+//! A colour track binds to a colour parameter the same way; the parameter
+//! then follows the track's colour.
 
 use serde_json::{Value as J, json};
 
 use super::inputs::{Combine, ParamInputs, Transform};
 use super::lfo::{Lfo, LoopMode, Unit, Wave};
+use super::seq::{Advance, TrackKind};
 use super::{NodeKind, Signals};
+use crate::chase::Direction;
 use crate::control::{self, Selection, norm};
+use crate::drive::Curve;
 use crate::model::Composition;
 
 /// (HTTP status, message) of a refused request.
@@ -74,6 +92,47 @@ pub fn view(s: &Signals) -> J {
                         o["type"] = "formula".into();
                         o["formula"] = formula.clone().into();
                     }
+                    NodeKind::Sequencer(q) => {
+                        o["type"] = "sequencer".into();
+                        o["advance"] = q.advance.name().into();
+                        o["direction"] = q.direction.name().into();
+                        o["steps"] = q.len().into();
+                        o["length"] = q.length.value.into();
+                        o["position"] = q.position.value.into();
+                        o["step"] = (q.cur + 1).into();
+                        let skip: Vec<usize> = (0..q.len()).filter(|&i| q.skipped(i)).map(|i| i + 1).collect();
+                        o["skip"] = skip.into();
+                        o["address"] = format!("/composition/signals/{}", norm(&n.name)).into();
+                        o["tracks"] = q
+                            .tracks
+                            .iter()
+                            .map(|t| {
+                                let mut j = json!({
+                                    "name": t.name,
+                                    "kind": t.kind.name(),
+                                    "out": t.out,
+                                });
+                                let n = q.len();
+                                match t.kind {
+                                    TrackKind::Colour => {
+                                        j["values"] = t.colours.iter().take(n).cloned().collect::<Vec<_>>().into();
+                                        j["colour"] = crate::effects::format_color(t.rgba).into();
+                                    }
+                                    _ => j["values"] = t.values.iter().take(n).copied().collect::<Vec<_>>().into(),
+                                }
+                                if t.kind.glides() {
+                                    j["glide"] = t.glide.name().into();
+                                }
+                                match t.kind {
+                                    TrackKind::Index => j["count"] = t.choices().into(),
+                                    TrackKind::Bool => j["gate"] = t.gate.into(),
+                                    _ => {}
+                                }
+                                j
+                            })
+                            .collect::<Vec<_>>()
+                            .into();
+                    }
                     NodeKind::Lfo(l) => {
                         o["type"] = "lfo".into();
                         o["wave"] = l.wave.name().into();
@@ -85,7 +144,7 @@ pub fn view(s: &Signals) -> J {
                         o["address"] = format!("/composition/signals/{}", norm(&n.name)).into();
                         if let Some(r) = &l.rec {
                             o["recording"] = json!({
-                                "signal": s.node(r.source).map(|n| n.name.clone()),
+                                "signal": s.name_of(r.source),
                                 "done": r.done.min(1.0),
                             });
                         }
@@ -100,10 +159,9 @@ pub fn view(s: &Signals) -> J {
     )
 }
 
-/// The node called `name`.
+/// The signal (node or sequencer track) called `name`.
 fn find(s: &Signals, name: &str) -> Result<crate::Id, ApiError> {
-    s.by_name(name)
-        .map(|n| n.id)
+    s.id_by_name(name)
         .ok_or_else(|| missing(format!("no signal called '{name}'")))
 }
 
@@ -133,17 +191,49 @@ fn add(comp: &mut Composition, body: &J) -> Result<J, ApiError> {
             formula: text(body, "formula")?.unwrap_or("0").to_owned(),
         },
         "lfo" => NodeKind::Lfo(Box::new(Lfo::new(&mut ids))),
-        t => return Err(bad(format!("unknown type '{t}' (value, formula, lfo)"))),
+        "sequencer" => {
+            let id = s.add_sequencer(&mut ids);
+            return finish_add(comp, s, ids, id, body);
+        }
+        "track" => {
+            let q = find(&s, need(body, "sequencer")?)?;
+            let kind = match text(body, "kind")? {
+                Some(k) => by_name(&TrackKind::ALL, "kind", k)?,
+                None => TrackKind::Number,
+            };
+            let id = s
+                .add_track(&mut ids, q, kind)
+                .ok_or_else(|| bad("'sequencer' must name a sequencer"))?;
+            return finish_add(comp, s, ids, id, body);
+        }
+        t => {
+            return Err(bad(format!(
+                "unknown type '{t}' (value, formula, lfo, sequencer, track)"
+            )));
+        }
     };
     let id = s.add(&mut ids, kind);
+    finish_add(comp, s, ids, id, body)
+}
+
+/// The keys of an `add` onto the new signal `id`, then the copies go live.
+fn finish_add(
+    comp: &mut Composition,
+    mut s: Signals,
+    ids: crate::IdGen,
+    id: crate::Id,
+    body: &J,
+) -> Result<J, ApiError> {
     lfo_keys(&mut s, id, body)?;
+    seq_keys(&mut s, id, body)?;
+    track_keys(&mut s, id, body)?;
     if let Some(name) = text(body, "name")? {
         s.rename(id, name).map_err(|e| bad(format!("name '{name}': {e}")))?;
     }
     if let Some(NodeKind::Expr { formula }) = s.node(id).map(|n| &n.kind) {
         s.check_formula(id, formula).map_err(bad)?;
     }
-    let name = s.node(id).map(|n| n.name.clone()).unwrap_or_default();
+    let name = s.name_of(id).unwrap_or_default().to_owned();
     comp.signals = s;
     comp.ids = ids;
     Ok(json!({ "name": name }))
@@ -165,15 +255,24 @@ fn set(comp: &mut Composition, body: &J) -> Result<J, ApiError> {
         s.check_formula(id, f).map_err(bad)?;
     }
     lfo_keys(&mut s, id, body)?;
+    seq_keys(&mut s, id, body)?;
+    track_keys(&mut s, id, body)?;
     if let Some(name) = text(body, "rename")? {
         s.rename(id, name).map_err(|e| bad(format!("name '{name}': {e}")))?;
     }
-    let name = s.node(id).map(|n| n.name.clone()).unwrap_or_default();
+    let name = s.name_of(id).unwrap_or_default().to_owned();
     if body.get("restart").and_then(J::as_bool) == Some(true)
         && let Some(NodeKind::Lfo(l)) = s.node(id).map(|n| &n.kind)
     {
         // Fired like the parameter (a press, not an edit).
         crate::trigger::fire(l.restart.id);
+    }
+    if let Some(NodeKind::Sequencer(q)) = s.node(id).map(|n| &n.kind) {
+        for (key, ev) in [("restart", &q.restart), ("next", &q.next), ("prev", &q.prev)] {
+            if body.get(key).and_then(J::as_bool) == Some(true) {
+                crate::trigger::fire(ev.id);
+            }
+        }
     }
     comp.signals = s;
     Ok(json!({ "name": name }))
@@ -193,7 +292,10 @@ fn by_name<T: Copy>(all: &[(T, &str)], key: &str, name: &str) -> Result<T, ApiEr
 /// The LFO keys of `body` onto node `id` (refused on other kinds).
 fn lfo_keys(s: &mut Signals, id: crate::Id, body: &J) -> Result<(), ApiError> {
     const KEYS: [&str; 8] = ["wave", "unit", "mode", "length", "phase", "width", "restart", "record"];
-    if !KEYS.iter().any(|k| body.get(*k).is_some()) {
+    // Sequencers have a length and a restart of their own.
+    let is_seq = matches!(s.node(id).map(|n| &n.kind), Some(NodeKind::Sequencer(_)));
+    let ours = |k: &&&str| !(is_seq && matches!(**k, "length" | "restart"));
+    if !KEYS.iter().filter(ours).any(|k| body.get(*k).is_some()) {
         return Ok(());
     }
     let record = match body.get("record") {
@@ -232,6 +334,113 @@ fn lfo_keys(s: &mut Signals, id: crate::Id, body: &J) -> Result<(), ApiError> {
     Ok(())
 }
 
+/// The sequencer keys of `body` onto node `id` (refused on other kinds).
+fn seq_keys(s: &mut Signals, id: crate::Id, body: &J) -> Result<(), ApiError> {
+    const KEYS: [&str; 8] = [
+        "advance",
+        "direction",
+        "steps",
+        "position",
+        "skip",
+        "next",
+        "prev",
+        "length",
+    ];
+    // `length` and `restart` are LFO keys too.
+    let is_seq = matches!(s.node(id).map(|n| &n.kind), Some(NodeKind::Sequencer(_)));
+    if !KEYS[..7].iter().any(|k| body.get(*k).is_some()) && !(is_seq && body.get("length").is_some()) {
+        return Ok(());
+    }
+    let Some(q) = s.sequencer_mut(id) else {
+        return Err(bad(format!("{} are only for sequencer signals", KEYS[..7].join(", "))));
+    };
+    if let Some(a) = text(body, "advance")? {
+        q.advance = by_name(&Advance::ALL, "advance", a)?;
+    }
+    if let Some(d) = text(body, "direction")? {
+        q.direction = by_name(&Direction::ALL, "direction", d)?;
+    }
+    if let Some(n) = num(body, "steps")? {
+        q.set_steps(n.round().clamp(1.0, 64.0) as u32);
+    }
+    for (key, p) in [("length", &mut q.length), ("position", &mut q.position)] {
+        if let Some(v) = num(body, key)? {
+            p.set(v);
+        }
+    }
+    match body.get("skip") {
+        None | Some(J::Null) => {}
+        Some(J::Array(a)) => {
+            let mut steps = Vec::new();
+            for v in a {
+                match v.as_u64() {
+                    Some(k) if k >= 1 && k as usize <= q.len() => steps.push(k as usize - 1),
+                    _ => return Err(bad(format!("'skip' takes step numbers 1..{}", q.len()))),
+                }
+            }
+            for i in 0..q.len() {
+                q.set_skip(i, steps.contains(&i));
+            }
+        }
+        Some(_) => return Err(bad("'skip' must be a list of step numbers")),
+    }
+    Ok(())
+}
+
+/// The track keys of `body` onto track `id` (refused on nodes).
+fn track_keys(s: &mut Signals, id: crate::Id, body: &J) -> Result<(), ApiError> {
+    const KEYS: [&str; 5] = ["kind", "glide", "count", "gate", "values"];
+    if !KEYS.iter().any(|k| body.get(*k).is_some()) {
+        return Ok(());
+    }
+    let steps = s
+        .track(id)
+        .and_then(|(q, _)| match &s.node(q)?.kind {
+            NodeKind::Sequencer(q) => Some(q.steps),
+            _ => None,
+        })
+        .ok_or_else(|| bad(format!("{} are only for sequencer tracks", KEYS.join(", "))))?;
+    let t = s.track_mut(id).ok_or_else(|| bad("no such track"))?;
+    if let Some(k) = text(body, "kind")? {
+        t.set_kind(by_name(&TrackKind::ALL, "kind", k)?, steps);
+    }
+    if let Some(g) = text(body, "glide")? {
+        t.glide = by_name(&Curve::ALL, "glide", g)?;
+    }
+    if let Some(n) = num(body, "count")? {
+        t.count = n.round().clamp(2.0, f64::from(super::seq::MAX_COUNT)) as u32;
+        t.set_kind(t.kind, steps);
+    }
+    if let Some(g) = num(body, "gate")? {
+        t.gate = g.clamp(0.0, 1.0);
+    }
+    match body.get("values") {
+        None | Some(J::Null) => {}
+        Some(J::Array(a)) => {
+            if a.len() > steps as usize {
+                return Err(bad(format!("'values' has {} steps, the sequencer {steps}", a.len())));
+            }
+            for (i, v) in a.iter().enumerate() {
+                match (t.kind, v) {
+                    (TrackKind::Colour, J::String(c)) => {
+                        t.set_colour(i, crate::effects::parse_color(c));
+                    }
+                    (TrackKind::Colour, _) => return Err(bad("colour 'values' are texts like \"#ff8800\"")),
+                    (_, v) => {
+                        let x = v
+                            .as_f64()
+                            .or_else(|| v.as_bool().map(|b| f64::from(u8::from(b))))
+                            .ok_or_else(|| bad("'values' must be numbers"))?;
+                        t.set(i, x);
+                    }
+                }
+            }
+        }
+        Some(_) => return Err(bad("'values' must be a list")),
+    }
+    Ok(())
+}
+
 /// What a parameter's inputs look like over the API.
 fn inputs_json(s: &Signals, inp: Option<&ParamInputs>) -> J {
     let Some(inp) = inp else { return json!([]) };
@@ -240,10 +449,26 @@ fn inputs_json(s: &Signals, inp: Option<&ParamInputs>) -> J {
             .iter()
             .map(|b| {
                 json!({
-                    "signal": s.node(b.signal).map_or("(deleted)".to_owned(), |n| n.name.clone()),
+                    "signal": s.name_of(b.signal).unwrap_or("(deleted)"),
                     "enabled": b.enabled,
                     "transform": serde_json::to_value(&b.transform).unwrap_or_default(),
                     "combine": inp.combine.name(),
+                })
+            })
+            .collect(),
+    )
+}
+
+/// What a colour parameter's inputs look like over the API.
+fn color_inputs_json(s: &Signals, inp: Option<&super::inputs::ColorInputs>) -> J {
+    let Some(inp) = inp else { return json!([]) };
+    J::Array(
+        inp.bindings
+            .iter()
+            .map(|b| {
+                json!({
+                    "signal": s.name_of(b.signal).unwrap_or("(deleted)"),
+                    "enabled": b.enabled,
                 })
             })
             .collect(),
@@ -277,6 +502,17 @@ fn bind(comp: &mut Composition, sel: &Selection, body: &J) -> Result<J, ApiError
         }
     };
     let signals = comp.signals.clone();
+    if let Some(r) = control::with_color(comp, sel, address, |p| {
+        if signals.track(signal).is_none_or(|(_, t)| t.kind != TrackKind::Colour) {
+            return (None, false);
+        }
+        p.inputs.get_or_insert_with(Default::default).bind(signal);
+        (Some(color_inputs_json(&signals, p.inputs.as_deref())), true)
+    }) {
+        return r
+            .map(|inputs| json!({ "inputs": inputs }))
+            .ok_or_else(|| bad("a colour parameter follows colour tracks only"));
+    }
     control::with_range(comp, sel, address, |p| {
         let inp = p.inputs.get_or_insert_with(Default::default);
         inp.bind(signal);
@@ -298,6 +534,17 @@ fn unbind(comp: &mut Composition, sel: &Selection, body: &J) -> Result<J, ApiErr
     let address = need(body, "address")?;
     let signal = text(body, "signal")?.map(|n| find(&comp.signals, n)).transpose()?;
     let signals = comp.signals.clone();
+    if let Some(inputs) = control::with_color(comp, sel, address, |p| {
+        if let Some(inp) = p.inputs.as_mut() {
+            inp.unbind(signal);
+        }
+        if p.inputs.as_ref().is_some_and(|i| i.bindings.is_empty()) {
+            p.inputs = None;
+        }
+        (color_inputs_json(&signals, p.inputs.as_deref()), true)
+    }) {
+        return Ok(json!({ "inputs": inputs }));
+    }
     control::with_range(comp, sel, address, |p| {
         match (signal, p.inputs.as_mut()) {
             (Some(id), Some(inp)) => inp.bindings.retain(|b| b.signal != id),
@@ -427,6 +674,118 @@ mod tests {
             &control::Value::Bool(true),
         );
         assert_eq!(crate::history::undo_key(&c), before);
+    }
+
+    #[test]
+    fn sequencers_and_tracks() {
+        let mut c = Composition::new("T", 1, 1);
+        let r = ok(
+            &mut c,
+            "add",
+            json!({ "type": "sequencer", "steps": 4, "length": 1, "direction": "ping-pong", "skip": [3] }),
+        );
+        assert_eq!(r["name"], "Sequencer 1");
+        ok(
+            &mut c,
+            "set",
+            json!({ "name": "track 1", "rename": "Level", "values": [0.1, 0.2, 0.3], "glide": "linear" }),
+        );
+        let r = ok(
+            &mut c,
+            "add",
+            json!({ "type": "track", "sequencer": "sequencer 1", "kind": "colour", "name": "Tint",
+                    "values": ["#ff0000", "#00ff00"] }),
+        );
+        assert_eq!(r["name"], "Tint");
+        ok(
+            &mut c,
+            "add",
+            json!({ "type": "track", "sequencer": "sequencer 1", "kind": "index", "count": 3, "values": [2, 5] }),
+        );
+        c.signals.step(&SignalCtx {
+            beats: 1.0,
+            ..Default::default()
+        });
+        let v = &view(&c.signals)[0];
+        assert_eq!(v["type"], "sequencer");
+        assert_eq!(v["direction"], "Ping-Pong");
+        assert_eq!(v["steps"], 4);
+        assert_eq!(v["skip"], json!([3]));
+        assert_eq!(v["step"], 2);
+        let tracks = v["tracks"].as_array().unwrap();
+        assert_eq!(tracks[0]["name"], "Level");
+        assert_eq!(tracks[0]["values"], json!([0.1, 0.2, 0.3, 0.0]));
+        assert_eq!(tracks[0]["glide"], "Linear");
+        assert_eq!(tracks[1]["values"][1], "#00ff00ff");
+        assert_eq!(tracks[1]["colour"], "#00ff00ff");
+        assert_eq!(tracks[2]["count"], 3);
+        assert_eq!(tracks[2]["values"], json!([2.0, 2.0, 0.0, 0.0]));
+        // A colour track binds to a colour parameter, a number track doesn't.
+        let mut col = crate::param::ColorParam::new(c.ids.alloc(), "#000");
+        col.view = None;
+        c.dashboard.insert("Tint".into(), crate::param::Param::Color(col));
+        let r = ok(
+            &mut c,
+            "bind",
+            json!({ "address": "/composition/dashboard/tint", "signal": "tint" }),
+        );
+        assert_eq!(r["inputs"][0]["signal"], "Tint");
+        assert_eq!(
+            err(
+                &mut c,
+                "bind",
+                json!({ "address": "/composition/dashboard/tint", "signal": "level" })
+            )
+            .0,
+            400
+        );
+        let r = ok(&mut c, "unbind", json!({ "address": "/composition/dashboard/tint" }));
+        assert_eq!(r["inputs"], json!([]));
+        // Tracks bind to range params like any signal.
+        ok(
+            &mut c,
+            "bind",
+            json!({ "address": "/composition/master", "signal": "level" }),
+        );
+        // Refused requests change nothing.
+        let before = c.clone();
+        assert_eq!(
+            err(&mut c, "set", json!({ "name": "level", "advance": "beats" })).0,
+            400
+        );
+        assert_eq!(
+            err(&mut c, "set", json!({ "name": "sequencer 1", "kind": "bool" })).0,
+            400
+        );
+        assert_eq!(err(&mut c, "set", json!({ "name": "sequencer 1", "skip": [9] })).0, 400);
+        assert_eq!(
+            err(&mut c, "set", json!({ "name": "sequencer 1", "wave": "sine" })).0,
+            400
+        );
+        assert_eq!(
+            err(&mut c, "set", json!({ "name": "level", "values": [1, 2, 3, 4, 5] })).0,
+            400
+        );
+        assert_eq!(err(&mut c, "set", json!({ "name": "tint", "values": [1] })).0, 400);
+        assert_eq!(
+            err(&mut c, "add", json!({ "type": "track", "sequencer": "level" })).0,
+            400
+        );
+        assert_eq!(
+            err(&mut c, "add", json!({ "type": "track", "sequencer": "ghost" })).0,
+            404
+        );
+        assert_eq!(c, before);
+        // Presses aren't edits; a track can be removed by name.
+        let key = crate::history::undo_key(&c);
+        ok(
+            &mut c,
+            "set",
+            json!({ "name": "sequencer 1", "next": true, "restart": true }),
+        );
+        assert_eq!(crate::history::undo_key(&c), key);
+        ok(&mut c, "remove", json!({ "name": "tint" }));
+        assert_eq!(view(&c.signals)[0]["tracks"].as_array().unwrap().len(), 2);
     }
 
     #[test]

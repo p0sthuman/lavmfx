@@ -412,7 +412,8 @@ impl Curve {
     pub fn name(self) -> &'static str {
         Self::ALL.iter().find(|(c, _)| *c == self).map_or("?", |(_, n)| n)
     }
-    fn shape(self, t: f64) -> f64 {
+    /// 0..1 → 0..1 along the curve (Hold stays at 0).
+    pub fn shape(self, t: f64) -> f64 {
         match self {
             Curve::Linear => t,
             Curve::Smooth => t * t * (3.0 - 2.0 * t),
@@ -608,8 +609,10 @@ impl Default for DriveFrame<'_> {
 
 fn drive_coll(c: &mut ParameterCollection, i: &Inputs) {
     for p in c.values_mut() {
-        if let Param::Range(r) = p {
-            r.drive_step(i);
+        match p {
+            Param::Range(r) => r.drive_step(i),
+            Param::Color(c) => c.drive_step(i),
+            _ => {}
         }
     }
 }

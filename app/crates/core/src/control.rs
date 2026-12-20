@@ -487,6 +487,36 @@ pub fn with_range<R>(
     .flatten()
 }
 
+/// `f` on the colour parameter at `address` as a [`crate::param::ColorParam`]
+/// (inputs and all), written back when `f` says it changed. `None` when
+/// there's no colour parameter there.
+pub fn with_color<R>(
+    comp: &mut Composition,
+    sel: &Selection,
+    address: &str,
+    f: impl FnOnce(&mut crate::param::ColorParam) -> (R, bool),
+) -> Option<R> {
+    let segs = segments(address, sel)?;
+    let refs: Vec<&str> = segs.iter().map(String::as_str).collect();
+    with_param(comp, &refs, true, |m| {
+        if m.get("valuetype").and_then(J::as_str) != Some("ParamColor") {
+            return (None, false);
+        }
+        let Ok(mut p) = serde_json::from_value::<crate::param::ColorParam>(J::Object(m.clone())) else {
+            return (None, false);
+        };
+        let (r, changed) = f(&mut p);
+        if changed {
+            match serde_json::to_value(&p) {
+                Ok(J::Object(n)) => *m = n,
+                _ => return (None, false),
+            }
+        }
+        (Some(r), changed)
+    })
+    .flatten()
+}
+
 /// Current value of the param at `address`: ranges normalised 0..1 (as OSC
 /// sends them), booleans, choice indices, strings.
 pub fn read(comp: &mut Composition, sel: &Selection, address: &str) -> Option<Value> {

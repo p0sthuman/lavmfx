@@ -97,6 +97,14 @@ Status words used below:
   MIDI, drives, other signals). Record one cycle of another signal into the
   curve. The Signals panel lists them one per line; the Signal Editor
   panel shows the selected one with all its settings. *new*
+- **Step sequencer signals**: up to 64 steps played by beat (on the clock's
+  grid), by time, by a position (follow another signal) or by hand (Prev /
+  Next), forward, backward, ping-pong or random, with steps to skip. Tracks
+  of numbers (drawn as bars, gliding to the next step along a curve), on /
+  off steps (with a gate), choices or colours; each track is a signal of its
+  own. Colour parameters of effects and sources can follow a colour track.
+  Step length, position, restart, next and previous work over OSC / MIDI.
+  *new*
 - **BPM Rate** drive: the value follows the tempo between a minimum and a
   maximum BPM. *new*
 - FFT from an audio input, from clips, from a layer or from the composition,
