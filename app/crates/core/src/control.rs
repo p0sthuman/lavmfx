@@ -487,7 +487,9 @@ fn owner_light_json(comp: &mut Composition, owner: &[&str]) -> Option<J> {
             let columns = std::mem::take(&mut comp.columns);
             let groups = std::mem::take(&mut comp.layergroups);
             let cues = std::mem::take(&mut comp.cuelist);
+            let bins = std::mem::take(&mut comp.bins);
             let v = serde_json::to_value(&*comp).ok();
+            comp.bins = bins;
             comp.decks = decks;
             comp.layers = layers;
             comp.columns = columns;
@@ -536,6 +538,7 @@ pub fn owner_json(comp: &Composition, sel: &Selection, address: &str) -> Option<
         m.remove("chase");
         m.remove("cuelist");
         m.remove("timeline");
+        m.remove("bins");
         m.remove("dmx");
         m.remove("view_state");
     }

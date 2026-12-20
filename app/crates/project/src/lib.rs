@@ -57,6 +57,7 @@ pub fn from_str(s: &str) -> Result<Composition> {
     comp.align_options();
     comp.ensure_master_ids();
     comp.timeline.sanitize();
+    comp.repair_bins();
     Ok(comp)
 }
 
