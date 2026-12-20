@@ -231,6 +231,11 @@ Status words used below:
 
 - Docking panels: drag any panel elsewhere or pull it into its own window.
   There are five built-in layouts, and you can save your own. *stable*
+- **Preview monitors**: View › Panels › New Preview Monitor adds up to
+  seven more. Each picks what it shows at its top: the clip preview (a
+  clicked thumbnail), or a layer or group as it plays, after its effects,
+  e.g. the layer a Media Bin plays on. The choice is saved with the
+  layout. *new*
 - Themes: accent, background, panel and text colours, light or dark, and a
   UI scale. *stable*
 - Long labels end in "…" and show their full text on hover.
