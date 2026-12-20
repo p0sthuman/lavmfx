@@ -187,7 +187,7 @@ pub fn probe_keys(started: Instant, raw: &mut egui::RawInput) {
         // Pointer steps, with optional modifiers in front.
         let (mods, last) = keys.trim().rsplit_once('+').unwrap_or(("", keys.trim()));
         if let Some((verb, xy)) = last.split_once(' ')
-            && matches!(verb, "click" | "down" | "move" | "up")
+            && matches!(verb, "click" | "rclick" | "down" | "move" | "up")
         {
             let mut modifiers = egui::Modifiers::NONE;
             for m in mods.split('+').map(|m| m.trim().to_ascii_lowercase()) {
@@ -207,7 +207,7 @@ pub fn probe_keys(started: Instant, raw: &mut egui::RawInput) {
                 raw.events.push(egui::Event::ModifiersChanged(modifiers));
                 raw.events.push(egui::Event::PointerMoved(pos));
                 let presses: &[bool] = match verb {
-                    "click" => &[true, false],
+                    "click" | "rclick" => &[true, false],
                     "down" => &[true],
                     "up" => &[false],
                     _ => &[],
@@ -215,7 +215,11 @@ pub fn probe_keys(started: Instant, raw: &mut egui::RawInput) {
                 for &pressed in presses {
                     raw.events.push(egui::Event::PointerButton {
                         pos,
-                        button: egui::PointerButton::Primary,
+                        button: if verb == "rclick" {
+                            egui::PointerButton::Secondary
+                        } else {
+                            egui::PointerButton::Primary
+                        },
                         pressed,
                         modifiers,
                     });

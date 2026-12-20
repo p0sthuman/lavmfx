@@ -208,6 +208,12 @@ When a check needs sound, start at a low volume.
     a folder…), then add, remove and rename files in it from the file
     manager: the page follows within a few seconds. Also a folder on a USB
     drive that gets unplugged.
+  - Trigger: Immediately, Composition and 1 Bar with the clock running.
+  - < > ? buttons, also with gaps on the page.
+  - Ctrl-click and Shift-click selection; right-click: Duplicate, Remove
+    (leaves gaps), Move to page, Show in file manager (on Linux, Windows and
+    macOS), Sort page by, Close gap, Close all gaps.
+  - Drop a clip or a file on a gap: it fills the gap.
   - Save, reopen, undo / redo of page and clip edits. Opening the panel on a
     new composition doesn't mark it as unsaved.
 - **NDI HX sources** (phone camera apps, HX cameras, Screen Capture HX):

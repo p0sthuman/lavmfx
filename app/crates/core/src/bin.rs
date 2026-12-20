@@ -333,14 +333,126 @@ impl MediaBin {
     }
 
     /// Put `clip` itself (ids kept: it must already be unique in the
-    /// composition) on page `page` at `at` (clamped); its slot.
+    /// composition) on page `page` at `at` (clamped); its slot. On a gap
+    /// (an empty slot left by [`remove_leaving_gaps`](Self::remove_leaving_gaps))
+    /// it fills the gap, so the clips after it keep their places.
     pub fn insert(&mut self, page: usize, at: usize, mut clip: Clip) -> Option<Slot> {
         let p = self.pages.get_mut(page)?;
         clip.selected = None;
         clip.connected = None;
         let at = at.min(p.clips.len());
-        p.clips.insert(at, clip);
+        match p.clips.get_mut(at) {
+            Some(gap) if gap.is_empty() => *gap = clip,
+            _ => p.clips.insert(at, clip),
+        }
         Some((page, at))
+    }
+
+    /// Take clips off a page, leaving gaps (empty slots), so every other
+    /// clip keeps its place: a controller mapped to a slot keeps its clip.
+    /// How many.
+    pub fn remove_leaving_gaps(&mut self, ids: &mut IdGen, page: usize, which: &[Id]) -> usize {
+        let Some(p) = self.pages.get_mut(page) else { return 0 };
+        let mut n = 0;
+        for c in p.clips.iter_mut().filter(|c| which.contains(&c.id) && !c.is_empty()) {
+            *c = Clip::empty(ids);
+            n += 1;
+        }
+        n
+    }
+
+    /// Take the clip at `slot` off its page, leaving a gap in its place.
+    pub fn take_leaving_gap(&mut self, ids: &mut IdGen, slot: Slot) -> Option<Clip> {
+        let c = self
+            .pages
+            .get_mut(slot.0)?
+            .clips
+            .get_mut(slot.1)
+            .filter(|c| !c.is_empty())?;
+        Some(std::mem::replace(c, Clip::empty(ids)))
+    }
+
+    /// Close the gap at `i` (the clips after it move up); false if it's no gap.
+    pub fn close_gap(&mut self, page: usize, i: usize) -> bool {
+        match self.pages.get_mut(page) {
+            Some(p) if p.clips.get(i).is_some_and(Clip::is_empty) => {
+                p.clips.remove(i);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Close every gap on a page; how many.
+    pub fn close_all_gaps(&mut self, page: usize) -> usize {
+        let Some(p) = self.pages.get_mut(page) else { return 0 };
+        let n = p.clips.len();
+        p.clips.retain(|c| !c.is_empty());
+        n - p.clips.len()
+    }
+
+    /// Copy clips of a page (fresh ids), each right after its original;
+    /// the copies' ids.
+    pub fn duplicate(&mut self, ids: &mut IdGen, page: usize, which: &[Id]) -> Vec<Id> {
+        let Some(p) = self.pages.get_mut(page) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        let mut i = 0;
+        while i < p.clips.len() {
+            if which.contains(&p.clips[i].id) && !p.clips[i].is_empty() {
+                let dup = p.clips[i].duplicate(ids);
+                out.push(dup.id);
+                p.clips.insert(i + 1, dup);
+                i += 1;
+            }
+            i += 1;
+        }
+        out
+    }
+
+    /// The clip `step` places from `from` on the shown page (wrapping,
+    /// gaps skipped); from no clip (or one not on the page), the first
+    /// (`step` > 0) or last clip.
+    pub fn neighbour(&self, from: Option<Id>, step: isize) -> Option<Id> {
+        let filled: Vec<Id> = self
+            .current()?
+            .clips
+            .iter()
+            .filter(|c| !c.is_empty())
+            .map(|c| c.id)
+            .collect();
+        let n = filled.len() as isize;
+        if n == 0 {
+            return None;
+        }
+        let i = match from.and_then(|f| filled.iter().position(|&c| c == f)) {
+            Some(i) => (i as isize + step).rem_euclid(n),
+            None if step < 0 => n - 1,
+            None => 0,
+        };
+        Some(filled[i as usize])
+    }
+
+    /// A random clip of the shown page other than `from` (when there are
+    /// others); `seed` picks it.
+    pub fn random(&self, from: Option<Id>, seed: u64) -> Option<Id> {
+        let filled: Vec<Id> = self
+            .current()?
+            .clips
+            .iter()
+            .filter(|c| !c.is_empty() && Some(c.id) != from)
+            .map(|c| c.id)
+            .collect();
+        if filled.is_empty() {
+            return from.filter(|f| self.find(*f).is_some_and(|(p, _)| p == self.page));
+        }
+        // splitmix64: an even spread from a counter or the clock.
+        let mut z = seed.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^= z >> 31;
+        Some(filled[(z % filled.len() as u64) as usize])
     }
 
     /// Take a clip out of the bin.
@@ -354,6 +466,13 @@ impl MediaBin {
     pub fn move_clip(&mut self, from: Slot, to: Slot) -> Option<Slot> {
         if to.0 >= self.pages.len() || self.clip(from).is_none() {
             return None;
+        }
+        // Onto a gap: the clip and the gap trade places, so no other clip moves.
+        if from != to && self.clip(to).is_some_and(Clip::is_empty) {
+            let gap = self.pages[to.0].clips[to.1].clone();
+            let clip = std::mem::replace(&mut self.pages[from.0].clips[from.1], gap);
+            self.pages[to.0].clips[to.1] = clip;
+            return Some(to);
         }
         let clip = self.remove(from)?;
         self.insert(to.0, to.1, clip)
@@ -372,7 +491,8 @@ impl MediaBin {
     }
 
     /// Indices of a page's clips whose name or file path contains every
-    /// word of `query` (case ignored); all of them for an empty query.
+    /// word of `query` (case ignored); all of them, gaps too, for an empty
+    /// query.
     pub fn search(&self, page: usize, query: &str) -> Vec<usize> {
         let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
         let Some(p) = self.pages.get(page) else {
@@ -381,6 +501,7 @@ impl MediaBin {
         p.clips
             .iter()
             .enumerate()
+            .filter(|(_, c)| words.is_empty() || !c.is_empty())
             .filter(|(_, c)| {
                 let hay = format!("{} {}", c.name.value, c.video_path().unwrap_or_default()).to_lowercase();
                 words.iter().all(|w| hay.contains(w.as_str()))
@@ -504,6 +625,13 @@ fn compare(a: &Clip, b: &Clip, key: SortKey) -> Ordering {
             (None, Some(_)) => Ordering::Greater,
             (None, None) => Ordering::Equal,
         }
+    }
+    // Gaps go last.
+    match (a.is_empty(), b.is_empty()) {
+        (true, false) => return Ordering::Greater,
+        (false, true) => return Ordering::Less,
+        (true, true) => return Ordering::Equal,
+        _ => {}
     }
     match key {
         SortKey::Name => natural_cmp(&a.name.value, &b.name.value),
@@ -1028,6 +1156,84 @@ mod tests {
         assert_eq!(back.folder.as_deref(), Some("/m"));
         let old: BinPage = serde_json::from_str(r#"{"id":1,"name":"p"}"#).unwrap();
         assert!(old.folder.is_none());
+    }
+
+    #[test]
+    fn gaps_keep_places() {
+        let mut c = comp();
+        let mut b = MediaBin::new(&mut c.ids, "B");
+        let ids: Vec<Id> = ["a", "b", "c", "d"]
+            .iter()
+            .map(|n| {
+                let clip = file_clip(&mut c, n, 1.0);
+                let id = clip.id;
+                b.insert(0, usize::MAX, clip);
+                id
+            })
+            .collect();
+        assert_eq!(b.remove_leaving_gaps(&mut c.ids, 0, &[ids[1], ids[2]]), 2);
+        assert_eq!(names(&b, 0), ["a", "", "", "d"], "d keeps index 3");
+        assert_eq!(b.search(0, "").len(), 4, "gaps show");
+        assert_eq!(b.search(0, "d"), [3], "a search skips gaps");
+        // A clip dropped on a gap fills it.
+        let x = file_clip(&mut c, "x", 1.0);
+        assert_eq!(b.insert(0, 2, x), Some((0, 2)));
+        assert_eq!(names(&b, 0), ["a", "", "x", "d"]);
+        // Moved onto a gap: they trade places.
+        assert_eq!(b.move_clip((0, 3), (0, 1)), Some((0, 1)));
+        assert_eq!(names(&b, 0), ["a", "d", "x", ""]);
+        b.move_clip((0, 1), (0, 3));
+        assert_eq!(names(&b, 0), ["a", "", "x", "d"]);
+        assert!(!b.close_gap(0, 0), "not a gap");
+        assert!(b.close_gap(0, 1));
+        assert_eq!(names(&b, 0), ["a", "x", "d"]);
+        b.remove_leaving_gaps(&mut c.ids, 0, &[ids[0]]);
+        b.sort_page(0, SortKey::Name, false);
+        assert_eq!(names(&b, 0), ["d", "x", ""], "gaps sort last");
+        assert_eq!(b.close_all_gaps(0), 1);
+        assert_eq!(names(&b, 0), ["d", "x"]);
+        let d = b.take_leaving_gap(&mut c.ids, (0, 0)).unwrap();
+        assert_eq!(d.name.value, "d");
+        assert_eq!(names(&b, 0), ["", "x"]);
+        assert!(
+            b.take_leaving_gap(&mut c.ids, (0, 0)).is_none(),
+            "a gap has nothing to take"
+        );
+    }
+
+    #[test]
+    fn duplicate_next_previous_random() {
+        let mut c = comp();
+        let mut b = MediaBin::new(&mut c.ids, "B");
+        for n in ["a", "b", "c"] {
+            let clip = file_clip(&mut c, n, 1.0);
+            b.insert(0, usize::MAX, clip);
+        }
+        let id = |b: &MediaBin, i: usize| b.pages[0].clips[i].id;
+        let (a, bb) = (id(&b, 0), id(&b, 1));
+        let dups = b.duplicate(&mut c.ids, 0, &[a, bb]);
+        assert_eq!(names(&b, 0), ["a", "a", "b", "b", "c"]);
+        assert_eq!(dups, [id(&b, 1), id(&b, 3)]);
+        assert_ne!(dups[0], a);
+        assert_eq!(b.remove_leaving_gaps(&mut c.ids, 0, &dups), 2);
+        // Next / previous skip gaps and wrap; nothing played yet: first / last.
+        let cc = id(&b, 4);
+        assert_eq!(b.neighbour(None, 1), Some(a));
+        assert_eq!(b.neighbour(None, -1), Some(cc));
+        assert_eq!(b.neighbour(Some(a), 1), Some(bb));
+        assert_eq!(b.neighbour(Some(cc), 1), Some(a));
+        assert_eq!(b.neighbour(Some(a), -1), Some(cc));
+        // Random never repeats the clip that played (when there's another).
+        for seed in 0..50 {
+            let r = b.random(Some(bb), seed).unwrap();
+            assert!(r == a || r == cc);
+        }
+        assert!((0..50).any(|s| b.random(Some(bb), s) == Some(a)));
+        assert!((0..50).any(|s| b.random(Some(bb), s) == Some(cc)));
+        b.add_page(&mut c.ids, "");
+        b.set_page(1);
+        assert_eq!(b.neighbour(None, 1), None, "an empty page");
+        assert_eq!(b.random(None, 1), None);
     }
 
     #[test]

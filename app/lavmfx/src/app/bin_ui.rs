@@ -38,6 +38,10 @@ pub struct BinView {
     rename: Option<(usize, String)>,
     /// Page (index, name) being renamed.
     page_rename: Option<(usize, String)>,
+    /// Clips picked with Ctrl / Shift clicks (the right-click menu acts on them).
+    selected: Vec<Id>,
+    /// Where a Shift-click range starts.
+    anchor: Option<Id>,
 }
 
 impl Default for BinView {
@@ -49,6 +53,8 @@ impl Default for BinView {
             bin: 0,
             rename: None,
             page_rename: None,
+            selected: Vec::new(),
+            anchor: None,
         }
     }
 }
@@ -72,7 +78,8 @@ struct DropRects {
     /// Whole clip area of a panel: (rect, bin, page, clips on the page).
     zones: Vec<(Rect, Id, usize, usize)>,
     /// One clip: (rect, bin, page, index).
-    tiles: Vec<(Rect, Id, usize, usize)>,
+    /// (rect, bin, page, index, a gap).
+    tiles: Vec<(Rect, Id, usize, usize, bool)>,
     /// A page tab: (rect, bin, page).
     tabs: Vec<(Rect, Id, usize)>,
 }
@@ -110,9 +117,9 @@ impl DropRects {
         if let Some(&(_, bin, page)) = self.tabs.iter().find(|t| t.0.contains(p)) {
             return Some(BinTarget::Page { bin, page });
         }
-        if let Some(&(r, bin, page, i)) = self.tiles.iter().find(|t| t.0.contains(p)) {
-            // The right half of a clip inserts after it.
-            let index = if p.x > r.center().x { i + 1 } else { i };
+        if let Some(&(r, bin, page, i, gap)) = self.tiles.iter().find(|t| t.0.contains(p)) {
+            // A gap is filled; the right half of a clip inserts after it.
+            let index = if !gap && p.x > r.center().x { i + 1 } else { i };
             return Some(BinTarget::At { bin, page, index });
         }
         let &(_, bin, page, n) = self.zones.iter().find(|z| z.0.contains(p))?;
@@ -123,8 +130,18 @@ impl DropRects {
 /// Changes picked in a panel, applied after drawing it.
 enum Act {
     Trigger(Id),
-    Remove(usize),
-    ToPage(usize, usize),
+    /// Take clips off the page, leaving gaps.
+    Remove(Vec<Id>),
+    Duplicate(Vec<Id>),
+    /// Show the clips' files in the file manager.
+    Reveal(Vec<Id>),
+    ToPage(Vec<Id>, usize),
+    CloseGap(usize),
+    CloseAllGaps,
+    /// < (-1) and > (1): the previous / next clip of the page.
+    Step(isize),
+    /// ?: a random clip of the page.
+    Random,
     SetPage(usize),
     AddPage,
     RemovePage(usize),
@@ -142,6 +159,79 @@ enum Act {
     AutoEject(bool),
     Preload(bool),
     Sort(SortKey, bool),
+}
+
+/// A trigger option as the bin shows it: "None" launches at once.
+fn trigger_name(option: &str, comp_snap: &str) -> String {
+    match option {
+        "None" => "Immediately".into(),
+        o if o == CLIP_BEAT_SNAP[0] => format!("Composition ({comp_snap})"),
+        o => o.into(),
+    }
+}
+
+/// Sort keys for a page, each with a reversed variant.
+fn sort_items(ui: &mut egui::Ui, acts: &mut Vec<Act>) {
+    for (key, name) in [
+        (SortKey::Name, "By name"),
+        (SortKey::Path, "By file path"),
+        (SortKey::Duration, "By length"),
+    ] {
+        ui.horizontal(|ui| {
+            if ui.button(name).clicked() {
+                acts.push(Act::Sort(key, false));
+                ui.close();
+            }
+            if ui.small_button("↓").on_hover_text("Reversed").clicked() {
+                acts.push(Act::Sort(key, true));
+                ui.close();
+            }
+        });
+    }
+}
+
+/// Select All / Select None.
+fn select_items(ui: &mut egui::Ui, sels: &mut Vec<Sel>) {
+    if ui.button("Select all").clicked() {
+        sels.push(Sel::All);
+        ui.close();
+    }
+    if ui.button("Select none").clicked() {
+        sels.push(Sel::None);
+        ui.close();
+    }
+}
+
+/// Page items of the right-click menus: sort, and close the gap at `gap` or all gaps.
+fn page_items(ui: &mut egui::Ui, acts: &mut Vec<Act>, gap: Option<usize>, has_gaps: bool) {
+    ui.menu_button("Sort page by", |ui| sort_items(ui, acts));
+    if let Some(i) = gap
+        && ui
+            .button("Close gap")
+            .on_hover_text("The clips after it move up a slot")
+            .clicked()
+    {
+        acts.push(Act::CloseGap(i));
+        ui.close();
+    }
+    if ui
+        .add_enabled(has_gaps, egui::Button::new("Close all gaps"))
+        .on_hover_text("Close up every empty slot of the page")
+        .clicked()
+    {
+        acts.push(Act::CloseAllGaps);
+        ui.close();
+    }
+}
+
+/// A change to a bin view's clip selection, from a click or a menu.
+enum Sel {
+    Only(Id),
+    Toggle(Id),
+    /// From the anchor to this clip.
+    Range(Id),
+    All,
+    None,
 }
 
 /// Label on a clip without a thumbnail (sources, effect clips…).
@@ -221,7 +311,7 @@ impl LavmfxApp {
         self.bin_top_bar(ui, bi, &mut view, &mut acts);
         self.bin_page_tabs(ui, bi, &mut view, &mut acts);
         ui.separator();
-        self.bin_clips(ui, bi, &view, &mut acts);
+        self.bin_clips(ui, bi, &mut view, &mut acts);
         for a in &acts {
             match a {
                 Act::ShowBin(i) => view.bin = *i,
@@ -351,22 +441,34 @@ impl LavmfxApp {
                         }
                     }
                 });
+            let comp_snap = self.comp.clipbeatsnap.value.clone();
             egui::ComboBox::from_id_salt(("bin-quantise", n))
-                .selected_text(if bin.quantise == CLIP_BEAT_SNAP[0] {
-                    "Quantise: comp".to_string()
-                } else {
-                    format!("Quantise: {}", bin.quantise)
-                })
-                .width(130.0)
+                .selected_text(format!("Trigger: {}", trigger_name(&bin.quantise, &comp_snap)))
+                .width(150.0)
                 .show_ui(ui, |ui| {
                     for o in CLIP_BEAT_SNAP {
-                        if ui.selectable_label(bin.quantise == *o, *o).clicked() {
+                        if ui
+                            .selectable_label(bin.quantise == *o, trigger_name(o, &comp_snap))
+                            .clicked()
+                        {
                             acts.push(Act::Quantise(o));
                         }
                     }
                 })
                 .response
-                .on_hover_text("Launches wait for this beat boundary (comp: the composition's Clip Beat Snap)");
+                .on_hover_text(
+                    "When a launch starts: at once, or on the next beat boundary \
+                     (Composition: the composition's Clip Beat Snap)",
+                );
+            for (text, act, hover) in [
+                ("<", Act::Step(-1), "Play the previous clip of the page"),
+                (">", Act::Step(1), "Play the next clip of the page"),
+                ("?", Act::Random, "Play a random clip of the page"),
+            ] {
+                if ui.button(text).on_hover_text(hover).clicked() {
+                    acts.push(act);
+                }
+            }
             let mut eject = bin.auto_eject;
             if ui
                 .checkbox(&mut eject, "Auto-eject")
@@ -388,26 +490,9 @@ impl LavmfxApp {
             }
         });
         ui.horizontal(|ui| {
-            ui.menu_button("Sort", |ui| {
-                for (key, name) in [
-                    (SortKey::Name, "By name"),
-                    (SortKey::Path, "By file path"),
-                    (SortKey::Duration, "By length"),
-                ] {
-                    ui.horizontal(|ui| {
-                        if ui.button(name).clicked() {
-                            acts.push(Act::Sort(key, false));
-                            ui.close();
-                        }
-                        if ui.small_button("↓").on_hover_text("Reversed").clicked() {
-                            acts.push(Act::Sort(key, true));
-                            ui.close();
-                        }
-                    });
-                }
-            })
-            .response
-            .on_hover_text("Sort this page's clips");
+            ui.menu_button("Sort", |ui| sort_items(ui, acts))
+                .response
+                .on_hover_text("Sort this page's clips");
             ui.selectable_value(&mut view.list, false, "Wall");
             ui.selectable_value(&mut view.list, true, "List");
             if !view.list {
@@ -442,7 +527,11 @@ impl LavmfxApp {
                     }
                     continue;
                 }
-                let label = format!("{} ({})", page.name, page.clips.len());
+                let label = format!(
+                    "{} ({})",
+                    page.name,
+                    page.clips.iter().filter(|c| !c.is_empty()).count()
+                );
                 // A folder page: in italics, its folder on hover.
                 let text = if page.folder.is_some() {
                     RichText::new(label).italics()
@@ -510,7 +599,7 @@ impl LavmfxApp {
         });
     }
 
-    fn bin_clips(&mut self, ui: &mut egui::Ui, n: usize, view: &BinView, acts: &mut Vec<Act>) {
+    fn bin_clips(&mut self, ui: &mut egui::Ui, n: usize, view: &mut BinView, acts: &mut Vec<Act>) {
         let playing = self.bin_clips_playing();
         let bin_id = self.comp.bins[n].id;
         let waiting = self.bin_waiting(bin_id);
@@ -543,6 +632,15 @@ impl LavmfxApp {
             ui.label(RichText::new("No clip matches the search").weak());
         }
         let mut tile_rects: Vec<(Rect, usize)> = Vec::new();
+        // Clips gone from the page (removed, moved, another page shown) leave the selection.
+        view.selected
+            .retain(|id| page.clips.iter().any(|c| c.id == *id && !c.is_empty()));
+        let mods = ctx.input(|i| i.modifiers);
+        let has_gaps = page.clips.iter().any(lavmfx_core::Clip::is_empty);
+        let mut sels: Vec<Sel> = Vec::new();
+        // The empty space between and after the tiles: a click there selects
+        // nothing, a right-click opens the page menu.
+        let bg = ui.interact(area, ui.scope_id().with(("bin-area", n)), Sense::click());
         egui::ScrollArea::vertical()
             .id_salt(("bin-scroll", n))
             .auto_shrink([false, false])
@@ -550,6 +648,21 @@ impl LavmfxApp {
                 let draw_clip = |ui: &mut egui::Ui, rect: Rect, i: usize, thumbs: &mut crate::thumbs::Thumbs| {
                     let clip = &page.clips[i];
                     let r = ui.interact(rect, ui.scope_id().with(("bin-clip", clip.id)), Sense::click_and_drag());
+                    if clip.is_empty() {
+                        // A gap: an empty slot that keeps the clips after it in place.
+                        let p = ui.painter_at(rect.expand(1.0));
+                        let edge = if r.hovered() { pal.text_weak } else { pal.border };
+                        p.rect_stroke(
+                            rect.shrink(1.0),
+                            3.0,
+                            egui::Stroke::new(1.0, edge),
+                            egui::StrokeKind::Inside,
+                        );
+                        return (
+                            r.on_hover_text("Empty slot: drop a clip here. Close Gap (right-click) closes it up"),
+                            clip.id,
+                        );
+                    }
                     let on = playing.contains(&clip.id);
                     let wait = waiting.contains(&clip.id);
                     let path = clip.video_path().filter(|_| !clip.is_missing());
@@ -639,7 +752,9 @@ impl LavmfxApp {
                         let g = fit(&p, &clip.name.value, 10.5, strip.width() - 8.0, text);
                         p.galley(pos2(strip.left() + 4.0, strip.center().y - g.size().y / 2.0), g, text);
                     }
-                    if picked == Some(clip.id) {
+                    if view.selected.contains(&clip.id) {
+                        p.rect_stroke(rect, 3.0, egui::Stroke::new(2.0, pal.accent), egui::StrokeKind::Inside);
+                    } else if picked == Some(clip.id) {
                         // Shown in the Clip panel.
                         p.rect_stroke(
                             rect,
@@ -658,33 +773,77 @@ impl LavmfxApp {
                     }
                     (r.on_hover_text(hover), clip.id)
                 };
-                let handle = |r: egui::Response, id: Id, i: usize, acts: &mut Vec<Act>| {
+                let handle = |r: egui::Response, id: Id, i: usize, acts: &mut Vec<Act>, sels: &mut Vec<Sel>| {
+                    let gap = page.clips[i].is_empty();
                     if r.clicked() {
-                        acts.push(Act::Trigger(id));
+                        if gap {
+                            sels.push(Sel::None);
+                        } else if mods.command {
+                            sels.push(Sel::Toggle(id));
+                        } else if mods.shift {
+                            sels.push(Sel::Range(id));
+                        } else {
+                            acts.push(Act::Trigger(id));
+                            sels.push(Sel::Only(id));
+                        }
                     }
-                    if r.drag_started() {
+                    // The menu acts on the selection when the clip is in it, else on the clip.
+                    if r.secondary_clicked() && !gap && !view.selected.contains(&id) {
+                        sels.push(Sel::Only(id));
+                    }
+                    if r.drag_started() && !gap {
                         r.dnd_set_drag_payload(BinClipDrag { bin: bin_id, clip: id });
                     }
+                    let many: Vec<Id> = if view.selected.contains(&id) {
+                        view.selected.clone()
+                    } else {
+                        vec![id]
+                    };
                     r.context_menu(|ui| {
-                        if ui.button("Launch").clicked() {
-                            acts.push(Act::Trigger(id));
-                            ui.close();
+                        if !gap {
+                            if ui.button("Launch").clicked() {
+                                acts.push(Act::Trigger(id));
+                                ui.close();
+                            }
+                            ui.separator();
                         }
-                        if bin.pages.len() > 1 {
-                            ui.menu_button("Move to page", |ui| {
-                                for (pi, pg) in bin.pages.iter().enumerate() {
-                                    if pi != page_i && ui.button(&pg.name).clicked() {
-                                        acts.push(Act::ToPage(i, pi));
-                                        ui.close();
+                        select_items(ui, sels);
+                        if !gap {
+                            ui.separator();
+                            let what = if many.len() == 1 {
+                                "clip".to_string()
+                            } else {
+                                format!("{} clips", many.len())
+                            };
+                            if ui.button(format!("Duplicate {what}")).clicked() {
+                                acts.push(Act::Duplicate(many.clone()));
+                                ui.close();
+                            }
+                            if ui.button("Show in file manager").clicked() {
+                                acts.push(Act::Reveal(many.clone()));
+                                ui.close();
+                            }
+                            if bin.pages.len() > 1 {
+                                ui.menu_button("Move to page", |ui| {
+                                    for (pi, pg) in bin.pages.iter().enumerate() {
+                                        if pi != page_i && ui.button(&pg.name).clicked() {
+                                            acts.push(Act::ToPage(many.clone(), pi));
+                                            ui.close();
+                                        }
                                     }
-                                }
-                            });
+                                });
+                            }
+                            if ui
+                                .button(format!("Remove {what}"))
+                                .on_hover_text("Leaves an empty slot, so the other clips keep their places")
+                                .clicked()
+                            {
+                                acts.push(Act::Remove(many.clone()));
+                                ui.close();
+                            }
                         }
                         ui.separator();
-                        if ui.button("Remove from bin").clicked() {
-                            acts.push(Act::Remove(i));
-                            ui.close();
-                        }
+                        page_items(ui, acts, gap.then_some(i), has_gaps);
                     });
                 };
                 if view.list {
@@ -693,7 +852,7 @@ impl LavmfxApp {
                         tile_rects.push((rect, i));
                         if ui.is_rect_visible(rect) {
                             let (r, id) = draw_clip(ui, rect, i, thumbs);
-                            handle(r, id, i, acts);
+                            handle(r, id, i, acts, &mut sels);
                         }
                     }
                 } else {
@@ -705,16 +864,33 @@ impl LavmfxApp {
                             tile_rects.push((rect, i));
                             if ui.is_rect_visible(rect) {
                                 let (r, id) = draw_clip(ui, rect, i, thumbs);
-                                handle(r, id, i, acts);
+                                handle(r, id, i, acts, &mut sels);
                             }
                         }
                     });
                 }
             });
+        if bg.clicked() {
+            sels.push(Sel::None);
+        }
+        bg.context_menu(|ui| {
+            select_items(ui, &mut sels);
+            ui.separator();
+            page_items(ui, acts, None, has_gaps);
+        });
+        let filled: Vec<Id> = shown
+            .iter()
+            .map(|&i| &page.clips[i])
+            .filter(|c| !c.is_empty())
+            .map(|c| c.id)
+            .collect();
         let clip_area = ui.min_rect().intersect(area);
         for &(r, i) in &tile_rects {
             if clip_area.intersects(r) {
-                drops.cur.tiles.push((r.intersect(clip_area), bin_id, page_i, i));
+                drops
+                    .cur
+                    .tiles
+                    .push((r.intersect(clip_area), bin_id, page_i, i, page.clips[i].is_empty()));
             }
         }
         // Where a drag would land: an insertion line, or the whole area outlined.
@@ -724,6 +900,12 @@ impl LavmfxApp {
         {
             let painter = ui.painter_at(area);
             match drops.cur.at(p) {
+                // Onto a gap: the gap is outlined.
+                Some(BinTarget::At { index, .. }) if page.clips.get(index).is_some_and(lavmfx_core::Clip::is_empty) => {
+                    if let Some((r, _)) = tile_rects.iter().find(|(_, i)| *i == index) {
+                        painter.rect_stroke(*r, 3.0, egui::Stroke::new(2.0, pal.drop), egui::StrokeKind::Inside);
+                    }
+                }
                 Some(BinTarget::At { index, .. }) if index < page.clips.len() || !tile_rects.is_empty() => {
                     let line = tile_rects
                         .iter()
@@ -759,6 +941,31 @@ impl LavmfxApp {
                 }
             }
         }
+        for sel in sels {
+            match sel {
+                Sel::Only(id) => {
+                    view.selected = vec![id];
+                    view.anchor = Some(id);
+                }
+                Sel::Toggle(id) => {
+                    if let Some(k) = view.selected.iter().position(|s| *s == id) {
+                        view.selected.remove(k);
+                    } else {
+                        view.selected.push(id);
+                    }
+                    view.anchor = Some(id);
+                }
+                Sel::Range(id) => {
+                    let at = |x: Id| filled.iter().position(|f| *f == x);
+                    if let Some(b) = at(id) {
+                        let a = view.anchor.and_then(at).unwrap_or(b);
+                        view.selected = filled[a.min(b)..=a.max(b)].to_vec();
+                    }
+                }
+                Sel::All => view.selected = filled.clone(),
+                Sel::None => view.selected.clear(),
+            }
+        }
     }
 
     fn apply_bin_acts(&mut self, bin_id: Id, acts: Vec<Act>) {
@@ -791,6 +998,54 @@ impl LavmfxApp {
                     continue;
                 }
                 Act::ShowBin(_) => continue,
+                Act::Step(_) | Act::Random => {
+                    let played = match a {
+                        Act::Step(step) => self.bin_step(bin_id, step),
+                        _ => self.bin_random(bin_id),
+                    };
+                    if played.is_some() {
+                        self.selected_bin_clip = played;
+                        self.selected_clip = None;
+                        self.selection.clear();
+                    }
+                    continue;
+                }
+                Act::Reveal(ids) => {
+                    self.reveal_bin_files(bin_id, &ids);
+                    continue;
+                }
+                Act::Remove(_) | Act::Duplicate(_) | Act::ToPage(..) => {
+                    let c = &mut self.comp;
+                    let Some(b) = c.bins.iter_mut().find(|b| b.id == bin_id) else {
+                        return;
+                    };
+                    let page = b.page;
+                    self.status = match a {
+                        Act::Remove(ids) => {
+                            let n = b.remove_leaving_gaps(&mut c.ids, page, &ids);
+                            format!("{n} clip(s) removed; their slots stay empty (Close All Gaps closes them up)")
+                        }
+                        Act::Duplicate(ids) => {
+                            let n = b.duplicate(&mut c.ids, page, &ids).len();
+                            format!("{n} clip(s) duplicated")
+                        }
+                        Act::ToPage(ids, to) => {
+                            let mut n = 0;
+                            for id in ids {
+                                if let Some(slot) = b.find(id)
+                                    && let Some(clip) = b.take_leaving_gap(&mut c.ids, slot)
+                                {
+                                    b.insert(to, usize::MAX, clip);
+                                    n += 1;
+                                }
+                            }
+                            let name = b.pages.get(to).map(|p| p.name.clone()).unwrap_or_default();
+                            format!("{n} clip(s) moved to {name}")
+                        }
+                        _ => unreachable!(),
+                    };
+                    continue;
+                }
                 Act::FollowFolder(page) => {
                     self.pick_bin_folder(bin_id, page);
                     continue;
@@ -804,12 +1059,11 @@ impl LavmfxApp {
             let Some(b) = self.comp.bin_mut(bin_id) else { return };
             let page = b.page;
             match a {
-                Act::Remove(i) => {
-                    b.remove((page, i));
+                Act::CloseGap(i) => {
+                    b.close_gap(page, i);
                 }
-                Act::ToPage(i, to) => {
-                    let end = b.pages.get(to).map_or(0, |p| p.clips.len());
-                    b.move_clip((page, i), (to, end));
+                Act::CloseAllGaps => {
+                    b.close_all_gaps(page);
                 }
                 Act::SetPage(i) => b.set_page(i),
                 Act::AddPage => {
@@ -839,6 +1093,37 @@ impl LavmfxApp {
                 }
                 _ => {}
             }
+        }
+    }
+
+    /// Show the files of bin clips in the file manager: one window per
+    /// folder, at most a few.
+    fn reveal_bin_files(&mut self, bin_id: Id, ids: &[Id]) {
+        let Some(b) = self.comp.bin(bin_id) else { return };
+        let mut dirs = Vec::new();
+        let mut files = Vec::new();
+        for id in ids {
+            if let Some(path) = b.find(*id).and_then(|s| b.clip(s)).and_then(|c| c.video_path()) {
+                let path = PathBuf::from(path);
+                let dir = path.parent().map(|d| d.to_path_buf());
+                if !dirs.contains(&dir) {
+                    dirs.push(dir);
+                    files.push(path);
+                }
+            }
+        }
+        const MAX_WINDOWS: usize = 4;
+        if files.is_empty() {
+            self.status = "No file to show: the clip(s) aren't files".into();
+        }
+        if files.len() > MAX_WINDOWS {
+            self.status = format!(
+                "The clips are in {} folders: showing the first {MAX_WINDOWS}",
+                files.len()
+            );
+        }
+        for f in files.iter().take(MAX_WINDOWS) {
+            super::help::reveal_file(f);
         }
     }
 
@@ -897,6 +1182,10 @@ impl LavmfxApp {
             {
                 let to = index.min(b.pages[p].clips.len() - 1);
                 b.move_clip((p, i), (page, to));
+                // Onto a gap it traded places with it: the gap left at the end goes.
+                if b.clip((p, i)).is_some_and(lavmfx_core::Clip::is_empty) {
+                    b.close_gap(p, i);
+                }
                 index = to + 1;
                 added += 1;
             }
@@ -1016,10 +1305,23 @@ impl LavmfxApp {
             let clip = self.comp.bins[b].pages[slot.0].clips[slot.1].clone();
             if copy {
                 self.comp.insert_bin_copy(to_bin, page, index, &clip);
-            } else if let Some(moved) = self.comp.bins[b].remove(slot)
+            } else if let Some(moved) = self.comp.bins[b].take_leaving_gap(&mut self.comp.ids, slot)
                 && let Some(target) = self.comp.bin_mut(to_bin)
             {
+                // Off its page: a gap stays, so the other clips keep their slots.
                 target.insert(page, index, moved);
+            }
+            return;
+        }
+        let onto_gap = self.comp.bins[b]
+            .clip((page, index))
+            .is_some_and(lavmfx_core::Clip::is_empty);
+        if page != slot.0 || onto_gap {
+            if onto_gap {
+                // move_clip trades the clip and the gap.
+                self.comp.bins[b].move_clip(slot, (page, index));
+            } else if let Some(moved) = self.comp.bins[b].take_leaving_gap(&mut self.comp.ids, slot) {
+                self.comp.bins[b].insert(page, index, moved);
             }
             return;
         }

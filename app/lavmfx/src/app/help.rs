@@ -47,6 +47,26 @@ pub fn open_external(target: impl AsRef<std::ffi::OsStr>) {
     }
 }
 
+/// Show a file in the system's file manager: selected where the system
+/// can (Windows, macOS), else its folder opened.
+pub fn reveal_file(path: &std::path::Path) {
+    let r = if cfg!(target_os = "windows") {
+        let mut arg = std::ffi::OsString::from("/select,");
+        arg.push(path.as_os_str());
+        std::process::Command::new("explorer").arg(arg).spawn()
+    } else if cfg!(target_os = "macos") {
+        std::process::Command::new("open").arg("-R").arg(path).spawn()
+    } else {
+        match path.parent() {
+            Some(dir) => std::process::Command::new("xdg-open").arg(dir).spawn(),
+            None => return,
+        }
+    };
+    if let Err(e) = r {
+        log::warn!("can't show {} in the file manager: {e}", path.display());
+    }
+}
+
 /// Version, system and GPU, for a problem report.
 pub fn system_info(gpu: &str) -> String {
     format!(
