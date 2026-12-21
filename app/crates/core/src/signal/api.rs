@@ -868,7 +868,7 @@ fn panel_keys(s: &mut Signals, ids: &mut crate::IdGen, id: crate::Id, body: &J) 
     }
     if let Some(v) = text(body, "colour")? {
         match &mut c.body {
-            Body::Colour { colour } => colour.value = crate::effects::format_color(crate::effects::parse_color(v)),
+            Body::Colour { colour } => colour.value = crate::effects::format_color(hex_colour(v)?),
             _ => return wrong("colour"),
         }
     }
@@ -972,7 +972,7 @@ fn track_keys(s: &mut Signals, id: crate::Id, body: &J) -> Result<(), ApiError> 
             for (i, v) in a.iter().enumerate() {
                 match (t.kind, v) {
                     (TrackKind::Colour, J::String(c)) => {
-                        t.set_colour(i, crate::effects::parse_color(c));
+                        t.set_colour(i, hex_colour(c)?);
                     }
                     (TrackKind::Colour, _) => return Err(bad("colour 'values' are texts like \"#ff8800\"")),
                     (_, v) => {
@@ -988,6 +988,15 @@ fn track_keys(s: &mut Signals, id: crate::Id, body: &J) -> Result<(), ApiError> 
         Some(_) => return Err(bad("'values' must be a list")),
     }
     Ok(())
+}
+
+/// A colour from the caller. (`parse_color` makes white of anything it can't read.)
+fn hex_colour(s: &str) -> Result<[f32; 4], ApiError> {
+    let hex = s.strip_prefix('#').unwrap_or(s);
+    if !matches!(hex.len(), 3 | 4 | 6 | 8) || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(bad(format!("'{s}' is not a colour: use \"#rrggbb\" or \"#rrggbbaa\"")));
+    }
+    Ok(crate::effects::parse_color(hex))
 }
 
 /// What a parameter's inputs look like over the API.
@@ -1581,6 +1590,10 @@ mod tests {
             "add",
             json!({ "type": "control", "panel": "panel 1", "kind": "colour", "colour": "#00ff00" }),
         );
+        let wrong = json!({ "type": "control", "panel": "panel 1", "kind": "colour", "colour": "red" });
+        let before = view(&c.signals);
+        assert!(err(&mut c, "add", wrong).1.contains("is not a colour"));
+        assert_eq!(view(&c.signals), before, "nothing half made is left");
         ok(
             &mut c,
             "set",
@@ -1830,6 +1843,10 @@ mod tests {
             400
         );
         assert_eq!(err(&mut c, "set", json!({ "name": "tint", "values": [1] })).0, 400);
+        for wrong in ["red", "#12345", "#gg0000", ""] {
+            let e = err(&mut c, "set", json!({ "name": "tint", "values": [wrong] }));
+            assert!(e.0 == 400 && e.1.contains("is not a colour"), "{wrong}: {e:?}");
+        }
         assert_eq!(err(&mut c, "set", json!({ "name": "tint", "horizontal": true })).0, 400);
         assert_eq!(
             err(&mut c, "add", json!({ "type": "track", "sequencer": "level" })).0,
