@@ -274,7 +274,7 @@ impl LavmfxApp {
         {
             match src {
                 PreviewSource::Layer(l) => {
-                    self.selected_layer = Some(l);
+                    self.pick_layer(l);
                     self.focus_tab = Some(Tab::Layer);
                 }
                 PreviewSource::Group(g) => {

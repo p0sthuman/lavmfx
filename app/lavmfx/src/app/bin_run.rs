@@ -117,6 +117,14 @@ impl LavmfxApp {
             .map(|s| s.clip)
     }
 
+    /// The layer bin clip `clip` plays on: the selected one if it's among them.
+    pub(super) fn bin_clip_layer(&self, clip: Id) -> Option<usize> {
+        self.selected_layer
+            .into_iter()
+            .chain(0..self.playing.len())
+            .find(|&l| l < self.comp.layers.len() && self.bin_clip_on(l) == Some(clip))
+    }
+
     /// The selected layer, else the selected clip's: where bins play that
     /// aren't fixed to a layer.
     pub(super) fn launch_layer(&self) -> Option<usize> {

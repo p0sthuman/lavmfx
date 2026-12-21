@@ -411,7 +411,7 @@ impl LavmfxApp {
             }
             Action::SelectLayer(l) => {
                 if l < layers {
-                    self.selected_layer = Some(l);
+                    self.pick_layer(l);
                 }
             }
             Action::SelectDeck(d) => self.select_deck(d),

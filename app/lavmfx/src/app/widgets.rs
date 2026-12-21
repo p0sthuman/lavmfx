@@ -2971,7 +2971,9 @@ pub fn bool_row(ui: &mut egui::Ui, label: &str, value: &mut bool, hover: &str) -
 /// (not on a popup or window over it). For "click anywhere here selects"
 /// areas that are full of other widgets.
 pub fn pressed_in(ui: &egui::Ui, rect: egui::Rect) -> bool {
-    let Some(p) = ui.input(|i| i.pointer.press_origin().filter(|_| i.pointer.any_pressed())) else {
+    // A quick tap is let go within the frame: no press origin any more.
+    let at = |i: &egui::InputState| i.pointer.press_origin().or(i.pointer.interact_pos());
+    let Some(p) = ui.input(|i| at(i).filter(|_| i.pointer.any_pressed())) else {
         return false;
     };
     rect.contains(p) && ui.is_rect_visible(rect) && ui.ctx().layer_id_at(p) == Some(ui.layer_id())

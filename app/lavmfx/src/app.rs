@@ -2203,6 +2203,25 @@ impl LavmfxApp {
         self.selection = BTreeSet::from([slot]);
     }
 
+    /// Select layer `li` and, when it plays a clip (of the deck on view, or
+    /// from a Media Bin), that clip: the Clip panel shows it, and the grid
+    /// scrolls to it. The selected group stays.
+    fn pick_layer(&mut self, li: usize) {
+        self.selected_layer = Some(li);
+        let deck = self.comp.active_deck();
+        let opening = self.opening.get(li).and_then(Option::as_ref).map(|o| o.slot);
+        let playing = self.playing.get(li).and_then(Option::as_ref).map(|p| p.slot);
+        if let Some(id) = self.bin_clip_on(li) {
+            self.selected_bin_clip = Some(id);
+            self.selected_clip = None;
+            self.selection.clear();
+        } else if let Some(s) = opening.or(playing).filter(|s| s.deck == deck) {
+            self.selected_clip = Some((li, s.col));
+            self.selection = BTreeSet::from([(li, s.col)]);
+            self.reveal = Some((li, s.col));
+        }
+    }
+
     /// Name-strip click: plain = select one, Ctrl = toggle, Shift = range
     /// (rectangle) from the focused slot.
     fn click_select(&mut self, slot: (usize, usize), mods: egui::Modifiers) {
@@ -4227,6 +4246,7 @@ impl LavmfxApp {
         let mods = ui.input(|i| i.modifiers);
         let mut select = None;
         let mut trigger = None;
+        let mut picked_layer = None;
         let mut launch = None;
         let mut clear = None;
         let mut eject = None;
@@ -4349,8 +4369,8 @@ impl LavmfxApp {
                     // The whole header (buttons, blend menu, faders, transition):
                     // a click anywhere on it selects the layer.
                     let cell = egui::Rect::from_min_size(ui.cursor().min + vec2(sx, 0.0), vec2(pin_w, CLIP_H));
-                    if widgets::pressed_in(ui, cell) {
-                        self.selected_layer = Some(li);
+                    if widgets::pressed_in(ui, cell) && !layer_selected {
+                        picked_layer = Some(li);
                     }
                     self.header_rects.push((cell.intersect(ui.clip_rect()), li));
                     let ids = &mut self.comp.ids;
@@ -4368,19 +4388,8 @@ impl LavmfxApp {
                         self.layer_drag = Some(li);
                     }
                     if h.select {
-                        // The selected group stays. A playing clip on this layer (deck on
-                        // view) becomes the selected clip and is scrolled into view.
-                        self.selected_layer = Some(li);
                         self.focus_tab = Some(dock::Tab::Layer);
-                        if let Some(c) = self.playing[li]
-                            .as_ref()
-                            .filter(|p| p.slot.deck == active)
-                            .map(|p| p.slot.col)
-                        {
-                            self.selected_clip = Some((li, c));
-                            self.selection = BTreeSet::from([(li, c)]);
-                            self.reveal = Some((li, c));
-                        }
+                        picked_layer = Some(li);
                     }
                     if let Some(d) = h.direction {
                         direction = Some((li, d));
@@ -4499,6 +4508,9 @@ impl LavmfxApp {
                 ui.painter()
                     .rect_stroke(*rect, 3.0, egui::Stroke::new(2.0, accent), egui::StrokeKind::Inside);
             }
+        }
+        if let Some(li) = picked_layer {
+            self.pick_layer(li);
         }
         if let Some(slot) = select {
             self.click_select(slot, mods);
@@ -5153,7 +5165,7 @@ impl LavmfxApp {
                         .on_hover_text("Show layer settings")
                         .clicked()
                     {
-                        self.selected_layer = Some(l);
+                        self.pick_layer(l);
                         self.focus_tab = Some(dock::Tab::Layer);
                     }
                 }

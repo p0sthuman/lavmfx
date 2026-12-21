@@ -210,7 +210,7 @@ impl LavmfxApp {
         }
         let names: Vec<&str> = self.comp.layers.iter().map(|l| l.name.value.as_str()).collect();
         if let Some(l) = self.comp.signals.sync_layers(self.selected_layer, &names) {
-            self.selected_layer = Some(l);
+            self.pick_layer(l);
         }
     }
 

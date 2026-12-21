@@ -79,6 +79,9 @@ yourself, and a Media Bin next to the clip grid.
   HEVC clips play on an NVIDIA GPU, and the next clip opens faster.
 - The previous / next clip buttons act as the mouse goes down, and quick presses
   each move one clip on, also while a clip is opening or waits for its Beat Snap.
+- Selecting a layer shows its playing clip in the Clip panel, from anywhere on the
+  layer's header and for Media Bin clips too. A click in the Clip panel selects the
+  layer a Media Bin clip plays on, as for grid clips.
 - Loop Crossfade works between in / out points.
 - Clicking a slider always opens its value box with the whole value selected, so
   you can type the new number straight away.
