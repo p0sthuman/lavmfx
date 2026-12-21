@@ -445,6 +445,15 @@ fn tools() -> Vec<Tool> {
             schema: no_args,
         },
         Tool {
+            name: "get_senders",
+            title: "Senders",
+            description: "What is sent out: each sender's number, its signal or parameter address, destination (osc, \
+                midi or dmx with its settings), range and whether it's enabled. Edit with edit_signals (send, \
+                set_sender, unsend).",
+            read_only: true,
+            schema: no_args,
+        },
+        Tool {
             name: "edit_signals",
             title: "Edit signals and bind them to parameters",
             description: "Edit the signal bus (undoable). Signals are named by name (case, spaces and _ ignored).\n\
@@ -482,7 +491,15 @@ fn tools() -> Vec<Tool> {
                 any other address (a command or switch, e.g. '/composition/bins/1/connectnextclip', \
                 '/composition/bins/1/autoeject', a layer's bypassed) gets a link: mode? (press: pressed each \
                 time the signal rises through 0.5; follow, default: its value sent when it changes) → {link};\n\
-                unbind {address, signal? (none = all)}.\n\
+                unbind {address, signal? (none = all)};\n\
+                send {signal | address (a range parameter), to (osc, midi, dmx), sender keys?} → {sender}: send it \
+                out to other apps, controllers or lights; set_sender {sender, to?, sender keys?} and unsend \
+                {sender} take its number (get_senders);\n\
+                sender keys: enabled, range [lo, hi] (what 0 and 1 are sent as: MIDI 0..127, pitch bend 0..16383, \
+                DMX 0..255, 16 bit 0..65535, OSC any); osc: osc_address, host (\"ip:port\", \"\" = the app's OSC \
+                output); midi: device (output port name, \"\" = all ticked in Preferences), message (cc, note, pitch \
+                bend), channel (1..16), number; dmx: protocol (art-net, sacn), ip, universe, channel (1..512), \
+                fine (16 bit).\n\
                 Formulas: + - * / % ^, comparisons, and / or / not, a ? b : c, min max avg clamp mix step pow \
                 abs sqrt sin cos tan exp log floor ceil round fract sign, pi, $BEATS, $TEMPO, other signals by \
                 name with spaces as _. A parameter with several signals follows the one that moved last \
@@ -490,7 +507,7 @@ fn tools() -> Vec<Tool> {
             read_only: false,
             schema: || {
                 let mut j = json!({ "type": "object", "required": ["action"], "properties": {
-                    "action": { "type": "string", "enum": ["add", "remove", "set", "bind", "unbind", "export", "import"] },
+                    "action": { "type": "string", "enum": SIGNAL_EDITS },
                     "type": { "type": "string", "enum": ["value", "formula", "lfo", "sequencer", "track", "looper",
                         "panel", "control"] },
                     "sequencer": { "type": "string" },
@@ -525,6 +542,26 @@ fn tools() -> Vec<Tool> {
                     "combine": { "type": "string", "enum": ["Last Changed", "Add", "Multiply", "Max", "Min"] },
                     "transform": { "type": "object" }
                 }});
+                // A second table: one `json!` with everything hits the macro's recursion limit.
+                let sender = json!({
+                    "sender": { "type": "integer", "minimum": 1 },
+                    "to": { "type": "string", "enum": ["osc", "midi", "dmx"] },
+                    "enabled": { "type": "boolean" },
+                    "range": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2 },
+                    "osc_address": { "type": "string" },
+                    "host": { "type": "string" },
+                    "device": { "type": "string" },
+                    "message": { "type": "string", "enum": ["cc", "note", "pitch bend"] },
+                    "channel": { "type": "integer", "minimum": 1, "maximum": 512 },
+                    "number": { "type": "integer", "minimum": 0, "maximum": 127 },
+                    "protocol": { "type": "string", "enum": ["art-net", "sacn"] },
+                    "ip": { "type": "string" },
+                    "universe": { "type": "integer", "minimum": 0 },
+                    "fine": { "type": "boolean" },
+                });
+                if let (Some(p), J::Object(sender)) = (j["properties"].as_object_mut(), sender) {
+                    p.extend(sender);
+                }
                 // Panel and control keys.
                 for (k, s) in [
                     // A panel's name, or (import) an exported panel.
@@ -720,7 +757,20 @@ const DESTRUCTIVE: [&str; 7] = [
     "new_composition",
 ];
 
-/// `tools/list` result.
+/// `edit_signals` actions, each a `signals/<action>` endpoint.
+const SIGNAL_EDITS: &[&str] = &[
+    "add",
+    "remove",
+    "set",
+    "bind",
+    "unbind",
+    "export",
+    "import",
+    "send",
+    "set_sender",
+    "unsend",
+];
+
 /// `edit_bins` actions, each a `bins/<action>` endpoint.
 const BIN_EDITS: &[&str] = &[
     "new",
@@ -734,6 +784,7 @@ const BIN_EDITS: &[&str] = &[
     "close_gaps",
 ];
 
+/// `tools/list` result.
 pub fn list() -> J {
     let tools: Vec<J> = tools()
         .into_iter()
@@ -943,10 +994,11 @@ fn run(api: &dyn Api, name: &str, args: &J) -> Result<String, String> {
         "disconnect_all" => press("/composition/disconnectall".into()),
         "get_timeline" => lav("GET", "timeline", None),
         "get_signals" => lav("GET", "signals", None),
+        "get_senders" => lav("GET", "senders", None),
         "edit_signals" => {
             let action = str_arg(args, "action")?;
-            if !["add", "remove", "set", "bind", "unbind"].contains(&action) {
-                return Err(format!("unknown action '{action}' (add, remove, set, bind, unbind)"));
+            if !SIGNAL_EDITS.contains(&action) {
+                return Err(format!("unknown action '{action}' ({})", SIGNAL_EDITS.join(", ")));
             }
             let mut body = args.clone();
             if let Some(o) = body.as_object_mut() {
@@ -1321,6 +1373,13 @@ mod tests {
             &json!({ "action": "bind", "address": "/composition/master", "signal": "fader" }),
         );
         call(&api, "get_signals", &json!({}));
+        call(
+            &api,
+            "edit_signals",
+            &json!({ "action": "send", "signal": "fader", "to": "midi", "number": 7 }),
+        );
+        call(&api, "edit_signals", &json!({ "action": "export", "name": "Desk" }));
+        call(&api, "get_senders", &json!({}));
         assert_eq!(call(&api, "edit_signals", &json!({ "action": "zap" }))["isError"], true);
         let seen = api.seen.borrow();
         let paths: Vec<(&str, &str)> = seen.iter().map(|(m, p, _)| (m.as_str(), p.as_str())).collect();
@@ -1330,6 +1389,9 @@ mod tests {
                 ("POST", "/api/v1/lavmfx/signals/add"),
                 ("POST", "/api/v1/lavmfx/signals/bind"),
                 ("GET", "/api/v1/lavmfx/signals"),
+                ("POST", "/api/v1/lavmfx/signals/send"),
+                ("POST", "/api/v1/lavmfx/signals/export"),
+                ("GET", "/api/v1/lavmfx/senders"),
             ]
         );
         let body = seen[0].2.as_ref().unwrap();

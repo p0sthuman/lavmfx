@@ -20,6 +20,7 @@ const ADDRESS_REFRESH: Duration = Duration::from_secs(2);
 enum View {
     #[default]
     Incoming,
+    Outgoing,
     Mappings,
     Addresses,
 }
@@ -35,6 +36,8 @@ struct Line {
 #[derive(Default)]
 pub struct ControlMonitor {
     log: VecDeque<Line>,
+    /// What senders sent.
+    out: VecDeque<Line>,
     paused: bool,
     view: View,
     filter: String,
@@ -57,18 +60,28 @@ impl ControlMonitor {
 
     /// Note an incoming message (dropped while paused).
     pub fn note(&mut self, kind: &'static str, text: String) {
-        if self.paused {
-            return;
+        if !self.paused {
+            push(&mut self.log, kind, text);
         }
-        if self.log.len() >= LOG_LINES {
-            self.log.pop_front();
-        }
-        self.log.push_back(Line {
-            at: Instant::now(),
-            kind,
-            text,
-        });
     }
+
+    /// Note a message a sender sent.
+    pub fn note_out(&mut self, kind: &'static str, text: String) {
+        if !self.paused {
+            push(&mut self.out, kind, text);
+        }
+    }
+}
+
+fn push(log: &mut VecDeque<Line>, kind: &'static str, text: String) {
+    if log.len() >= LOG_LINES {
+        log.pop_front();
+    }
+    log.push_back(Line {
+        at: Instant::now(),
+        kind,
+        text,
+    });
 }
 
 /// An OSC value as text.
@@ -117,6 +130,11 @@ impl LavmfxApp {
                     "OSC, MIDI, DMX and game controller messages as they come in",
                 ),
                 (
+                    View::Outgoing,
+                    "Outgoing",
+                    "What the senders send (View › Panels › Senders)",
+                ),
+                (
                     View::Mappings,
                     "Mappings",
                     "Every shortcut and signal link, to check or remove",
@@ -139,13 +157,14 @@ impl LavmfxApp {
                     .hint_text("Filter")
                     .desired_width((ui.available_width() - 120.0).max(80.0)),
             );
-            if m.view == View::Incoming {
+            if matches!(m.view, View::Incoming | View::Outgoing) {
                 let t = if m.paused { "Resume" } else { "Pause" };
                 if ui.button(t).on_hover_text("Stop / go on logging").clicked() {
                     m.paused = !m.paused;
                 }
                 if ui.button("Clear").clicked() {
-                    m.log.clear();
+                    let outgoing = m.view == View::Outgoing;
+                    if outgoing { m.out.clear() } else { m.log.clear() }
                 }
             }
         });
@@ -153,10 +172,16 @@ impl LavmfxApp {
         let filter = self.ctl_mon.filter.trim().to_lowercase();
         let hit = |s: &str| filter.is_empty() || s.to_lowercase().contains(&filter);
         match self.ctl_mon.view {
-            View::Incoming => {
-                if self.ctl_mon.log.is_empty() {
-                    let t = "Nothing came in yet. OSC needs Preferences › OSC input on; MIDI a device \
-                             ticked in Preferences › MIDI.";
+            View::Incoming | View::Outgoing => {
+                let incoming = self.ctl_mon.view == View::Incoming;
+                let log = if incoming { &self.ctl_mon.log } else { &self.ctl_mon.out };
+                if log.is_empty() {
+                    let t = if incoming {
+                        "Nothing came in yet. OSC needs Preferences › OSC input on; MIDI a device \
+                         ticked in Preferences › MIDI."
+                    } else {
+                        "Nothing sent yet. View › Panels › Senders sends signals and parameters out."
+                    };
                     ui.add(egui::Label::new(RichText::new(t).weak()).wrap());
                     return;
                 }
@@ -165,7 +190,7 @@ impl LavmfxApp {
                     .auto_shrink([false, false])
                     .stick_to_bottom(true)
                     .show(ui, |ui| {
-                        for l in self.ctl_mon.log.iter().filter(|l| hit(&l.text) || hit(l.kind)) {
+                        for l in log.iter().filter(|l| hit(&l.text) || hit(l.kind)) {
                             ui.horizontal(|ui| {
                                 let ago = now.duration_since(l.at).as_secs_f32();
                                 ui.label(RichText::new(format!("{ago:>5.1} s")).small().monospace().weak());

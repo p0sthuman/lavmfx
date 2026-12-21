@@ -56,6 +56,11 @@ pub struct Composition {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub signal_links: Vec<crate::signal::links::SignalLink>,
 
+    /// Signals and parameters sent out as OSC, MIDI or DMX (not part of the
+    /// REST schema).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub senders: Vec<crate::signal::send::Sender>,
+
     /// Show timeline: media on tracks against show time (not part of the
     /// REST schema).
     #[serde(default, skip_serializing_if = "crate::timeline::Timeline::is_empty")]

@@ -59,6 +59,13 @@ pub struct Remote {
     pub chase_pick: Option<usize>,
 }
 
+impl Remote {
+    /// The OSC output of Preferences › OSC, while it's on.
+    pub fn osc_output(&mut self) -> Option<&mut OscOutput> {
+        self.osc_out.as_mut()
+    }
+}
+
 /// `%20` and the like in a URL path turned back into characters.
 fn url_decode(s: &str) -> String {
     let b = s.as_bytes();
