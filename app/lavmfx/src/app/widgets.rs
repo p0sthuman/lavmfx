@@ -1351,10 +1351,6 @@ pub struct RowOpts<'a> {
     /// anchors ±32768): the slider spans this, typed values may go further.
     pub soft: Option<(f64, f64)>,
     pub hover: &'a str,
-    /// No slider: a value box instead (counts).
-    pub boxed: bool,
-    /// The − / + step (default: [`button_step`]'s).
-    pub step: Option<f64>,
     /// /2 and *2 buttons right of the slider.
     pub halves: bool,
     /// Said after the value on the slider.
@@ -1600,8 +1596,7 @@ fn row_separator(ui: &egui::Ui) {
     );
 }
 
-/// Parameter row: `name · − + · slider with the value on it · P B X`
-/// (`name · value · − +` for one without a slider).
+/// Parameter row: `name · − + · slider with the value on it · P B X`.
 ///
 /// Drag the slider (or click it to type), − / + step (Shift: fine), slider
 /// with mouse wheel; double-click the name or the slider resets to the
@@ -1637,23 +1632,18 @@ pub fn param_row(ui: &mut egui::Ui, label: &str, p: &mut lavmfx_core::RangeParam
         reset_on_right_click(&name, p, None);
 
         let mut v = p.value;
-        let mut typed = false;
         // Driven params show the animated value; edits go to the drive's handles.
         let driven = p.is_driven();
-        // Spinners (pixel positions) have no slider and drag 1 step per pixel.
-        let spinner = p
+        // Spinners (pixel positions, counts) move in whole steps.
+        let steps = p
             .view
             .as_ref()
-            .is_some_and(|w| w.control_type == Some(lavmfx_core::ControlType::Spinner));
-        let no_slider = spinner || opts.boxed;
-        let (lo, hi) = opts.soft.unwrap_or((p.min, p.max));
-        let speed = if let Some(s) = opts.step {
-            s / 10.0
-        } else if spinner {
-            p.view.as_ref().and_then(|w| w.step).unwrap_or(1.0)
-        } else {
-            (hi - lo).max(1e-9) / 300.0
-        };
+            .filter(|w| w.control_type == Some(lavmfx_core::ControlType::Spinner))
+            .map(|w| w.step.filter(|s| *s > 0.0).unwrap_or(1.0));
+        let (lo, hi) = opts
+            .soft
+            .map_or((p.min, p.max), |(lo, hi)| (lo.max(p.min), hi.min(p.max)));
+        let speed = steps.unwrap_or_else(|| (hi - lo).max(1e-9) / 300.0);
         let shown = p.clone();
         let drag = egui::DragValue::new(&mut v)
             .range(p.min..=p.max)
@@ -1667,18 +1657,6 @@ pub fn param_row(ui: &mut egui::Ui, label: &str, p: &mut lavmfx_core::RangeParam
                 let q = p.clone();
                 move |t| parse_value(&q, t)
             });
-        // The value box, or (`Some`) the box a click on the slider opens.
-        let mut field = if no_slider {
-            let r = ui.add_sized([VALUE_W, ROW_H], drag);
-            if r.changed() && !driven {
-                p.set(v);
-            }
-            reset_on_right_click(&r, p, None);
-            None
-        } else {
-            Some(drag)
-        };
-
         let fine = ui.input(|i| i.modifiers.shift);
         let mut by = 0.0;
         if small_button(ui, "−").on_hover_text("Decrease (Shift: fine)").clicked() {
@@ -1688,54 +1666,44 @@ pub fn param_row(ui: &mut egui::Ui, label: &str, p: &mut lavmfx_core::RangeParam
             by = 1.0;
         }
         if by != 0.0 && !driven {
-            p.set(match opts.step {
-                // On whole steps.
-                Some(s) => {
-                    let s = if fine { s / 10.0 } else { s };
-                    ((p.value / s + by).round()) * s
-                }
-                None => p.value + by * button_step(p, fine),
-            });
+            p.set(p.value + by * button_step(p, fine));
         }
 
         let buttons = [opts.bypass.is_some(), opts.remove].iter().filter(|b| **b).count() as f32;
         let halves = if opts.halves { 2.0 * (HALF_W + 3.0) } else { 0.0 };
         let w = (ui.available_width() - buttons * (BUTTON_W + 3.0) - halves - 4.0).max(30.0);
-        if no_slider {
-            ui.add_space(w);
-        } else {
-            ui.spacing_mut().slider_width = w;
-            let mut x = p.value.clamp(lo, hi);
-            let wheel = opts.wheel.unwrap_or(Wheel::Linear);
-            let r = wheel_slider_line(ui, &mut x, lo..=hi, wheel, false, opts.line);
-            if r.changed() && !driven {
-                // Dragged close to a mark it stops there (Shift: fine, no stops).
-                let snap = r.dragged() && !fine;
-                p.set(if snap { snapped(p, x, (lo, hi), wheel, w) } else { x });
-            }
-            draw_marks(ui, r.rect, p, (lo, hi), wheel);
-            let text = fmt_value(p);
-            let text = if opts.note.is_empty() {
-                text
-            } else {
-                format!("{text} · {}", opts.note)
-            };
-            slider_text(ui, r.rect, &text);
-            reset |= r.double_clicked();
-            reset_on_right_click(&r, p, None);
-            if driven {
-                let units = p.clone();
-                if let Some(d) = p.drive.as_mut() {
-                    range_handles(ui, r.rect, (lo, hi), wheel, d, &units);
-                }
-            }
-            super::signals_ui::range_handles(ui, r.rect, (lo, hi), wheel, p);
-            super::takeover::mark(ui, r.rect, p.id, false, |t| {
-                wheel.to_t(p.min + t * (p.max - p.min), lo, hi)
-            });
-            typed = field.take().filter(|_| !driven).is_some_and(|f| value_popup(&r, f));
+        ui.spacing_mut().slider_width = w;
+        let mut x = p.value.clamp(lo, hi);
+        let wheel = opts.wheel.unwrap_or(Wheel::Linear);
+        let r = wheel_slider_line(ui, &mut x, lo..=hi, wheel, false, opts.line);
+        if r.changed() && !driven {
+            // Dragged close to a mark it stops there (Shift: fine, no stops).
+            let snap = r.dragged() && !fine;
+            let x = steps.map_or(x, |s| (x / s).round() * s);
+            p.set(if snap { snapped(p, x, (lo, hi), wheel, w) } else { x });
         }
-        drop(field);
+        draw_marks(ui, r.rect, p, (lo, hi), wheel);
+        let text = fmt_value(p);
+        let text = if opts.note.is_empty() {
+            text
+        } else {
+            format!("{text} · {}", opts.note)
+        };
+        slider_text(ui, r.rect, &text);
+        reset |= r.double_clicked();
+        reset_on_right_click(&r, p, None);
+        if driven {
+            let units = p.clone();
+            if let Some(d) = p.drive.as_mut() {
+                range_handles(ui, r.rect, (lo, hi), wheel, d, &units);
+            }
+        }
+        super::signals_ui::range_handles(ui, r.rect, (lo, hi), wheel, p);
+        super::takeover::mark(ui, r.rect, p.id, false, |t| {
+            wheel.to_t(p.min + t * (p.max - p.min), lo, hi)
+        });
+        let drag = (!driven).then_some(drag);
+        let typed = drag.is_some_and(|f| value_popup(&r, f));
         if typed {
             p.set(v);
         }
@@ -1778,6 +1746,52 @@ pub fn param_row(ui: &mut egui::Ui, label: &str, p: &mut lavmfx_core::RangeParam
     row_separator(ui);
     res.changed |= p.value != before;
     res
+}
+
+/// `label value − +` inside a row, for a count without a slider: whole steps
+/// (Shift: tenths), right-click resets. Signals can drive it; its
+/// [`count_inputs`] go under the row.
+fn count_field(ui: &mut egui::Ui, label: &str, p: &mut lavmfx_core::RangeParam, hover: &str) {
+    let r = ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 3.0;
+        let name = ui.add(egui::Label::new(label).selectable(false).sense(egui::Sense::click()));
+        let name = name.on_hover_text(hover);
+        reset_on_right_click(&name, p, None);
+        let driven = p.is_driven();
+        let mut v = p.value;
+        let field = egui::DragValue::new(&mut v)
+            .range(p.min..=p.max)
+            .speed(0.1)
+            .max_decimals(2);
+        let r = ui.add_sized([44.0, ROW_H], field).on_hover_text(hover);
+        reset_on_right_click(&r, p, None);
+        let step = if ui.input(|i| i.modifiers.shift) { 0.1 } else { 1.0 };
+        let mut by = 0.0;
+        if small_button(ui, "−").on_hover_text("Decrease (Shift: fine)").clicked() {
+            by = -1.0;
+        }
+        if small_button(ui, "+").on_hover_text("Increase (Shift: fine)").clicked() {
+            by = 1.0;
+        }
+        if driven {
+            return;
+        }
+        if by != 0.0 {
+            p.set((p.value / step + by).round() * step);
+        } else if r.changed() {
+            p.set(v);
+        }
+    });
+    super::shortcuts::learn_target(ui, r.response.rect, super::shortcuts::LearnTarget::Param(p.id));
+    super::signals_ui::row_drop(ui, r.response.rect, p);
+}
+
+/// What moves a [`count_field`]'s parameter, as under a [`param_row`].
+fn count_inputs(ui: &mut egui::Ui, p: &mut lavmfx_core::RangeParam) {
+    if p.is_driven() {
+        drive_controls(ui, p);
+    }
+    super::signals_ui::inputs_rows(ui, p);
 }
 
 /// A slider dragged this close to a snap mark (points) stops on it.
@@ -2743,6 +2757,33 @@ pub fn choice_row(
     ready: impl Fn(&str) -> bool,
 ) -> bool {
     choice_row_hover(ui, label, id, p, ready, "")
+}
+
+/// A [`choice_row`] with a [`count_field`] right of it.
+pub fn choice_count_row(
+    ui: &mut egui::Ui,
+    label: &str,
+    id: impl std::hash::Hash + std::fmt::Debug,
+    p: &mut lavmfx_core::ChoiceParam,
+    (count_label, count, hover): (&str, &mut lavmfx_core::RangeParam, &str),
+) {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 3.0;
+        let r = ui.horizontal(|ui| {
+            label_cell(ui, |ui| {
+                row_label(ui, label);
+            });
+            // A narrow panel cuts the list's text, not the count.
+            let w = (ui.available_width() - 150.0).clamp(50.0, ui.spacing().combo_width);
+            ui.spacing_mut().combo_width = w;
+            choice_combo_with(ui, id, label, p, |_| true);
+        });
+        super::shortcuts::learn_target(ui, r.response.rect, super::shortcuts::LearnTarget::Param(p.id));
+        ui.add_space(10.0);
+        count_field(ui, count_label, count, hover);
+    });
+    count_inputs(ui, count);
+    row_separator(ui);
 }
 
 /// [`choice_row`] with a hover text on the whole row (empty: none).

@@ -54,7 +54,8 @@ yourself, and a Media Bin next to the clip grid.
   Media Bin clips too.
 - Menus taller than the window scroll.
 - Sliders and faders are filled up to their value, and a slider shows its
-  value on it: longer sliders. Click one to type.
+  value on it: longer sliders. Click one to type. Positions and counts have
+  sliders too.
 - **Clip panel**: Transport and Beat Snap are part of Video. Speed has /2 and
   *2 and says how long a pass takes; Duration is only there for still images,
   generators and clips given another length than their file's.

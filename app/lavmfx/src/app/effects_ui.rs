@@ -588,16 +588,18 @@ fn file_row(
 pub fn soft_range(name: &str, (w, h): (u32, u32)) -> Option<(f64, f64)> {
     let (w, h) = (w as f64, h as f64);
     match name {
-        "Anchor X" | "Position X" => Some((-w, w)),
-        "Anchor Y" | "Position Y" => Some((-h, h)),
+        "Anchor X" | "Position X" | "Animated Position X" => Some((-w, w)),
+        "Anchor Y" | "Position Y" | "Animated Position Y" => Some((-h, h)),
         "Anchor Z" => Some((-1000.0, 1000.0)),
         "Left" | "Right" => Some((0.0, w)),
         "Top" | "Bottom" => Some((0.0, h)),
+        "Line Width" => Some((10.0, 2.0 * w)),
+        "Num X" | "Num Y" => Some((1.0, 200.0)),
         _ => None,
     }
 }
 
-/// Transform block: Position X/Y fields, then Scale, Rotation and
+/// Transform block: Position X/Y, then Scale, Rotation and
 /// Anchor groups (folded = one row for the main param, open = all).
 pub fn transform_block(ui: &mut egui::Ui, comp: &mut Composition, target: FxTarget) {
     let res = comp.resolution();

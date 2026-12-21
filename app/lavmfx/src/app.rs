@@ -717,6 +717,11 @@ impl LavmfxApp {
                                 dock::Tab::Composition,
                                 dock::Tab::Clip,
                             ]);
+                            // The Clip panel's Autopilot open.
+                            let id = app.comp.layers[0].clips[0].id;
+                            let open = (format!("Clip/{:?}", ("clip-autopilot", id)), true);
+                            app.comp.view_state.folds.extend([open.clone()]);
+                            widgets::load_folds(&cc.egui_ctx, &[open].into());
                         }
                         // `=previews`: a second preview monitor showing layer 1.
                         Ok("previews") => {
@@ -3674,19 +3679,10 @@ impl LavmfxApp {
             let ap = self.comp.layers[li].clips[ci].autopilot_mut(&mut self.comp.ids);
             let open = widgets::section_header(ui, ("clip-autopilot", clip_id), "Autopilot", false, false);
             if open.open {
-                choice_row(ui, "Action", ("ap-action", clip_id), &mut ap.action, |_| true);
-                param_row(
-                    ui,
-                    "Loops",
-                    &mut ap.loops,
-                    RowOpts {
-                        boxed: true,
-                        step: Some(1.0),
-                        hover: "How many times the clip plays before the layer's autopilot moves on \
-                                (a still image plays 4 beats each time). The change waits for the next bar.",
-                        ..Default::default()
-                    },
-                );
+                let hover = "How many times the clip plays before the layer's autopilot moves on \
+                             (a still image plays 4 beats each time). The change waits for the next bar.";
+                let loops = ("Loops", &mut ap.loops, hover);
+                widgets::choice_count_row(ui, "Action", ("ap-action", clip_id), &mut ap.action, loops);
             }
         });
         // What a clip without a plain file plays: one section, titled by its kind.
