@@ -697,6 +697,75 @@ fn heading(ui: &mut egui::Ui, text: &str) {
     ui.label(RichText::new(text).strong());
 }
 
+/// Appearance page: click a theme to load it, save the colours below as one,
+/// delete the user's own.
+fn theme_list(ui: &mut egui::Ui, a: &mut Appearance) {
+    use super::themes;
+    let name_id = egui::Id::unique("theme-name");
+    let error_id = egui::Id::unique("theme-error");
+    let mut name: String = ui.data(|d| d.get_temp(name_id)).unwrap_or_default();
+    let mut result = None;
+    let (mine, broken) = match themes::list() {
+        Ok(l) => (l, None),
+        Err(e) => (Vec::new(), Some(e)),
+    };
+    ui.horizontal_wrapped(|ui| {
+        for t in themes::builtin() {
+            if ui.selectable_label(a.same_colours(&t.look), &t.name).clicked() {
+                a.set_colours(&t.look);
+                name.clear();
+            }
+        }
+        for t in &mine {
+            ui.separator();
+            if ui.selectable_label(a.same_colours(&t.look), &t.name).clicked() {
+                a.set_colours(&t.look);
+                // Save then updates this theme.
+                name = t.name.clone();
+            }
+            ui.menu_button(RichText::new("×").small(), |ui| {
+                if ui.button(format!("Delete \"{}\"", t.name)).clicked() {
+                    result = Some(themes::delete(&t.name));
+                    ui.close();
+                }
+            })
+            .response
+            .on_hover_text("Delete this theme (asks first)");
+        }
+    });
+    ui.horizontal(|ui| {
+        let r = ui.add(
+            egui::TextEdit::singleline(&mut name)
+                .hint_text("Theme name")
+                .desired_width(160.0),
+        );
+        let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        let known = mine.iter().any(|t| t.name == name.trim());
+        let b = ui
+            .add_enabled(
+                !name.trim().is_empty(),
+                egui::Button::new(if known { "Update theme" } else { "Save theme" }),
+            )
+            .on_hover_text("Save the colours below under this name (a theme of the same name is replaced)");
+        if b.clicked() || enter {
+            result = Some(themes::save(&name, a));
+        }
+    });
+    if let Some(r) = result {
+        ui.data_mut(|d| d.insert_temp(error_id, r.err().unwrap_or_default()));
+    }
+    let error = broken.or_else(|| ui.data(|d| d.get_temp::<String>(error_id)));
+    if let Some(e) = error.filter(|e| !e.is_empty()) {
+        ui.label(RichText::new(e).color(theme::pal(ui).danger));
+    }
+    ui.data_mut(|d| d.insert_temp(name_id, name));
+    note(
+        ui,
+        "Click a theme to load it; change the colours below and save them as your own theme. \
+         The UI scale isn't part of a theme.",
+    );
+}
+
 fn color_override(ui: &mut egui::Ui, label: &str, v: &mut Option<[u8; 3]>, base: egui::Color32) {
     ui.horizontal(|ui| {
         ui.add_sized([110.0, 20.0], egui::Label::new(label));
@@ -848,12 +917,8 @@ fn page(
         }
         Page::Appearance => {
             let a = &mut p.appearance;
-            heading(ui, "Theme");
-            ui.horizontal(|ui| {
-                ui.selectable_value(&mut a.light, false, "Dark");
-                ui.selectable_value(&mut a.light, true, "Light");
-            });
-            note(ui, "View › Light theme switches too.");
+            heading(ui, "Themes");
+            theme_list(ui, a);
             heading(ui, "Colours");
             let base = a.palette();
             color_override(ui, "Accent", &mut a.accent, base.accent);

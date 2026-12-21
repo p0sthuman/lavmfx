@@ -53,6 +53,7 @@ mod show_render;
 mod structure;
 mod text;
 mod theme;
+mod themes;
 mod timeline_run;
 mod timeline_ui;
 mod toolbar;
@@ -2940,10 +2941,6 @@ impl LavmfxApp {
                 self.status = "All Group panels are open".into();
             }
             ui.close();
-        }
-        ui.separator();
-        if ui.checkbox(&mut self.prefs.appearance.light, "Light theme").changed() {
-            let _ = self.prefs.save();
         }
         ui.separator();
         ui.checkbox(&mut self.view.toolbar, "Toolbar (BPM, FFT gain)");
@@ -6391,6 +6388,7 @@ fn clip_banner(ui: &mut egui::Ui, name: &mut String, thumb: Option<egui::Texture
     child.add(
         egui::TextEdit::singleline(name)
             .desired_width((w * 0.45).min(220.0))
+            .text_color(theme::cur().overlay_text)
             .background_color(theme::cur().overlay),
     );
     child.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
