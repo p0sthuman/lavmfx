@@ -493,7 +493,6 @@ impl LavmfxApp {
             app.outputs.set_mode(OutputMode::Windowed(0));
         }
         app.mark_saved();
-        app.debug_bin_hook();
         // Debug: `LAVMFX_SCREENSHOT_TESTCARD=1` starts with Show Test Card on.
         if std::env::var_os("LAVMFX_SCREENSHOT").is_some() && std::env::var_os("LAVMFX_SCREENSHOT_TESTCARD").is_some() {
             app.outputs.test_card = true;
@@ -1069,6 +1068,8 @@ impl LavmfxApp {
                 }
             }
         }
+        // After the files: opening them selects their clip.
+        app.debug_bin_hook();
         // Debug: `LAVMFX_SCREENSHOT_CHASE=1` opens the Slice Chase window (embedded);
         // `=demo` also adds a rule and a hand-made sequence over the current slices.
         if std::env::var_os("LAVMFX_SCREENSHOT").is_some()
@@ -3270,11 +3271,17 @@ impl LavmfxApp {
                 None => format!("Layer {} · Clip {}", li + 1, ci + 1),
             },
         );
-        widgets::dashboard_section(ui, &mut clip.dashboard, &mut self.comp.ids, ("clip", clip_id), false);
-        section(ui, "Clip", |ui| {
-            choice_row(ui, "Beat Snap", ("beatsnap", clip_id), &mut clip.beatsnap, |_| true);
+        // Drag or right-click a section's band to put it elsewhere (saved with the composition).
+        let mut srt = widgets::Sorted::begin(ui, "Clip");
+        srt.item(ui, "Dashboard", |ui| {
+            widgets::dashboard_section(ui, &mut clip.dashboard, &mut self.comp.ids, ("clip", clip_id), false)
         });
-        {
+        srt.item(ui, "Clip", |ui| {
+            section(ui, "Clip", |ui| {
+                choice_row(ui, "Beat Snap", ("beatsnap", clip_id), &mut clip.beatsnap, |_| true);
+            })
+        });
+        srt.item(ui, "Autopilot", |ui| {
             let ap = clip.autopilot_mut(&mut self.comp.ids);
             let open = widgets::section_header(ui, ("clip-autopilot", clip_id), "Autopilot", false, false);
             if open.open {
@@ -3290,7 +3297,7 @@ impl LavmfxApp {
                     },
                 );
             }
-        }
+        });
 
         // Live playback of this clip, else its preview (Preview Monitor).
         let live = self.playing.get(li).and_then(Option::as_ref).is_some_and(|p| {
@@ -3323,154 +3330,243 @@ impl LavmfxApp {
         };
         let smpte_now = smpte_k.and_then(|k| self.smpte.now[k]);
         let smpte_fps = smpte_now.map_or(self.prefs.audio.smpte_fps, |n| n.fps);
-        if let Some(t) = clip.transport.as_mut() {
-            let file_dur = file_s;
-            let (dir, mode, away, speed, sync, smpte_offset, crossfade) = transport_controls_mut(t);
-            let open = widgets::section_header(ui, ("transport", clip_id), "Transport", true, false);
-            let _ = open.open.then(|| {
-                // Time (top right), then the timeline.
-                let (pos, dur) = pb.as_ref().map_or((0.0, file_dur), |p| (p.offset(), p.duration()));
-                ui.horizontal(|ui| {
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.label(RichText::new(fmt_clock(pos)).small().weak());
-                        if opening {
-                            ui.spinner();
-                        }
+        if clip.transport.is_some() {
+            srt.item(ui, "Transport", |ui| {
+                let Some(t) = clip.transport.as_mut() else { return };
+                let file_dur = file_s;
+                let (dir, mode, away, speed, sync, smpte_offset, crossfade) = transport_controls_mut(t);
+                let open = widgets::section_header(ui, ("transport", clip_id), "Transport", true, false);
+                let _ = open.open.then(|| {
+                    // Time (top right), then the timeline.
+                    let (pos, dur) = pb.as_ref().map_or((0.0, file_dur), |p| (p.offset(), p.duration()));
+                    ui.horizontal(|ui| {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.label(RichText::new(fmt_clock(pos)).small().weak());
+                            if opening {
+                                ui.spinner();
+                            }
+                        });
                     });
-                });
-                let trim_dur = if dur > 0.0 { dur } else { file_dur };
-                if let Some(p) = timeline_bar(ui, pos, trim_dur, pb.is_some(), &clip.cues, &mut clip.trim) {
-                    action = Some(ClipAction::Scrub(p.0, p.1));
-                }
-                let cue_addr = format!("/composition/layers/{}/clips/{}", li + 1, ci + 1);
-                if let Some(t) = cue_row(ui, &mut clip.cues, pos, pb.is_some(), &cue_addr) {
-                    action = Some(ClipAction::Scrub(t, false));
-                }
-                ui.add_space(4.0);
-                ui.horizontal(|ui| {
-                    if let Some(k) = smpte_k {
-                        ui.label(RichText::new(format!("Follows SMPTE {}", k + 1)).weak())
-                            .on_hover_text("Clip time = timecode − offset. Direction and speed don't apply.");
+                    let trim_dur = if dur > 0.0 { dur } else { file_dur };
+                    if let Some(p) = timeline_bar(ui, pos, trim_dur, pb.is_some(), &clip.cues, &mut clip.trim) {
+                        action = Some(ClipAction::Scrub(p.0, p.1));
                     }
-                    for (i, (icon, hover)) in [
-                        (TransportIcon::Back, "Play backward"),
-                        (TransportIcon::Pause, "Pause (Space)"),
-                        (TransportIcon::Forward, "Play forward"),
-                    ]
-                    .into_iter()
-                    .enumerate()
-                    .filter(|_| smpte_k.is_none())
-                    {
-                        if transport_icon(ui, icon, dir.index == i as i32)
-                            .on_hover_text(hover)
-                            .clicked()
+                    let cue_addr = format!("/composition/layers/{}/clips/{}", li + 1, ci + 1);
+                    if let Some(t) = cue_row(ui, &mut clip.cues, pos, pb.is_some(), &cue_addr) {
+                        action = Some(ClipAction::Scrub(t, false));
+                    }
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        if let Some(k) = smpte_k {
+                            ui.label(RichText::new(format!("Follows SMPTE {}", k + 1)).weak())
+                                .on_hover_text("Clip time = timecode − offset. Direction and speed don't apply.");
+                        }
+                        for (i, (icon, hover)) in [
+                            (TransportIcon::Back, "Play backward"),
+                            (TransportIcon::Pause, "Pause (Space)"),
+                            (TransportIcon::Forward, "Play forward"),
+                        ]
+                        .into_iter()
+                        .enumerate()
+                        .filter(|_| smpte_k.is_none())
                         {
-                            dir.select(i);
-                            if pb.is_none() && i != 1 {
-                                action = Some(ClipAction::Trigger);
+                            if transport_icon(ui, icon, dir.index == i as i32)
+                                .on_hover_text(hover)
+                                .clicked()
+                            {
+                                dir.select(i);
+                                if pb.is_none() && i != 1 {
+                                    action = Some(ClipAction::Trigger);
+                                }
                             }
                         }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            // Share the space right of the icons; long names end in "…".
+                            let w = ((ui.available_width() - 12.0) / 2.0 - 20.0).clamp(40.0, 130.0);
+                            ui.spacing_mut().combo_width = w;
+                            choice_combo(ui, "playmodeaway", "When triggered again", away);
+                            choice_combo(ui, "playmode", "Play mode", mode);
+                        });
+                    });
+                    ui.add_space(2.0);
+                    if let (Some(_), Some(off)) = (smpte_k, smpte_offset) {
+                        smpte_offset_row(ui, off, smpte_fps, smpte_now);
+                    } else {
+                        param_row(
+                            ui,
+                            "Speed",
+                            speed,
+                            RowOpts {
+                                animate: true,
+                                hover: "Clip speed",
+                                ..Default::default()
+                            },
+                        );
+                        match sync {
+                            Length::Beats(sync) => beats_rows(ui, sync, file_s, bpm, clip_id),
+                            Length::Seconds(d) => duration_row(ui, file_s, d),
+                        }
                     }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        // Share the space right of the icons; long names end in "…".
-                        let w = ((ui.available_width() - 12.0) / 2.0 - 20.0).clamp(40.0, 130.0);
-                        ui.spacing_mut().combo_width = w;
-                        choice_combo(ui, "playmodeaway", "When triggered again", away);
-                        choice_combo(ui, "playmode", "Play mode", mode);
+                    if let Some(xf) = crossfade.filter(|_| {
+                        lavmfx_core::transport::PlayMode::from_option(&mode.value)
+                            == lavmfx_core::transport::PlayMode::LoopCrossfade
+                    }) {
+                        param_row(
+                            ui,
+                            "Crossfade",
+                            xf,
+                            RowOpts {
+                                hover: "Seconds at the loop point where the clip's end fades into its start \
+                                    (at most half the clip)",
+                                ..Default::default()
+                            },
+                        );
+                    }
+                    ui.horizontal(|ui| {
+                        ui.add_space(widgets::SUB_INDENT);
+                        let has_pb = pb.is_some();
+                        if ui
+                            .add_enabled(has_pb, egui::Button::new("|<").small())
+                            .on_hover_text("Restart")
+                            .clicked()
+                        {
+                            action = Some(ClipAction::Restart);
+                        }
+                        if ui
+                            .add_enabled(has_pb, egui::Button::new("< 1").small())
+                            .on_hover_text("Previous frame (Left)")
+                            .clicked()
+                        {
+                            action = Some(ClipAction::Step(-1));
+                        }
+                        if ui
+                            .add_enabled(has_pb, egui::Button::new("1 >").small())
+                            .on_hover_text("Next frame (Right)")
+                            .clicked()
+                        {
+                            action = Some(ClipAction::Step(1));
+                        }
+                        if ui
+                            .add_enabled(has_pb, egui::Button::new("Stop").small())
+                            .on_hover_text("Stop layer")
+                            .clicked()
+                        {
+                            action = Some(ClipAction::Stop);
+                        }
+                        if !live && !opening && ui.button("Trigger").clicked() {
+                            action = Some(ClipAction::Trigger);
+                        }
                     });
                 });
-                ui.add_space(2.0);
-                if let (Some(_), Some(off)) = (smpte_k, smpte_offset) {
-                    smpte_offset_row(ui, off, smpte_fps, smpte_now);
-                } else {
-                    param_row(
-                        ui,
-                        "Speed",
-                        speed,
-                        RowOpts {
-                            animate: true,
-                            hover: "Clip speed",
-                            ..Default::default()
-                        },
-                    );
-                    match sync {
-                        Length::Beats(sync) => beats_rows(ui, sync, file_s, bpm, clip_id),
-                        Length::Seconds(d) => duration_row(ui, file_s, d),
-                    }
+                // Transport type at the right of the section header.
+                let hr = open.header;
+                let mut tt = ui.new_child(
+                    egui::UiBuilder::new()
+                        .max_rect(egui::Rect::from_min_max(
+                            pos2(ui.max_rect().right() - 110.0, hr.top()),
+                            pos2(ui.max_rect().right(), hr.bottom()),
+                        ))
+                        .layout(egui::Layout::right_to_left(egui::Align::Center)),
+                );
+                tt.spacing_mut().combo_width = 100.0;
+                let mut choice = clip.transporttype.clone();
+                if choice_combo_with(
+                    &mut tt,
+                    ("transporttype", clip_id),
+                    "Transport type",
+                    &mut choice,
+                    |t| matches!(t, "Timeline" | "BPM Sync" | "SMPTE 1" | "SMPTE 2"),
+                ) {
+                    clip.set_transport_type(&mut self.comp.ids, choice.index.max(0) as usize, bpm);
                 }
-                if let Some(xf) = crossfade.filter(|_| {
-                    lavmfx_core::transport::PlayMode::from_option(&mode.value)
-                        == lavmfx_core::transport::PlayMode::LoopCrossfade
-                }) {
-                    param_row(
-                        ui,
-                        "Crossfade",
-                        xf,
-                        RowOpts {
-                            hover: "Seconds at the loop point where the clip's end fades into its start \
-                                    (at most half the clip)",
-                            ..Default::default()
-                        },
-                    );
-                }
-                ui.horizontal(|ui| {
-                    ui.add_space(widgets::SUB_INDENT);
-                    let has_pb = pb.is_some();
-                    if ui
-                        .add_enabled(has_pb, egui::Button::new("|<").small())
-                        .on_hover_text("Restart")
-                        .clicked()
-                    {
-                        action = Some(ClipAction::Restart);
-                    }
-                    if ui
-                        .add_enabled(has_pb, egui::Button::new("< 1").small())
-                        .on_hover_text("Previous frame (Left)")
-                        .clicked()
-                    {
-                        action = Some(ClipAction::Step(-1));
-                    }
-                    if ui
-                        .add_enabled(has_pb, egui::Button::new("1 >").small())
-                        .on_hover_text("Next frame (Right)")
-                        .clicked()
-                    {
-                        action = Some(ClipAction::Step(1));
-                    }
-                    if ui
-                        .add_enabled(has_pb, egui::Button::new("Stop").small())
-                        .on_hover_text("Stop layer")
-                        .clicked()
-                    {
-                        action = Some(ClipAction::Stop);
-                    }
-                    if !live && !opening && ui.button("Trigger").clicked() {
-                        action = Some(ClipAction::Trigger);
-                    }
-                });
             });
-            // Transport type at the right of the section header.
-            let hr = open.header;
-            let mut tt = ui.new_child(
-                egui::UiBuilder::new()
-                    .max_rect(egui::Rect::from_min_max(
-                        pos2(ui.max_rect().right() - 110.0, hr.top()),
-                        pos2(ui.max_rect().right(), hr.bottom()),
-                    ))
-                    .layout(egui::Layout::right_to_left(egui::Align::Center)),
-            );
-            tt.spacing_mut().combo_width = 100.0;
-            let mut choice = clip.transporttype.clone();
-            if choice_combo_with(
-                &mut tt,
-                ("transporttype", clip_id),
-                "Transport type",
-                &mut choice,
-                |t| matches!(t, "Timeline" | "BPM Sync" | "SMPTE 1" | "SMPTE 2"),
-            ) {
-                clip.set_transport_type(&mut self.comp.ids, choice.index.max(0) as usize, bpm);
+        }
+        let has_info = self.clip_target(li, live).is_some_and(|p| p.slot.clip == clip_id);
+        if has_info || self.comp.layers[li].clips[ci].video.is_some() {
+            srt.item(ui, "Video", |ui| {
+                section(ui, "Video", |ui| self.clip_video_rows(ui, (li, ci), live, thumb))
+            });
+        }
+        // What a clip without a plain file plays: one section, titled by its kind.
+        let source_title = self.comp.layers[li].clips[ci].source().and_then(source_section_title);
+        if let Some(title) = source_title {
+            srt.item_as(ui, "Source", &title, |ui| self.clip_source_rows(ui, (li, ci), live));
+        }
+        if self.comp.layers[li].clips[ci].video.is_some() {
+            srt.item(ui, "Transform", |ui| {
+                effects_ui::transform_block(ui, &mut self.comp, FxTarget::Clip(li, ci))
+            });
+            srt.item(ui, "Effects", |ui| {
+                effects_ui::effects_section(ui, &mut self.comp, FxTarget::Clip(li, ci))
+            });
+        }
+        if let Some(a) = self.comp.layers[li].clips[ci]
+            .audio
+            .as_mut()
+            .filter(|_| self.view.audio_controls)
+        {
+            let ids = &mut self.comp.ids;
+            srt.item(ui, "Audio", |ui| {
+                section(ui, "Audio", |ui| {
+                    widgets::audio_rows(ui, &mut a.track, true);
+                    audio_fx_ui::audio_fx_rows(ui, &mut a.track, ids, ("clip", li, ci));
+                })
+            });
+        }
+        srt.end(ui);
+
+        match action {
+            Some(ClipAction::Scrub(p, dragging)) => {
+                if let Some(pb) = self.clip_target(li, live) {
+                    pb.scrubbing = dragging;
+                    pb.scrub_to(p);
+                }
+            }
+            Some(ClipAction::Restart) => {
+                if let Some(pb) = self.clip_target(li, live) {
+                    pb.scrub_to(0.0);
+                    pb.played = 0.0;
+                }
+            }
+            Some(ClipAction::Step(n)) if live => self.step(li, n),
+            Some(ClipAction::Step(n)) => {
+                if let Some(t) = self.comp.layers[li].clips[ci].transport.as_mut() {
+                    transport_controls_mut(t).0.select(1); // pause
+                }
+                if let Some(pb) = self.preview.as_mut() {
+                    pb.settings.direction = lavmfx_core::transport::Direction::Pause;
+                    pb.step(n);
+                }
+            }
+            Some(ClipAction::Stop) if live => self.stop_layer(li),
+            Some(ClipAction::Stop) => self.stop_preview(),
+            Some(ClipAction::Trigger) if self.clip_panel_bin.is_some() => {
+                if let Some((_, t)) = &mut self.clip_panel_bin {
+                    *t = true;
+                }
+            }
+            Some(ClipAction::Trigger) => self.trigger(li, ci),
+            None => {
+                // Release after a timeline drag.
+                if let Some(pb) = self.clip_target(li, live)
+                    && pb.scrubbing
+                    && !ui.input(|i| i.pointer.primary_down())
+                {
+                    pb.scrubbing = false;
+                }
             }
         }
+    }
+
+    /// Clip panel › Video: file info, blend mode, picture size and opacity.
+    fn clip_video_rows(
+        &mut self,
+        ui: &mut egui::Ui,
+        (li, ci): (usize, usize),
+        live: bool,
+        thumb: Option<egui::TextureId>,
+    ) {
+        let clip_id = self.comp.layers[li].clips[ci].id;
         if let Some(pb) = self.clip_target(li, live).filter(|p| p.slot.clip == clip_id) {
             let preview = if live { "" } else { "preview · " };
             let text = match pb.info() {
@@ -3524,6 +3620,11 @@ impl LavmfxApp {
                 },
             );
         }
+    }
+
+    /// Clip panel › the source's own section (titled by [`source_section_title`]).
+    fn clip_source_rows(&mut self, ui: &mut egui::Ui, (li, ci): (usize, usize), live: bool) {
+        let clip_id = self.comp.layers[li].clips[ci].id;
         // Source (generator) clip: its params.
         let res = self.comp.resolution();
         let live_src = match self.comp.layers[li].clips[ci].source().cloned() {
@@ -3647,63 +3748,6 @@ impl LavmfxApp {
                     ui.label(RichText::new("ISF shader not installed (Preferences › Video).").weak());
                 } else if !lavmfx_core::sources::spec(&name).is_some_and(|s| s.is_rendered()) {
                     ui.label(RichText::new("Not rendered yet (needs slices / other layers).").weak());
-                }
-            }
-        }
-        if self.comp.layers[li].clips[ci].video.is_some() {
-            effects_ui::transform_block(ui, &mut self.comp, FxTarget::Clip(li, ci));
-            effects_ui::effects_section(ui, &mut self.comp, FxTarget::Clip(li, ci));
-        }
-        if let Some(a) = self.comp.layers[li].clips[ci]
-            .audio
-            .as_mut()
-            .filter(|_| self.view.audio_controls)
-        {
-            let ids = &mut self.comp.ids;
-            section(ui, "Audio", |ui| {
-                widgets::audio_rows(ui, &mut a.track, true);
-                audio_fx_ui::audio_fx_rows(ui, &mut a.track, ids, ("clip", li, ci));
-            });
-        }
-
-        match action {
-            Some(ClipAction::Scrub(p, dragging)) => {
-                if let Some(pb) = self.clip_target(li, live) {
-                    pb.scrubbing = dragging;
-                    pb.scrub_to(p);
-                }
-            }
-            Some(ClipAction::Restart) => {
-                if let Some(pb) = self.clip_target(li, live) {
-                    pb.scrub_to(0.0);
-                    pb.played = 0.0;
-                }
-            }
-            Some(ClipAction::Step(n)) if live => self.step(li, n),
-            Some(ClipAction::Step(n)) => {
-                if let Some(t) = self.comp.layers[li].clips[ci].transport.as_mut() {
-                    transport_controls_mut(t).0.select(1); // pause
-                }
-                if let Some(pb) = self.preview.as_mut() {
-                    pb.settings.direction = lavmfx_core::transport::Direction::Pause;
-                    pb.step(n);
-                }
-            }
-            Some(ClipAction::Stop) if live => self.stop_layer(li),
-            Some(ClipAction::Stop) => self.stop_preview(),
-            Some(ClipAction::Trigger) if self.clip_panel_bin.is_some() => {
-                if let Some((_, t)) = &mut self.clip_panel_bin {
-                    *t = true;
-                }
-            }
-            Some(ClipAction::Trigger) => self.trigger(li, ci),
-            None => {
-                // Release after a timeline drag.
-                if let Some(pb) = self.clip_target(li, live)
-                    && pb.scrubbing
-                    && !ui.input(|i| i.pointer.primary_down())
-                {
-                    pb.scrubbing = false;
                 }
             }
         }
@@ -4553,7 +4597,7 @@ impl LavmfxApp {
             ui.label(RichText::new("Name").weak());
             ui.text_edit_singleline(&mut self.comp.name.value);
         });
-        // Right-click a section's band to put it elsewhere (saved with the composition).
+        // Drag or right-click a section's band to put it elsewhere (saved with the composition).
         let mut srt = widgets::Sorted::begin(ui, "Composition");
         srt.item(ui, "Dashboard", |ui| {
             widgets::dashboard_section(ui, &mut self.comp.dashboard, &mut self.comp.ids, "comp", true)
@@ -4750,7 +4794,7 @@ impl LavmfxApp {
             ui.label(RichText::new("Name").weak());
             ui.text_edit_singleline(&mut g.name.value);
         });
-        // Right-click a section's band to put it elsewhere (saved with the composition).
+        // Drag or right-click a section's band to put it elsewhere (saved with the composition).
         let mut srt = widgets::Sorted::begin(ui, "Group");
         srt.item(ui, "Dashboard", |ui| {
             widgets::dashboard_section(ui, &mut g.dashboard, ids, ("group", g.id), true)
@@ -4932,7 +4976,7 @@ impl LavmfxApp {
             ui.label(RichText::new("Name").weak());
             ui.text_edit_singleline(&mut layer.name.value);
         });
-        // Right-click a section's band to put it elsewhere (saved with the composition).
+        // Drag or right-click a section's band to put it elsewhere (saved with the composition).
         let mut srt = widgets::Sorted::begin(ui, "Layer");
         srt.item(ui, "Dashboard", |ui| {
             widgets::dashboard_section(ui, &mut layer.dashboard, ids, ("layer", layer.id), true)
@@ -7089,6 +7133,24 @@ fn file_name(p: &Path) -> String {
     p.file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default()
+}
+
+/// Title of the Clip panel section a source gets (`None`: it has none).
+fn source_section_title(s: &lavmfx_core::sources::ClipSource) -> Option<String> {
+    use lavmfx_core::sources::ClipSource;
+    Some(match s {
+        ClipSource::Ndi(_) => "NDI".into(),
+        ClipSource::Share(_) => lavmfx_media::share::backend().into(),
+        ClipSource::Capture(_) => "Capture Device".into(),
+        ClipSource::Folder(_) => "Folder".into(),
+        ClipSource::Stack(_) => "Stack".into(),
+        ClipSource::Generator(name) => name
+            .strip_prefix(lavmfx_core::isf::PREFIX)
+            .or_else(|| name.strip_prefix(lavmfx_core::ffgl::PREFIX))
+            .unwrap_or(name)
+            .into(),
+        ClipSource::Effect => return None,
+    })
 }
 
 /// An animation or a signal sets this parameter.

@@ -247,9 +247,10 @@ Status words used below:
   Layer / Group panel shows the selected layer (group), or always the one
   picked there, so several layers can be edited side by side. Saved with
   the layout. *new*
-- **Sort panel sections**: right-click a grey section title in the Layer,
-  Group or Composition panel to move it up, down, to the top or bottom (or
-  reset the order). The order is saved with the composition. *new*
+- **Sort panel sections**: drag a grey section title in the Clip, Layer,
+  Group or Composition panel to another place (a line shows where it
+  lands), or right-click it to move it up, down, to the top or bottom, or
+  to reset the order. The order is saved with the composition. *new*
 - Themes: accent, background, panel and text colours, light or dark, and a
   UI scale. *stable*
 - Long labels end in "…" and show their full text on hover.
