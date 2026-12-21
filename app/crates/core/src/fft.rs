@@ -55,8 +55,8 @@ pub fn level_of_amplitude(a: f64) -> f32 {
     ((20.0 * a.log10() - DB_FLOOR) / -DB_FLOOR).clamp(0.0, 1.0) as f32
 }
 
-/// The L / M / H buttons.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// The Low / Mid / High tracks (the L / M / H buttons of an FFT drive).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Preset {
     Low,
     Mid,
@@ -65,16 +65,133 @@ pub enum Preset {
 
 impl Preset {
     pub const ALL: [(Preset, &'static str, &'static str); 3] = [
-        (Preset::Low, "L", "Low (20–240 Hz)"),
-        (Preset::Mid, "M", "Mid (240 Hz–3.8 kHz)"),
-        (Preset::High, "H", "High (3.8–20 kHz)"),
+        (Preset::Low, "L", "Low"),
+        (Preset::Mid, "M", "Mid"),
+        (Preset::High, "H", "High"),
     ];
+    /// The band an older version reads for this track (it had fixed ones).
     pub fn range(self) -> (f64, f64) {
         match self {
             Preset::Low => (0.0, 0.36),
             Preset::Mid => (0.36, 0.76),
             Preset::High => (0.76, 1.0),
         }
+    }
+}
+
+/// One track: a hump over the log frequency axis. Full strength over the
+/// middle half of its width, fading to nothing at its ends.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Track {
+    /// Middle, 0..1 on the axis.
+    pub centre: f64,
+    /// Whole width on the axis (it may reach past the axis' ends).
+    pub width: f64,
+}
+
+impl Track {
+    pub const WIDTH_MIN: f64 = 0.06;
+    pub const WIDTH_MAX: f64 = 1.2;
+
+    /// Strength 0..1 at position `x`.
+    pub fn weight(&self, x: f64) -> f64 {
+        let d = (x - self.centre).abs() / (self.width / 2.0).max(1e-6);
+        match d {
+            d if d <= 0.5 => 1.0,
+            d if d >= 1.0 => 0.0,
+            d => 0.5 * (1.0 + ((d - 0.5) * 2.0 * std::f64::consts::PI).cos()),
+        }
+    }
+
+    /// Its ends on the axis.
+    pub fn range(&self) -> (f64, f64) {
+        let at = |x: f64| x.clamp(0.0, 1.0);
+        (at(self.centre - self.width / 2.0), at(self.centre + self.width / 2.0))
+    }
+
+    /// Moved by `dx` along the axis and widened by `dw`.
+    pub fn moved(self, dx: f64, dw: f64) -> Self {
+        Self {
+            centre: (self.centre + dx).clamp(0.0, 1.0),
+            width: (self.width + dw).clamp(Self::WIDTH_MIN, Self::WIDTH_MAX),
+        }
+    }
+}
+
+/// The three tracks every FFT drive can follow (Preferences › Audio and the
+/// External FFT panel): moving one retunes everything that follows it.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Tracks {
+    pub low: Track,
+    pub mid: Track,
+    pub high: Track,
+}
+
+impl Default for Tracks {
+    fn default() -> Self {
+        let t = |centre, width| Track { centre, width };
+        Self {
+            low: t(0.12, 0.48),
+            mid: t(0.56, 0.48),
+            high: t(0.9, 0.48),
+        }
+    }
+}
+
+impl Tracks {
+    pub fn get(&self, p: Preset) -> &Track {
+        match p {
+            Preset::Low => &self.low,
+            Preset::Mid => &self.mid,
+            Preset::High => &self.high,
+        }
+    }
+
+    pub fn get_mut(&mut self, p: Preset) -> &mut Track {
+        match p {
+            Preset::Low => &mut self.low,
+            Preset::Mid => &mut self.mid,
+            Preset::High => &mut self.high,
+        }
+    }
+}
+
+/// Longest smoothing time constant (Smooth = 1).
+pub const SMOOTH_MAX_S: f64 = 2.0;
+
+/// Time constant of a Smooth setting 0..1 (quadratic, 0 = off).
+pub fn smooth_time(smooth: f64) -> f64 {
+    SMOOTH_MAX_S * smooth.clamp(0.0, 1.0).powi(2)
+}
+
+/// `prev` moved towards `target` over `dt` seconds: up and down alike, unlike
+/// Fall ([`FftBand::follow`]), which rises at once.
+pub fn smoothed(prev: f64, target: f64, smooth: f64, dt: f64) -> f64 {
+    let t = smooth_time(smooth);
+    if t <= 1e-6 {
+        return target;
+    }
+    prev + (target - prev) * (1.0 - (-dt.max(0.0) / t).exp())
+}
+
+/// Smooths whole spectra over time (the global Smooth), one state per source.
+#[derive(Debug, Default)]
+pub struct Smoother {
+    state: Vec<Spectrum>,
+}
+
+impl Smoother {
+    /// Source `k`'s spectrum this frame, smoothed.
+    pub fn step(&mut self, k: usize, s: &Spectrum, smooth: f64, dt: f64) -> Spectrum {
+        if self.state.len() <= k {
+            self.state.resize(k + 1, SILENT);
+        }
+        let st = &mut self.state[k];
+        for (a, b) in st.iter_mut().zip(s) {
+            *a = smoothed(f64::from(*a), f64::from(*b), smooth, dt) as f32;
+        }
+        *st
     }
 }
 
@@ -88,9 +205,14 @@ fn default_fall() -> f64 {
     0.3
 }
 
-/// Settings of an FFT drive: band range on the log axis, gain, fall.
+/// Settings of an FFT drive: a track or its own band range on the log axis,
+/// gain, smooth, fall.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct FftBand {
+    /// The track it follows; `None`: its own band, `lo`..`hi` (also every
+    /// drive saved before there were tracks).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub track: Option<Preset>,
     /// Band start, 0..1 on the log frequency axis.
     #[serde(default)]
     pub lo: f64,
@@ -103,6 +225,10 @@ pub struct FftBand {
     /// the full range (quadratic, so the low half of the knob stays snappy).
     #[serde(default = "default_fall")]
     pub fall: f64,
+    /// Evens out the level, up and down alike: 0 = off, 1 = a 2 s time
+    /// constant (quadratic). Comes before the fall.
+    #[serde(default)]
+    pub smooth: f64,
     /// Levels below this (0..1 of the meter) count as silence (ambient noise);
     /// what's above is stretched back to 0..1.
     #[serde(default)]
@@ -120,10 +246,12 @@ fn is_all(c: &u8) -> bool {
 impl Default for FftBand {
     fn default() -> Self {
         Self {
+            track: Some(Preset::Low),
             lo: 0.0,
             hi: default_hi(),
             gain: default_gain(),
             fall: default_fall(),
+            smooth: 0.0,
             threshold: 0.0,
             channel: 0,
         }
@@ -136,17 +264,38 @@ pub const FALL_MAX_S: f64 = 12.0;
 
 impl FftBand {
     pub fn set_preset(&mut self, p: Preset) {
+        self.track = Some(p);
         (self.lo, self.hi) = p.range();
     }
 
-    pub fn preset(&self) -> Option<Preset> {
-        Preset::ALL
-            .iter()
-            .map(|(p, _, _)| *p)
-            .find(|p| p.range() == (self.lo, self.hi))
+    /// Its own band instead of a track.
+    pub fn set_band(&mut self, lo: f64, hi: f64) {
+        self.track = None;
+        (self.lo, self.hi) = (lo.clamp(0.0, 1.0), hi.clamp(0.0, 1.0));
     }
 
-    /// Bands covered by the range (at least one).
+    /// Where it listens on the axis: its track's ends, or its own band.
+    pub fn range(&self, tracks: &Tracks) -> (f64, f64) {
+        match self.track {
+            Some(p) => tracks.get(p).range(),
+            None => (self.lo.min(self.hi), self.lo.max(self.hi)),
+        }
+    }
+
+    /// How much band `i` counts, 0..1.
+    pub fn weight(&self, i: usize, tracks: &Tracks) -> f64 {
+        let Some(p) = self.track else {
+            return f64::from(u8::from(self.bands().contains(&i)));
+        };
+        let t = tracks.get(p);
+        // A narrow track between two band middles still hears its own band.
+        if i == ((t.centre * BANDS as f64) as usize).min(BANDS - 1) {
+            return 1.0;
+        }
+        t.weight((i as f64 + 0.5) / BANDS as f64)
+    }
+
+    /// Bands covered by its own range (at least one).
     pub fn bands(&self) -> std::ops::Range<usize> {
         let (lo, hi) = (self.lo.min(self.hi), self.lo.max(self.hi));
         let a = ((lo * BANDS as f64).floor() as usize).min(BANDS - 1);
@@ -160,10 +309,15 @@ impl FftBand {
         ((v - t) / (1.0 - t)).max(0.0)
     }
 
-    /// Loudest band in the range, through the threshold, × gain, 0..1 (before fall).
-    pub fn level(&self, s: &Spectrum) -> f64 {
-        let peak = s[self.bands()].iter().copied().fold(0.0f32, f32::max) as f64;
-        (self.gate(peak) * self.gain).clamp(0.0, 1.0)
+    /// Loudest band it hears, through the threshold, × gain, 0..1 (before
+    /// smooth and fall).
+    pub fn level(&self, s: &Spectrum, tracks: &Tracks) -> f64 {
+        let peak = s
+            .iter()
+            .enumerate()
+            .map(|(i, v)| self.gate(f64::from(*v)) * self.weight(i, tracks))
+            .fold(0.0, f64::max);
+        (peak * self.gain).clamp(0.0, 1.0)
     }
 
     /// The spectrum this band reads: the mixed input, or its channel.
@@ -199,7 +353,7 @@ mod tests {
         assert!((freq_at(1.0) - 20_000.0).abs() < 1e-6);
         assert!((pos_of(freq_at(0.4)) - 0.4).abs() < 1e-12);
         let mut b = FftBand::default();
-        assert_eq!(b.preset(), Some(Preset::Low));
+        assert_eq!(b.track, Some(Preset::Low));
         assert!(freq_at(b.hi) > 200.0 && freq_at(b.hi) < 260.0);
         b.set_preset(Preset::High);
         assert_eq!(b.bands().end, BANDS);
@@ -209,17 +363,72 @@ mod tests {
     }
 
     #[test]
+    fn tracks_are_shared_humps() {
+        let mut tr = Tracks::default();
+        let mut b = FftBand::default();
+        let mut s = SILENT;
+        s[16] = 0.8; // about 620 Hz
+        assert_eq!(b.level(&s, &tr), 0.0, "Low doesn't hear it");
+        tr.low = tr.low.moved(0.4, 0.0);
+        assert!((b.level(&s, &tr) - 0.8).abs() < 1e-6, "Low moved there");
+        // Its own band ignores the tracks.
+        b.set_band(0.0, 0.2);
+        assert_eq!(b.level(&s, &tr), 0.0);
+        // Full in the middle half, fading, nothing past the ends.
+        let t = Track {
+            centre: 0.5,
+            width: 0.4,
+        };
+        assert_eq!((t.weight(0.59), t.weight(0.71)), (1.0, 0.0));
+        assert!((t.weight(0.65) - 0.5).abs() < 1e-9);
+        // The narrowest one still hears a band.
+        let m = tr.mid.moved(0.0, -9.0);
+        assert_eq!(m.width, Track::WIDTH_MIN);
+        tr.mid = m;
+        b.set_preset(Preset::Mid);
+        let mut s = SILENT;
+        s[(m.centre * BANDS as f64) as usize] = 0.7;
+        assert!((b.level(&s, &tr) - 0.7).abs() < 1e-6);
+        // Saved before tracks: keeps its band, exactly.
+        let old: FftBand = serde_json::from_str(r#"{"lo":0.0,"hi":0.36,"gain":1.0,"fall":0.3}"#).unwrap();
+        assert_eq!((old.track, old.smooth), (None, 0.0));
+        assert_eq!((old.weight(11, &tr), old.weight(12, &tr)), (1.0, 0.0));
+        let back: FftBand = serde_json::from_str(&serde_json::to_string(&b).unwrap()).unwrap();
+        assert_eq!(back, b);
+    }
+
+    #[test]
+    fn smooth_works_both_ways() {
+        // Off: at once. On: the same way up and down.
+        assert_eq!(smoothed(0.0, 1.0, 0.0, 0.01), 1.0);
+        let up = smoothed(0.0, 1.0, 0.5, 0.1);
+        let down = smoothed(1.0, 0.0, 0.5, 0.1);
+        assert!(up > 0.1 && up < 0.3, "{up}");
+        assert!((up + down - 1.0).abs() < 1e-9);
+        // The frame rate doesn't change it.
+        let two = smoothed(smoothed(0.0, 1.0, 0.5, 0.05), 1.0, 0.5, 0.05);
+        assert!((two - up).abs() < 1e-9);
+        let mut sm = Smoother::default();
+        let loud = [1.0; BANDS];
+        assert_eq!(sm.step(3, &loud, 0.0, 0.1), loud, "off");
+        let v = sm.step(3, &SILENT, 0.5, 0.1)[0];
+        assert!((f64::from(v) - down).abs() < 1e-6);
+        assert_eq!(sm.step(0, &SILENT, 0.5, 0.1), SILENT, "sources apart");
+    }
+
+    #[test]
     fn channel_picks_its_spectrum() {
+        let tr = Tracks::default();
         let mut mixed = SILENT;
         mixed[0] = 0.3;
         let mut ch = [SILENT; MAX_CHANNELS];
         ch[1][0] = 0.8;
         let mut b = FftBand::default();
-        assert_eq!(b.level(b.pick(&mixed, &ch)), mixed[0] as f64, "All reads the mix");
+        assert_eq!(b.level(b.pick(&mixed, &ch), &tr), mixed[0] as f64, "All reads the mix");
         b.channel = 2;
-        assert_eq!(b.level(b.pick(&mixed, &ch)), ch[1][0] as f64, "channel 2");
+        assert_eq!(b.level(b.pick(&mixed, &ch), &tr), ch[1][0] as f64, "channel 2");
         b.channel = 1;
-        assert_eq!(b.level(b.pick(&mixed, &ch)), 0.0, "silent channel");
+        assert_eq!(b.level(b.pick(&mixed, &ch), &tr), 0.0, "silent channel");
         b.channel = 200;
         assert_eq!(b.pick(&mixed, &ch), &SILENT, "out of range is silent");
         let json = serde_json::to_string(&FftBand::default()).unwrap();
@@ -230,13 +439,14 @@ mod tests {
 
     #[test]
     fn level_gain_and_fall() {
+        let tr = Tracks::default();
         let mut s = SILENT;
         s[2] = 0.5;
         s[30] = 0.9;
         let mut b = FftBand::default();
-        assert_eq!(b.level(&s), 0.5, "low band peak");
+        assert_eq!(b.level(&s, &tr), 0.5, "low band peak");
         b.gain = 4.0;
-        assert_eq!(b.level(&s), 1.0, "clamped");
+        assert_eq!(b.level(&s, &tr), 1.0, "clamped");
         b.fall = 0.0;
         assert_eq!(b.follow(1.0, 0.0, 0.01), 0.0, "instant fall");
         b.fall = 0.5; // 3 s over the full range
@@ -246,14 +456,14 @@ mod tests {
         // Threshold: noise below it reads 0, a full peak still reaches 1.
         b.gain = 1.0;
         b.threshold = 0.5;
-        assert_eq!(b.level(&s), 0.0, "0.5 at threshold 0.5");
+        assert_eq!(b.level(&s, &tr), 0.0, "0.5 at threshold 0.5");
         let g = gate_spectrum(&s, 0.5);
         assert_eq!((g[0], g[BANDS - 1]), (0.0, 0.0));
         assert_eq!(gate_spectrum(&s, 0.0), s);
         s[2] = 0.75;
-        assert!((b.level(&s) - 0.5).abs() < 1e-6);
+        assert!((b.level(&s, &tr) - 0.5).abs() < 1e-6);
         s[2] = 1.0;
-        assert_eq!(b.level(&s), 1.0);
+        assert_eq!(b.level(&s, &tr), 1.0);
         assert_eq!(b.follow(0.2, 0.7, 0.3), 0.7, "rises at once");
         assert_eq!(level_of_amplitude(1.0), 1.0);
         assert!((level_of_amplitude(0.001) - 0.0).abs() < 1e-6, "−60 dB");

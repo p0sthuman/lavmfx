@@ -789,8 +789,7 @@ fn import_drive(p: Node, r: &mut lavmfx_core::RangeParam) -> Option<lavmfx_core:
             .and_then(|fr| child(fr, "ValueRange", None))
             && let (Some(a), Some(b)) = (num::<f64>(vr, "min"), num::<f64>(vr, "max"))
         {
-            d.fft.lo = a.clamp(0.0, 1.0);
-            d.fft.hi = b.clamp(d.fft.lo, 1.0);
+            d.fft.set_band(a, b.max(a));
         }
         if let Some(db) = param_f64(f, "Gain") {
             d.fft.gain = 10f64.powf(db / 20.0).clamp(0.0, 4.0);

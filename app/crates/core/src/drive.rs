@@ -147,6 +147,12 @@ pub struct Drive {
     /// FFT sources: the spectrum read last frame (for the drive's display).
     #[serde(skip)]
     pub seen: Spectrum,
+    /// FFT sources: the tracks last frame (for the drive's display).
+    #[serde(skip)]
+    pub tracks: fft::Tracks,
+    /// FFT sources: the level after Smooth, before Fall.
+    #[serde(default, rename = "rt_level", skip_serializing_if = "crate::control::skip_runtime")]
+    level: f64,
     #[serde(default, rename = "rt_back", skip_serializing_if = "crate::control::skip_runtime")]
     back: bool,
     #[serde(default, rename = "rt_acc", skip_serializing_if = "crate::control::skip_runtime")]
@@ -180,6 +186,8 @@ pub struct Inputs<'a> {
     pub external: Spectrum,
     /// Audio input spectrum per channel (External FFT with a Channel).
     pub external_channels: fft::ChannelSpectra,
+    /// The Low / Mid / High tracks FFT drives follow.
+    pub fft_tracks: fft::Tracks,
     /// Composition audio spectrum.
     pub composition: Spectrum,
     /// Spectrum of the param's layer (the composition's above layer level).
@@ -218,6 +226,8 @@ impl Drive {
             fft: FftBand::default(),
             phase: 0.0,
             seen: fft::SILENT,
+            tracks: Default::default(),
+            level: 0.0,
             back: false,
             acc: 0.0,
             last_beats: None,
@@ -323,8 +333,10 @@ impl Drive {
                     Source::CompositionFft => i.composition,
                     _ => i.layer,
                 };
-                let target = self.fft.level(&self.seen);
-                self.phase = self.fft.follow(self.phase, target, i.dt);
+                self.tracks = i.fft_tracks;
+                let target = self.fft.level(&self.seen, &self.tracks);
+                self.level = fft::smoothed(self.level, target, self.fft.smooth, i.dt);
+                self.phase = self.fft.follow(self.phase, self.level, i.dt);
             }
         }
         Some(self.phase.clamp(0.0, 1.0))
@@ -581,6 +593,8 @@ pub struct DriveFrame<'a> {
     pub external: Spectrum,
     /// Audio input spectrum per channel.
     pub external_channels: fft::ChannelSpectra,
+    /// The Low / Mid / High tracks FFT drives follow.
+    pub fft_tracks: fft::Tracks,
     /// Composition audio spectrum.
     pub composition: Spectrum,
     /// Audio spectrum per layer (missing = silent).
@@ -605,6 +619,7 @@ impl Default for DriveFrame<'_> {
             transitions: Vec::new(),
             external: fft::SILENT,
             external_channels: [fft::SILENT; fft::MAX_CHANNELS],
+            fft_tracks: Default::default(),
             composition: fft::SILENT,
             layers: Vec::new(),
             beat: false,
@@ -651,6 +666,7 @@ impl Composition {
             crossfader: (self.crossfader.phase.value + 1.0) * 0.5,
             external: f.external,
             external_channels: f.external_channels,
+            fft_tracks: f.fft_tracks,
             beat: f.beat,
             signals: f.signals,
             taps: f.taps.filter(|t| !t.is_empty()),
@@ -994,7 +1010,7 @@ mod tests {
         // Serde keeps the band.
         let json = serde_json::to_string(&c).unwrap();
         let back: Composition = serde_json::from_str(&json).unwrap();
-        assert_eq!(back.master.drive.unwrap().fft.preset(), Some(fft::Preset::High));
+        assert_eq!(back.master.drive.unwrap().fft.track, Some(fft::Preset::High));
     }
 
     /// Grid clips and Media Bin clips (the bin's clip and the staged copy a
@@ -1070,6 +1086,32 @@ mod tests {
         }
         assert_eq!(c.master.value, 0.0, "back at the bottom");
         assert_eq!(Source::Beat.name(), "Beat");
+    }
+
+    #[test]
+    fn moving_a_track_retunes_its_followers() {
+        let mut c = Composition::new("t", 1, 1);
+        c.master.set_source(Source::ExternalFft);
+        c.master.drive.as_mut().unwrap().fft.fall = 0.0;
+        let mut f = DriveFrame {
+            dt: 0.1,
+            ..Default::default()
+        };
+        f.external[20] = 0.8;
+        c.drive(&f);
+        assert_eq!(c.master.value, 0.0, "Low is elsewhere");
+        f.fft_tracks.low.centre = 0.64;
+        c.drive(&f);
+        assert!((c.master.value - 0.8).abs() < 1e-6);
+        // Smooth: neither up nor down at once.
+        c.master.drive.as_mut().unwrap().fft.smooth = 0.5;
+        f.external[20] = 0.0;
+        c.drive(&f);
+        let v = c.master.value;
+        assert!(v > 0.4 && v < 0.8, "{v}");
+        f.external[20] = 1.0;
+        c.drive(&f);
+        assert!(c.master.value > v && c.master.value < 1.0);
     }
 
     #[test]
