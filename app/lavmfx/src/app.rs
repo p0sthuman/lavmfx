@@ -246,6 +246,10 @@ pub struct LavmfxApp {
     fft_external: lavmfx_core::fft::Spectrum,
     fft_channels: lavmfx_core::fft::ChannelSpectra,
     fft_smoother: lavmfx_core::fft::Smoother,
+    /// Parameters following each FFT track (Low, Mid, High) last frame.
+    fft_followers: [usize; 3],
+    /// The External FFT panel is in front in its panel group.
+    fft_panel_shown: bool,
     /// Pending Composition › Open… dialog.
     comp_picker: Option<mpsc::Receiver<Option<PathBuf>>>,
     /// Pending "Save As…" file dialog.
@@ -535,6 +539,8 @@ impl LavmfxApp {
             fft_external: lavmfx_core::fft::SILENT,
             fft_channels: [lavmfx_core::fft::SILENT; lavmfx_core::fft::MAX_CHANNELS],
             fft_smoother: Default::default(),
+            fft_followers: [0; 3],
+            fft_panel_shown: false,
             layer_rows: Vec::new(),
         };
         if let Some(l) = dock::load_current() {
@@ -1029,7 +1035,7 @@ impl LavmfxApp {
                         };
                     }
                     // Debug: `LAVMFX_SCREENSHOT_FFT=1` drives Layer 1 + comp Master by External FFT,
-                    // `=clip` by Layer / Composition FFT (clip audio).
+                    // `=clip` by Layer / Composition FFT (clip audio), `=tracks` / `=editor` below.
                     if let Some(v) = std::env::var_os("LAVMFX_SCREENSHOT_FFT") {
                         use lavmfx_core::drive::Source;
                         let (l, c) = if v == "clip" {
@@ -1046,6 +1052,26 @@ impl LavmfxApp {
                             }
                         }
                         dock::focus_tab(&mut app.dock, dock::Tab::ExternalFft);
+                        // `=tracks`: Layer 1 and Speed on Low, the composition's Master on a band of its
+                        // own, with the Signals list; `=editor`: FFT Low in the Signal
+                        // Editor, the panel closed.
+                        if v == "tracks" || v == "editor" {
+                            use lavmfx_core::{fft::Preset, signal::fft_id};
+                            let low = fft_id(Preset::Low);
+                            app.comp.layers[0].master.follow_signal(low);
+                            app.comp.speed.follow_signal(low);
+                            if let Some(d) = app.comp.master.drive.as_mut() {
+                                d.fft.channel = 0;
+                                d.fft.threshold = 0.3;
+                                d.fft.set_band(0.4, 0.6);
+                            }
+                            if v == "editor" {
+                                dock::toggle_tab(&mut app.dock, dock::Tab::ExternalFft);
+                            }
+                            dock::toggle_tab(&mut app.dock, dock::Tab::Signals);
+                            app.selected_signal = Some(low);
+                            dock::open_signal_editor(&mut app.dock);
+                        }
                     }
                     // Debug: `LAVMFX_SCREENSHOT_BPM=1` makes clip 1 a BPM Sync clip.
                     if std::env::var_os("LAVMFX_SCREENSHOT_BPM").is_some() {
@@ -1426,6 +1452,8 @@ impl LavmfxApp {
                 self.bin_run.clear();
                 self.tl_view.selected = None;
                 self.comp = c;
+                // Saved before the tracks belonged to the composition.
+                self.comp.fft_tracks.get_or_insert(self.prefs.audio.fft_tracks);
                 lavmfx_core::trigger::release_all();
                 self.restore_view = true;
                 self.history_job = None;
@@ -5734,6 +5762,9 @@ impl eframe::App for LavmfxApp {
             self.prefs_win.audio.status = self.audio.status();
             self.prefs_win.audio.out_status = self.audio.out_status();
             self.prefs_win.audio.spectrum = self.fft_external;
+            if std::mem::take(&mut self.prefs_win.audio.tune) {
+                self.show_external_fft();
+            }
         }
         if prefs::ffgl_rescan_wanted(false) {
             let _ = self.ffgl.reload(&self.prefs.folders.ffgl_plugins);
@@ -5838,6 +5869,9 @@ impl eframe::App for LavmfxApp {
             self.comp.signals.restart_all(self.clock.beats());
         }
         self.sync_layer_toggles();
+        let external = gate(&self.fft_external);
+        let levels = self.comp.fft_tracks.unwrap_or_default().levels(&external);
+        self.comp.signals.set_fft(levels);
         self.signal_frame = self.comp.signals.step(&lavmfx_core::signal::SignalCtx {
             dt: self.last_dt,
             beats: self.clock.beats(),
@@ -5850,13 +5884,14 @@ impl eframe::App for LavmfxApp {
         let mut wanted = self.comp.signals.param_sources();
         wanted.extend(self.sent_params());
         let taps = lavmfx_core::signal::Taps::new(wanted);
+        let followers = lavmfx_core::fft::Followers::default();
         self.comp.drive(&lavmfx_core::drive::DriveFrame {
             dt: self.last_dt,
             beats: self.clock.beats(),
             transitions,
-            external: gate(&self.fft_external),
+            external,
             external_channels: self.fft_channels.map(|s| gate(&s)),
-            fft_tracks: self.prefs.audio.fft_tracks,
+            fft_followers: Some(&followers),
             composition: gate(&fft_composition),
             layers: fft_layers.iter().map(gate).collect(),
             beat: self.beat_now,
@@ -5864,6 +5899,7 @@ impl eframe::App for LavmfxApp {
             taps: Some(&taps),
             staged_layers: self.staged_layers(),
         });
+        self.fft_followers = followers.counts();
         self.tapped = taps.into_values();
         prof::mark("drive");
         self.tick_senders();

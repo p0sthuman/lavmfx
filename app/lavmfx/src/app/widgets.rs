@@ -2149,35 +2149,42 @@ pub fn value_knob(ui: &mut egui::Ui, label: &str, v: &mut f64, range: (f64, f64)
     r
 }
 
-/// FFT drive (External / Composition / Layer FFT): L·M·H buttons to follow a
-/// track, the spectrum this param sees with what it listens to (dragging it
-/// gives the param a band of its own: edges, or inside to move and widen it),
-/// the output meter, Gain, Smooth, Fall and Thresh knobs.
+/// FFT drive (External / Composition / Layer FFT): what it listens to (a
+/// track, or a band of its own), the spectrum it sees with its output level,
+/// and how it reacts (Gain, Smooth, Fall). The spectrum is only a display
+/// while it follows a track, which is tuned in the External FFT panel; its
+/// own band is dragged there (edges, or inside to move and widen it) and has
+/// a threshold of its own.
 fn fft_controls(ui: &mut egui::Ui, d: &mut lavmfx_core::drive::Drive, pid: lavmfx_core::Id) {
     use lavmfx_core::fft::{self, GAIN_MAX, Preset};
     let pal = super::theme::cur();
     ui.vertical(|ui| {
         ui.spacing_mut().item_spacing.y = 2.0;
         let current = d.fft.track;
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
-            for (p, name, _) in Preset::ALL {
-                let on = current == Some(p);
-                let b =
-                    egui::Button::new(
-                        RichText::new(name)
-                            .small()
-                            .color(if on { pal.text_strong } else { pal.text }),
-                    )
+            let choice = |ui: &mut egui::Ui, name: &str, on: bool, hover: String| {
+                let text = RichText::new(name)
+                    .small()
+                    .color(if on { pal.text_strong } else { pal.text });
+                let b = egui::Button::new(text)
                     .fill(if on { pal.accent_dim } else { pal.button })
-                    .min_size(vec2(18.0, 16.0));
+                    .min_size(vec2(30.0, 16.0));
+                ui.add(b).on_hover_text(hover).clicked()
+            };
+            for (p, _, name) in Preset::ALL {
                 let hover = format!(
                     "Follow the track {}\nTune the tracks in View › Panels › External FFT",
                     super::fft_ui::describe(p, d.tracks.get(p))
                 );
-                if ui.add(b).on_hover_text(hover).clicked() {
+                if choice(ui, name, current == Some(p), hover) {
                     d.fft.set_preset(p);
                 }
+            }
+            let hover = "A band of this parameter's own: drag it on the spectrum. The tracks don't move it";
+            if choice(ui, "Own", current.is_none(), hover.into()) && current.is_some() {
+                let (lo, hi) = d.fft.range(&d.tracks);
+                d.fft.set_band(lo, hi);
             }
             if d.source == lavmfx_core::drive::Source::ExternalFft {
                 fft_channel_combo(ui, &mut d.fft.channel, pid);
@@ -2185,7 +2192,7 @@ fn fft_controls(ui: &mut egui::Ui, d: &mut lavmfx_core::drive::Drive, pid: lavmf
         });
         // Spectrum strip.
         let w = (ui.available_width() - 4.0).clamp(80.0, 200.0);
-        let (rect, _) = ui.allocate_exact_size(vec2(w, 34.0), egui::Sense::hover());
+        let (rect, strip) = ui.allocate_exact_size(vec2(w, 34.0), egui::Sense::hover());
         let painter = ui.painter_at(rect.expand(1.0));
         painter.rect_filled(rect, 2.0, pal.field);
         let x_of = |t: f64| rect.left() + t.clamp(0.0, 1.0) as f32 * rect.width();
@@ -2244,9 +2251,15 @@ fn fft_controls(ui: &mut egui::Ui, d: &mut lavmfx_core::drive::Drive, pid: lavmf
             [egui::pos2(band.left(), y), egui::pos2(band.right(), y)],
             (1.5, pal.text_strong),
         );
-        // Edges and body drag.
+        if let Some(p) = d.fft.track {
+            strip.on_hover_text(format!(
+                "Follows {}\nTune it in View › Panels › External FFT, or press Own for a band of this parameter's own",
+                super::fft_ui::describe(p, d.tracks.get(p))
+            ));
+        }
+        // Edges and body drag, for its own band.
         let span = rect.width() as f64;
-        for which in 0..3 {
+        for which in 0..if d.fft.track.is_none() { 3 } else { 0 } {
             let hit = match which {
                 0 => egui::Rect::from_center_size(egui::pos2(band.left(), rect.center().y), vec2(8.0, rect.height())),
                 1 => egui::Rect::from_center_size(egui::pos2(band.right(), rect.center().y), vec2(8.0, rect.height())),
@@ -2291,8 +2304,7 @@ fn fft_controls(ui: &mut egui::Ui, d: &mut lavmfx_core::drive::Drive, pid: lavmf
                 painter.line_segment([egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())], (1.5, col));
             }
             r.on_hover_text(format!(
-                "Band {:.0} Hz – {:.0} Hz (drag the edges, or the band: left / right moves it, up / down widens \
-                 it; it's then this parameter's own band)",
+                "Band {:.0} Hz – {:.0} Hz (drag the edges, or the band: left / right moves it, up / down widens it)",
                 fft::freq_at(lo),
                 fft::freq_at(hi)
             ));
@@ -2308,8 +2320,17 @@ fn fft_controls(ui: &mut egui::Ui, d: &mut lavmfx_core::drive::Drive, pid: lavmf
         "Fall: {:.2} s over the full range (jumps up at once; right = slower way down, longer tail)",
         d.fft.fall_time()
     ));
+    // On a track the global threshold does the job; one set here earlier
+    // stays in reach (and doesn't vanish under the pointer at 0).
+    let key = egui::Id::unique(("fft-own-thresh", pid));
+    let held = ui.data(|m| m.get_temp(key).unwrap_or(false)) && ui.input(|i| i.pointer.any_down());
+    let show = d.fft.track.is_none() || d.fft.threshold > 0.0 || held;
+    ui.data_mut(|m| m.insert_temp(key, show));
+    if !show {
+        return;
+    }
     value_knob(ui, "Thresh", &mut d.fft.threshold, (0.0, 0.95), 0.0).on_hover_text(format!(
-        "Threshold {:.0} dB: quieter sound (ambient noise) is ignored (dashed line on the meter)",
+        "Threshold {:.0} dB: quieter sound (ambient noise) is ignored (dashed line on the meter), on top of THRESH in the toolbar",
         lavmfx_core::fft::DB_FLOOR * (1.0 - d.fft.threshold)
     ));
 }

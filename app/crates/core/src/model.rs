@@ -66,6 +66,12 @@ pub struct Composition {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mixers: Vec<crate::mixer::Mixer>,
 
+    /// The Low / Mid / High tracks FFT drives follow (not part of the REST
+    /// schema). `None`: saved before they belonged to the composition; the
+    /// app then fills in the ones from its preferences.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fft_tracks: Option<crate::fft::Tracks>,
+
     /// Show timeline: media on tracks against show time (not part of the
     /// REST schema).
     #[serde(default, skip_serializing_if = "crate::timeline::Timeline::is_empty")]

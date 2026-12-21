@@ -505,7 +505,9 @@ fn tools() -> Vec<Tool> {
                 Formulas: + - * / % ^, comparisons, and / or / not, a ? b : c, min max avg clamp mix step pow \
                 abs sqrt sin cos tan exp log floor ceil round fract sign, pi, $BEATS, $TEMPO, other signals by \
                 name with spaces as _. A parameter with several signals follows the one that moved last \
-                (Last Changed, its own value included) unless combine says otherwise.",
+                (Last Changed, its own value included) unless combine says otherwise.\n\
+                FFT Low, FFT Mid and FFT High (type fft, always there) are the levels of the audio input's \
+                tracks: bind makes the parameter follow one (no combine / transform), formulas read fft_low….",
             read_only: false,
             schema: || {
                 let mut j = json!({ "type": "object", "required": ["action"], "properties": {

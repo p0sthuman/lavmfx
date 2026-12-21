@@ -87,6 +87,8 @@ pub struct Audio {
     /// threshold; each drive's own Smooth comes after it).
     pub fft_smooth: f64,
     /// The Low / Mid / High tracks FFT drives follow.
+    /// Where the tracks were kept before compositions had their own: only
+    /// read, to fill in those of a composition saved back then.
     pub fft_tracks: lavmfx_core::fft::Tracks,
     /// Fan Noise Reduction 0 (off) … 1: the input's steady noise floor (laptop
     /// fans) is learned per band and gated out of the External FFT.
@@ -537,6 +539,8 @@ pub struct AudioPage {
     pub spectrum: lavmfx_core::fft::Spectrum,
     /// Set by Refresh: the app retries opening the input.
     pub retry: bool,
+    /// The button to the External FFT panel was clicked.
+    pub tune: bool,
 }
 
 fn dmx_page(ui: &mut egui::Ui, d: &mut Dmx, page: &mut DmxPage) {
@@ -1690,16 +1694,24 @@ fn audio_page(ui: &mut egui::Ui, view: &mut AudioPage, a: &mut Audio) {
         "Plays clip audio. Clip audio also feeds the Composition / Layer FFT sources.",
     );
     heading(ui, "Audio Input and FFT");
-    if super::fft_ui::settings(ui, "prefs", &devs, a) {
+    if super::fft_ui::settings(ui, "prefs", &devs, a, false) {
         view.devices = None;
         view.retry = true;
     }
     ui.label(RichText::new(&view.status).small());
-    super::fft_ui::track_editor(ui, 110.0, &view.spectrum, a.fft_threshold, &mut a.fft_tracks);
-    super::fft_ui::axis(ui);
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 48.0), egui::Sense::hover());
+    super::fft_ui::spectrum(ui, rect, &view.spectrum, a.fft_threshold);
+    ui.ctx().request_repaint();
+    if ui
+        .button("Tune in the External FFT panel")
+        .on_hover_text("Low, Mid and High, Smooth and Fan noise; drag a track onto a parameter from there")
+        .clicked()
+    {
+        view.tune = true;
+    }
     note(
         ui,
-        "Parameters follow this input with the cogwheel › External FFT; Composition and Layer FFT follow clip audio. Low, Mid and High are the bands behind the L, M and H buttons: drag one left / right to tune it, up / down to make it wider or narrower. These are the same settings as in View › Panels › External FFT.",
+        "Gain and Threshold are the FFT GAIN and THRESH knobs in the toolbar. Composition and Layer FFT follow clip audio instead of this input.",
     );
     note(
         ui,

@@ -916,6 +916,7 @@ impl TabViewer for Viewer<'_> {
 /// Draw the dock filling `ui`.
 pub fn show(app: &mut LavmfxApp, ui: &mut Ui) {
     let mut dock = std::mem::replace(&mut app.dock, DockState::new(Vec::new()));
+    app.fft_panel_shown = is_visible(&dock, Tab::ExternalFft);
     let style = super::theme::dock_style(ui);
     let leaves = dock
         .iter_leaves()

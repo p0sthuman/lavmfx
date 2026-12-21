@@ -247,10 +247,7 @@ impl LavmfxApp {
                 if r.on_hover_text(format!("{} (click: External FFT panel)", self.audio.status()))
                     .clicked()
                 {
-                    if !dock::is_open(&self.dock, dock::Tab::ExternalFft) {
-                        dock::toggle_tab(&mut self.dock, dock::Tab::ExternalFft);
-                    }
-                    dock::focus_tab(&mut self.dock, dock::Tab::ExternalFft);
+                    self.show_external_fft();
                 }
                 let a = &mut self.prefs.audio;
                 let mut k = gain_to_knob(a.fft_gain);
@@ -273,13 +270,34 @@ impl LavmfxApp {
         });
     }
 
-    fn audio_input_off(&self) -> bool {
+    /// Bring the External FFT panel to the front, opening it if needed.
+    pub(super) fn show_external_fft(&mut self) {
+        if !dock::is_open(&self.dock, dock::Tab::ExternalFft) {
+            dock::toggle_tab(&mut self.dock, dock::Tab::ExternalFft);
+        }
+        dock::focus_tab(&mut self.dock, dock::Tab::ExternalFft);
+    }
+
+    /// Controls that follow each FFT track: parameters, and buttons and
+    /// switches linked to its signal.
+    pub(super) fn fft_used(&self) -> [usize; 3] {
+        let mut n = self.fft_followers;
+        for l in &self.comp.signal_links {
+            if let Some(p) = lavmfx_core::signal::fft_track(l.signal) {
+                n[p as usize] += 1;
+            }
+        }
+        n
+    }
+
+    pub(super) fn audio_input_off(&self) -> bool {
         self.prefs.audio.fft_input == 0
     }
 
-    /// External FFT panel: the input settings (as in Preferences › Audio) and
-    /// the spectrum with its Low / Mid / High tracks. Fits a tall, narrow dock
-    /// as well as a wide one.
+    /// External FFT panel: the Low / Mid / High tracks to drag onto
+    /// parameters, the spectrum to tune them on, and the input settings.
+    /// Fits a tall, narrow dock as well as a wide one. The Signal Editor
+    /// shows it too when an FFT track is selected and the panel isn't in view.
     pub(super) fn external_fft_panel(&mut self, ui: &mut egui::Ui) {
         let devs = self
             .prefs_win
@@ -300,10 +318,13 @@ impl LavmfxApp {
         } else {
             0.0
         };
-        let h = (ui.available_height() - fft_ui::AXIS_H - 2.0 * gap - strips - SETTINGS_H).max(90.0);
-        let a = &mut self.prefs.audio;
-        let thr = a.fft_threshold;
-        fft_ui::track_editor(ui, h, &self.fft_external, thr, &mut a.fft_tracks);
+        let h = (ui.available_height() - fft_ui::AXIS_H - fft_ui::CHIPS_H - 3.0 * gap - strips - SETTINGS_H).max(90.0);
+        let thr = self.prefs.audio.fft_threshold;
+        let levels = lavmfx_core::fft::Preset::ALL
+            .map(|(p, _, _)| self.comp.signals.output(lavmfx_core::signal::fft_id(p)).unwrap_or(0.0));
+        fft_ui::track_chips(ui, levels, self.fft_used());
+        let tracks = self.comp.fft_tracks.get_or_insert_default();
+        fft_ui::track_editor(ui, h, &self.fft_external, thr, tracks);
         fft_ui::axis(ui);
         if chans > 0 {
             ui.add_space(4.0);
@@ -327,7 +348,7 @@ impl LavmfxApp {
         }
         ui.add_space(4.0);
         let a = &mut self.prefs.audio;
-        if fft_ui::settings(ui, "panel", &devs, a) {
+        if fft_ui::settings(ui, "panel", &devs, a, true) {
             self.prefs_win.audio.devices = None;
             self.prefs_win.audio.retry = true;
         }

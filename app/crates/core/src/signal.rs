@@ -28,6 +28,11 @@
 //! buttons, XY pads…); each value of a control is a signal of its own, and
 //! a control may carry a formula too.
 //!
+//! The FFT tracks ([`fft_id`]) are signals too, "FFT Low", "FFT Mid" and
+//! "FFT High", without a node: formulas, links and senders read them like
+//! any other. A parameter follows one through its External FFT drive
+//! ([`crate::RangeParam::follow_signal`]), so there is one way to do it.
+//!
 //! Formula nodes ([`NodeKind::Expr`], language in [`expr`]) read other
 //! signals by name. Each frame they are evaluated after the nodes they read;
 //! a formula that reads itself through others (a cycle), or names a signal
@@ -49,6 +54,7 @@ use serde::{Deserialize, Serialize};
 use self::expr::{Env, ExprError, Program};
 
 use crate::control::{norm, skip_runtime};
+use crate::fft::Preset;
 use crate::id::{Id, IdGen};
 use crate::param::RangeParam;
 
@@ -59,6 +65,33 @@ use crate::param::RangeParam;
 #[serde(transparent)]
 pub struct Signals {
     pub nodes: Vec<SignalNode>,
+    /// The FFT tracks' levels this frame.
+    #[serde(skip)]
+    fft: FftLevels,
+}
+
+/// Runtime state: never part of equality.
+#[derive(Debug, Clone, Copy, Default)]
+struct FftLevels([f64; 3]);
+
+impl PartialEq for FftLevels {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+/// Names of the FFT track signals, in [`Preset::ALL`] order.
+const FFT_NAMES: [&str; 3] = ["FFT Low", "FFT Mid", "FFT High"];
+
+/// The signal of FFT track `p`: always there, in every composition, under
+/// an id no [`IdGen`] hands out.
+pub fn fft_id(p: Preset) -> Id {
+    -1 - p as Id
+}
+
+/// The FFT track signal `id` stands for.
+pub fn fft_track(id: Id) -> Option<Preset> {
+    Preset::ALL.map(|(p, _, _)| p).into_iter().find(|p| fft_id(*p) == id)
 }
 
 /// One producer.
@@ -95,6 +128,8 @@ enum Sub {
     Track(usize),
     /// Panel control, and which of its values.
     Control(usize, usize),
+    /// FFT track; it has no node.
+    Fft(usize),
 }
 
 impl NodeRuntime {
@@ -342,6 +377,11 @@ impl Signals {
         self.nodes.iter_mut().find(|n| n.id == id)
     }
 
+    /// The FFT tracks' levels, before [`step`](Self::step) each frame.
+    pub fn set_fft(&mut self, levels: [f64; 3]) {
+        self.fft = FftLevels(levels);
+    }
+
     /// The node called `name` (case, spaces and `_` ignored).
     pub fn by_name(&self, name: &str) -> Option<&SignalNode> {
         let n = norm(name);
@@ -377,12 +417,14 @@ impl Signals {
                 _ => {}
             }
         }
+        // Last: a signal of an older file with such a name comes first.
+        v.extend(Preset::ALL.map(|(p, _, _)| (fft_id(p), FFT_NAMES[p as usize].into(), None)));
         v
     }
 
     /// Every signal with this frame's output, in panel order (a
-    /// sequencer's tracks and a panel's controls right after it). Panels
-    /// themselves have no output and aren't listed.
+    /// sequencer's tracks and a panel's controls right after it), then the
+    /// FFT tracks. Panels themselves have no output and aren't listed.
     pub fn outputs(&self) -> Vec<Output> {
         let mut v = Vec::new();
         for n in &self.nodes {
@@ -415,12 +457,22 @@ impl Signals {
                 }));
             }
         }
+        v.extend(Preset::ALL.map(|(p, _, _)| Output {
+            id: fft_id(p),
+            name: FFT_NAMES[p as usize].into(),
+            out: self.fft.0[p as usize],
+            colour: None,
+            parent: None,
+        }));
         v
     }
 
     /// This frame's output of signal `id` (None for panels: only their
     /// controls are signals).
     pub fn output(&self, id: Id) -> Option<f64> {
+        if let Some(p) = fft_track(id) {
+            return Some(self.fft.0[p as usize]);
+        }
         if let Some(n) = self.node(id) {
             return (!matches!(n.kind, NodeKind::Panel(_))).then_some(n.out);
         }
@@ -1037,6 +1089,7 @@ impl Signals {
                 }
             }
         }
+        values.extend(Preset::ALL.map(|(p, _, _)| (fft_id(p), self.fft.0[p as usize])));
         values.sort_unstable_by_key(|(i, _)| *i);
         colours.sort_unstable_by_key(|(i, _)| *i);
         SignalFrame { values, colours }
@@ -1049,6 +1102,9 @@ impl Signals {
         };
         let read = |d: &Option<Dep>| {
             let Some((j, sub)) = *d else { return 0.0 };
+            if let Sub::Fft(k) = sub {
+                return self.fft.0[k];
+            }
             match (&self.nodes[j].kind, sub) {
                 (_, Sub::Node) => self.nodes[j].out,
                 (NodeKind::Sequencer(q), Sub::Track(t)) => q.tracks.get(t).map_or(0.0, |t| t.out),
@@ -1073,6 +1129,9 @@ impl Signals {
     /// Compile changed formulas and find the signals they read.
     fn resolve(&mut self) {
         let mut index: std::collections::HashMap<String, Dep> = Default::default();
+        for (k, name) in FFT_NAMES.iter().enumerate() {
+            index.insert(norm(name), (0, Sub::Fft(k)));
+        }
         for (i, n) in self.nodes.iter().enumerate() {
             match &n.kind {
                 // A panel has no value of its own.
@@ -1158,17 +1217,19 @@ impl Signals {
                 units.extend((0..p.controls.len()).map(|k| (i, Some(k))));
             }
         }
+        // FFT tracks come before everything: nothing to wait for.
         let unit = |d: &Dep| match d.1 {
-            Sub::Control(c, _) => first[d.0] + 1 + c,
-            _ => first[d.0],
+            Sub::Fft(_) => None,
+            Sub::Control(c, _) => Some(first[d.0] + 1 + c),
+            _ => Some(first[d.0]),
         };
         let deps: Vec<Vec<usize>> = units
             .iter()
             .map(|&(i, k)| match (&self.nodes[i].kind, k) {
                 (NodeKind::Panel(p), Some(k)) => std::iter::once(first[i])
-                    .chain(p.controls[k].rt.deps.iter().flatten().map(unit))
+                    .chain(p.controls[k].rt.deps.iter().flatten().filter_map(unit))
                     .collect(),
-                _ => self.nodes[i].rt.deps.iter().flatten().map(unit).collect(),
+                _ => self.nodes[i].rt.deps.iter().flatten().filter_map(unit).collect(),
             })
             .collect();
         let mut w = Walk {
@@ -1307,6 +1368,48 @@ mod tests {
         assert!(!s.has_speed(track), "a manual sequencer has none");
     }
 
+    /// The FFT tracks are signals without a node; a parameter follows one
+    /// through its External FFT drive, whichever way it was connected.
+    #[test]
+    fn fft_tracks_are_signals() {
+        let mut c = crate::Composition::new("T", 1, 1);
+        let [low, _, high] = Preset::ALL.map(|(p, _, _)| fft_id(p));
+        assert_eq!(
+            (fft_track(low), fft_track(0), fft_track(1)),
+            (Some(Preset::Low), None, None)
+        );
+        assert_eq!(c.signals.id_by_name("fft_low"), Some(low));
+        let f = c.signals.add(
+            &mut c.ids,
+            NodeKind::Expr {
+                formula: "fft_low * 2".into(),
+            },
+        );
+        assert_eq!(c.signals.rename(f, "FFT High"), Err(NameError::Taken));
+        let before = c.signals.clone();
+        c.signals.set_fft([0.25, 0.0, 0.75]);
+        assert_eq!(c.signals, before, "a level isn't an edit");
+        let fr = c.signals.step(&SignalCtx::default());
+        assert_eq!((fr.get(high), fr.get(f)), (Some(0.75), Some(0.5)));
+        assert_eq!(c.signals.output(high), Some(0.75));
+        let saved = serde_json::to_value(&c.signals).unwrap();
+        assert_eq!(saved.as_array().map(Vec::len), Some(1), "only the formula is saved");
+
+        let m = &mut c.layers[0].master;
+        assert!(m.follow_signal(high));
+        assert!(!m.follow_signal(high), "it does already");
+        assert_eq!((m.followed_track(), m.inputs.is_none()), (Some(Preset::High), true));
+        m.drive.as_mut().unwrap().fft.gain = 2.0;
+        assert!(m.follow_signal(low));
+        assert_eq!(m.drive.as_ref().unwrap().fft.gain, 2.0, "its settings stay");
+        let n = crate::fft::Followers::default();
+        c.drive(&crate::drive::DriveFrame {
+            fft_followers: Some(&n),
+            ..Default::default()
+        });
+        assert_eq!(n.counts(), [1, 0, 0]);
+    }
+
     #[test]
     fn add_names_and_step() {
         let mut ids = IdGen::new();
@@ -1316,7 +1419,7 @@ mod tests {
         assert_eq!(s.node(a).unwrap().name, "Value 1");
         assert_eq!(s.node(b).unwrap().name, "Value 2");
         let f = s.step(&SignalCtx::default());
-        assert_eq!(f.len(), 2);
+        assert_eq!(f.len(), 2 + 3, "and the FFT tracks");
         assert_eq!(f.get(a), Some(0.25));
         assert_eq!(f.get(b), Some(0.75));
         assert_eq!(f.get(999), None);
@@ -1700,7 +1803,7 @@ mod tests {
         assert_eq!(c.layers[0].master.value, 0.4, "bound to the track");
         let outs = c.signals.outputs();
         let names: Vec<&str> = outs.iter().map(|o| o.name.as_str()).collect();
-        assert_eq!(names, ["Sequencer 1", "Kick", "Track 2", "Value 1", "Formula 1"]);
+        assert_eq!(names[..5], ["Sequencer 1", "Kick", "Track 2", "Value 1", "Formula 1"]);
         assert_eq!(outs[1].parent, Some(q));
         // Removing a track: formulas reading it report it.
         assert!(c.signals.remove(t2));

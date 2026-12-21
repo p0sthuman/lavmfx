@@ -154,10 +154,13 @@ Status words used below:
   that takes a drop is outlined while you drag; right-click unlinks. *new*
 - **BPM Rate** drive: the value follows the tempo between a minimum and a
   maximum BPM. *new*
-- **Low / Mid / High tracks** on the spectrum (External FFT panel, Preferences ›
-  Audio): drag one left / right for its frequency, up / down for its width;
-  every parameter set to L, M or H follows it. **Smooth** evens out the level
-  both ways, Fall slows only the way down. *new*
+- **Low / Mid / High tracks** on the spectrum (External FFT panel): drag one
+  left / right for its frequency, up / down for its width. Drag its handle
+  (≡) onto any slider, button or clip and it follows the track; the tracks are
+  also signals (FFT Low, FFT Mid, FFT High) in the Signals list and in
+  formulas. Under a parameter: Low, Mid, High, or a band of its own, with
+  Gain, **Smooth** (evens out the level both ways) and Fall (slows only the
+  way down). The tracks are saved with the composition. *new*
 - FFT from an audio input, from clips, from a layer or from the composition,
   with gain and fan-noise reduction. *stable*
 - **Per-channel FFT**: each input channel is analysed on its own, and a

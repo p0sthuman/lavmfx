@@ -1,6 +1,6 @@
 //! Audio analysis: the spectrum with its Low / Mid / High tracks and the FFT
-//! input settings, the same ones in the External FFT panel and in
-//! Preferences › Audio.
+//! input settings. The External FFT panel has them all; Preferences › Audio
+//! picks the input and its level.
 
 use eframe::egui::{self, Color32, RichText, pos2, vec2};
 use lavmfx_core::fft::{self, FftBand, Preset, Spectrum, Track, Tracks};
@@ -228,6 +228,72 @@ pub fn track_editor(ui: &mut egui::Ui, height: f32, s: &Spectrum, thr: f64, trac
     ui.ctx().request_repaint();
 }
 
+/// Height of the [`track_chips`] row.
+pub const CHIPS_H: f32 = 26.0;
+
+/// The tracks as chips to drag onto parameters, each with its level now and
+/// how many parameters and buttons follow it (`used`).
+pub fn track_chips(ui: &mut egui::Ui, levels: [f64; 3], used: [usize; 3]) {
+    let pal = theme::pal(ui);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        let w = ((ui.available_width() - 8.0) / 3.0).clamp(54.0, 150.0);
+        for (k, (p, _, name)) in Preset::ALL.into_iter().enumerate() {
+            let id = lavmfx_core::signal::fft_id(p);
+            let r = ui
+                .dnd_drag_source(
+                    egui::Id::unique(("fft-chip", id)),
+                    super::signals_ui::SignalDrag(id),
+                    |ui| {
+                        let (rect, _) = ui.allocate_exact_size(vec2(w, CHIPS_H), egui::Sense::hover());
+                        let q = ui.painter();
+                        q.rect_filled(rect, 4.0, pal.button);
+                        // The level, along the bottom.
+                        let bar = rect.shrink2(vec2(4.0, 0.0));
+                        let x = bar.left() + levels[k].clamp(0.0, 1.0) as f32 * bar.width();
+                        q.rect_filled(
+                            egui::Rect::from_min_max(
+                                pos2(bar.left(), rect.bottom() - 4.0),
+                                pos2(x, rect.bottom() - 1.0),
+                            ),
+                            1.0,
+                            pal.accent,
+                        );
+                        super::signals_ui::grip(q, rect.left_center() + vec2(13.0, -1.0), pal.accent);
+                        q.text(
+                            rect.left_center() + vec2(25.0, -1.0),
+                            egui::Align2::LEFT_CENTER,
+                            name,
+                            egui::FontId::proportional(13.0),
+                            pal.text_strong,
+                        );
+                        if used[k] > 0 {
+                            q.text(
+                                rect.right_center() + vec2(-6.0, -1.0),
+                                egui::Align2::RIGHT_CENTER,
+                                used[k],
+                                egui::FontId::proportional(11.0),
+                                pal.text_weak,
+                            );
+                        }
+                    },
+                )
+                .response
+                .on_hover_text(format!(
+                    "Drag onto any slider, button, clip or parameter: it follows {name}\n{}",
+                    match used[k] {
+                        0 => "Nothing follows it yet".to_owned(),
+                        1 => "1 control follows it".to_owned(),
+                        n => format!("{n} controls follow it"),
+                    }
+                ));
+            if r.dragged() {
+                super::effects_ui::drag_label(ui.ctx(), &format!("FFT {name}"));
+            }
+        }
+    });
+}
+
 /// Leading number of `t` ("2.5×", "-42 dB").
 fn number(t: &str) -> Option<f64> {
     let t = t.trim().replace(',', ".");
@@ -268,8 +334,14 @@ impl Setting {
 }
 
 /// The FFT input settings as rows: input device, channel, gain, threshold,
-/// smooth, fan noise. True when Refresh was clicked.
-pub fn settings(ui: &mut egui::Ui, salt: &str, devs: &lavmfx_audio::Devices, a: &mut prefs::Audio) -> bool {
+/// and with `tuning` smooth and fan noise. True when Refresh was clicked.
+pub fn settings(
+    ui: &mut egui::Ui,
+    salt: &str,
+    devs: &lavmfx_audio::Devices,
+    a: &mut prefs::Audio,
+    tuning: bool,
+) -> bool {
     let mut refresh = false;
     let width = ui.available_width();
     egui::Grid::new(("fft-settings", salt))
@@ -326,8 +398,11 @@ pub fn settings(ui: &mut egui::Ui, salt: &str, devs: &lavmfx_audio::Devices, a: 
                 &mut a.fft_threshold,
                 0.0,
                 Setting::Threshold,
-                "Quieter sound (ambient noise) is ignored by every FFT-driven parameter; its own Thresh adds to it",
+                "Quieter sound (ambient noise) is ignored by every FFT-driven parameter; the same knob as THRESH in the toolbar",
             );
+            if !tuning {
+                return;
+            }
             row(
                 ui,
                 "Smooth",

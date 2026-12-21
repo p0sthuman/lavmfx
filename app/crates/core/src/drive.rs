@@ -188,6 +188,8 @@ pub struct Inputs<'a> {
     pub external_channels: fft::ChannelSpectra,
     /// The Low / Mid / High tracks FFT drives follow.
     pub fft_tracks: fft::Tracks,
+    /// Counts the parameters that follow each track.
+    pub fft_followers: Option<&'a fft::Followers>,
     /// Composition audio spectrum.
     pub composition: Spectrum,
     /// Spectrum of the param's layer (the composition's above layer level).
@@ -334,6 +336,9 @@ impl Drive {
                     _ => i.layer,
                 };
                 self.tracks = i.fft_tracks;
+                if let (Some(n), Some(p)) = (i.fft_followers, self.fft.track) {
+                    n.note(p);
+                }
                 let target = self.fft.level(&self.seen, &self.tracks);
                 self.level = fft::smoothed(self.level, target, self.fft.smooth, i.dt);
                 self.phase = self.fft.follow(self.phase, self.level, i.dt);
@@ -377,6 +382,39 @@ impl RangeParam {
                 d.restart();
             }
         }
+    }
+
+    /// Follow FFT track `t` of the audio input: an External FFT drive, as
+    /// picked in the cogwheel menu. One that's there already keeps its
+    /// other settings.
+    pub fn follow_track(&mut self, t: fft::Preset) {
+        if self.drive.as_ref().is_none_or(|d| d.source != Source::ExternalFft) {
+            self.set_source(Source::ExternalFft);
+        }
+        if let Some(d) = &mut self.drive {
+            d.fft.set_preset(t);
+        }
+    }
+
+    /// The FFT track of the audio input it follows.
+    pub fn followed_track(&self) -> Option<fft::Preset> {
+        let d = self.drive.as_ref()?;
+        (d.source == Source::ExternalFft).then_some(d.fft.track).flatten()
+    }
+
+    /// Follow signal `id`: an FFT track through an External FFT drive, any
+    /// other as a bound input. False if it did already, or is this
+    /// parameter's own.
+    pub fn follow_signal(&mut self, id: crate::Id) -> bool {
+        if self.id == id {
+            return false;
+        }
+        if let Some(t) = crate::signal::fft_track(id) {
+            let new = self.followed_track() != Some(t);
+            self.follow_track(t);
+            return new;
+        }
+        self.inputs.get_or_insert_with(Default::default).bind(id)
     }
 
     /// Apply the drive, then the bound inputs, for this frame.
@@ -593,8 +631,8 @@ pub struct DriveFrame<'a> {
     pub external: Spectrum,
     /// Audio input spectrum per channel.
     pub external_channels: fft::ChannelSpectra,
-    /// The Low / Mid / High tracks FFT drives follow.
-    pub fft_tracks: fft::Tracks,
+    /// Counts the parameters that follow each FFT track.
+    pub fft_followers: Option<&'a fft::Followers>,
     /// Composition audio spectrum.
     pub composition: Spectrum,
     /// Audio spectrum per layer (missing = silent).
@@ -619,7 +657,7 @@ impl Default for DriveFrame<'_> {
             transitions: Vec::new(),
             external: fft::SILENT,
             external_channels: [fft::SILENT; fft::MAX_CHANNELS],
-            fft_tracks: Default::default(),
+            fft_followers: None,
             composition: fft::SILENT,
             layers: Vec::new(),
             beat: false,
@@ -666,7 +704,8 @@ impl Composition {
             crossfader: (self.crossfader.phase.value + 1.0) * 0.5,
             external: f.external,
             external_channels: f.external_channels,
-            fft_tracks: f.fft_tracks,
+            fft_tracks: self.fft_tracks.unwrap_or_default(),
+            fft_followers: f.fft_followers,
             beat: f.beat,
             signals: f.signals,
             taps: f.taps.filter(|t| !t.is_empty()),
@@ -758,7 +797,12 @@ impl Composition {
         for (k, c) in self.timeline.staged.iter_mut().enumerate() {
             let li = layer_of_staged(k);
             staged_ids.push((c.id, li));
-            drive_clip(c, &li.map_or(base, on_layer));
+            // A copy of a clip counted elsewhere (its bin, its deck).
+            let i = Inputs {
+                fft_followers: None,
+                ..li.map_or(base, on_layer)
+            };
+            drive_clip(c, &i);
         }
         for b in &mut self.bins {
             for c in b.pages.iter_mut().flat_map(|p| &mut p.clips) {
@@ -1100,7 +1144,7 @@ mod tests {
         f.external[20] = 0.8;
         c.drive(&f);
         assert_eq!(c.master.value, 0.0, "Low is elsewhere");
-        f.fft_tracks.low.centre = 0.64;
+        c.fft_tracks.get_or_insert_default().low.centre = 0.64;
         c.drive(&f);
         assert!((c.master.value - 0.8).abs() < 1e-6);
         // Smooth: neither up nor down at once.

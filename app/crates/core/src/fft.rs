@@ -118,8 +118,9 @@ impl Track {
     }
 }
 
-/// The three tracks every FFT drive can follow (Preferences › Audio and the
-/// External FFT panel): moving one retunes everything that follows it.
+/// The three tracks every FFT drive can follow (External FFT panel), saved
+/// with the composition ([`crate::Composition::fft_tracks`]): moving one
+/// retunes everything that follows it.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Tracks {
@@ -148,12 +149,38 @@ impl Tracks {
         }
     }
 
+    /// What each track hears in `s`, as a drive with plain settings reads it
+    /// (in [`Preset::ALL`] order).
+    pub fn levels(&self, s: &Spectrum) -> [f64; 3] {
+        Preset::ALL.map(|(p, _, _)| {
+            let mut b = FftBand::default();
+            b.set_preset(p);
+            b.level(s, self)
+        })
+    }
+
     pub fn get_mut(&mut self, p: Preset) -> &mut Track {
         match p {
             Preset::Low => &mut self.low,
             Preset::Mid => &mut self.mid,
             Preset::High => &mut self.high,
         }
+    }
+}
+
+/// How many parameters follow each track, counted while they're driven.
+#[derive(Debug, Default)]
+pub struct Followers([std::cell::Cell<usize>; 3]);
+
+impl Followers {
+    pub fn note(&self, p: Preset) {
+        let c = &self.0[p as usize];
+        c.set(c.get() + 1);
+    }
+
+    /// In [`Preset::ALL`] order.
+    pub fn counts(&self) -> [usize; 3] {
+        [0, 1, 2].map(|k| self.0[k].get())
     }
 }
 

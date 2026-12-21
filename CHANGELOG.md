@@ -28,8 +28,10 @@ yourself, and a Media Bin next to the clip grid.
   them.
 - **Soft takeover** for MIDI, DMX and gamepad faders (Pickup or Fade).
 - **Snap marks** on sliders, and clips or columns picked by a fader.
-- **Low / Mid / High tracks** on the spectrum that parameters follow, and
-  **Smooth** next to Fall.
+- **Low / Mid / High tracks** on the spectrum, saved with the composition.
+  Drag one from the External FFT panel or the Signals list onto a parameter,
+  button or clip; formulas can use them too. Parameters can also have a band
+  of their own, and **Smooth** next to Fall.
 - **Color LUT** effect for `.cube` files.
 - **Control Monitor**: incoming and outgoing messages, every mapping, and
   every OSC / REST address.
@@ -45,6 +47,8 @@ yourself, and a Media Bin next to the clip grid.
 - Parameter cues keep the effect chain of the composition, group or layer
   whose effects they changed.
 - RESYNC also restarts LFOs and timed sequencers.
+- Preferences › Audio picks the FFT input and its level; the tuning is in the
+  External FFT panel.
 
 ## 0.3.6 (pre-release)
 

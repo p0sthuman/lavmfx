@@ -120,15 +120,6 @@ pub(super) fn dragging(ctx: &egui::Context) -> bool {
     egui::DragAndDrop::has_payload_of_type::<SignalDrag>(ctx)
 }
 
-/// Bind `signal` to `p`; true if it wasn't bound yet. A control's own value
-/// can't follow itself.
-fn bind(p: &mut lavmfx_core::RangeParam, signal: Id) -> bool {
-    if p.id == signal {
-        return false;
-    }
-    p.inputs.get_or_insert_with(Default::default).bind(signal)
-}
-
 /// A parameter row as a drop target for a dragged signal: outlined while
 /// one hovers it, bound on release.
 pub fn row_drop(ui: &egui::Ui, rect: egui::Rect, p: &mut lavmfx_core::RangeParam) {
@@ -150,7 +141,7 @@ pub fn row_drop(ui: &egui::Ui, rect: egui::Rect, p: &mut lavmfx_core::RangeParam
     if ui.input(|i| i.pointer.any_released())
         && let Some(d) = super::effects_ui::take::<SignalDrag>(ctx)
     {
-        bind(p, d.0);
+        p.follow_signal(d.0);
     }
 }
 
@@ -280,6 +271,25 @@ pub(super) fn fader_target(ui: &egui::Ui, r: &egui::Response, p: &mut lavmfx_cor
     super::shortcuts::learn_target(ui, r.rect, LearnTarget::Param(p.id));
     row_drop(ui, r.rect, p);
     let bound: Vec<Id> = p.inputs.iter().flat_map(|i| &i.bindings).map(|b| b.signal).collect();
+    if let Some(t) = p.followed_track() {
+        let name = signal_name(ui.ctx(), lavmfx_core::signal::fft_id(t));
+        mark(ui, r.rect);
+        r.clone()
+            .on_hover_text(format!("← {name} (right-click: stop following it)"));
+        r.context_menu(|ui| {
+            if ui.button(format!("Stop following {name}")).clicked() {
+                p.set_source(lavmfx_core::drive::Source::Basic);
+                ui.close();
+            }
+            for &id in &bound {
+                if ui.button(format!("Unlink {}", signal_name(ui.ctx(), id))).clicked() {
+                    unbind(p, id);
+                    ui.close();
+                }
+            }
+        });
+        return;
+    }
     if bound.is_empty() {
         widgets::reset_on_right_click(r, p, reset);
         return;
@@ -573,7 +583,13 @@ fn loop_request_id() -> egui::Id {
 
 /// The cogwheel menu's Inputs part: bind / unbind signals, combine mode.
 pub fn inputs_menu(ui: &mut egui::Ui, p: &mut lavmfx_core::RangeParam) {
-    let list = registry(ui.ctx());
+    // FFT tracks aren't offered here: External FFT above is how a parameter
+    // follows one.
+    let list: Vec<SignalInfo> = registry(ui.ctx())
+        .iter()
+        .filter(|s| lavmfx_core::signal::fft_track(s.id).is_none())
+        .cloned()
+        .collect();
     ui.separator();
     ui.label(RichText::new("Inputs (signals)").weak());
     if ui
@@ -619,7 +635,7 @@ pub fn inputs_menu(ui: &mut egui::Ui, p: &mut lavmfx_core::RangeParam) {
                         i.bindings.retain(|b| b.signal != s.id);
                     }
                 } else {
-                    bind(p, s.id);
+                    p.follow_signal(s.id);
                 }
                 ui.close();
             }
@@ -1137,6 +1153,7 @@ impl LavmfxApp {
                 super::dock::open_signal_editor(&mut self.dock);
             }
         }
+        self.fft_signal_rows(ui);
         if self.comp.signals.is_empty() {
             ui.label(
                 RichText::new(
@@ -1322,11 +1339,94 @@ impl LavmfxApp {
         }
     }
 
+    /// The FFT tracks at the top of the Signals list: always there, tuned in
+    /// the External FFT panel.
+    fn fft_signal_rows(&mut self, ui: &mut egui::Ui) {
+        let pal = theme::pal(ui);
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Audio input").small().strong())
+                .on_hover_text("The Low, Mid and High tracks of the External FFT panel");
+            if self.audio_input_off() {
+                ui.label(RichText::new("no FFT input").small().weak())
+                    .on_hover_text("Choose one in View › Panels › External FFT");
+            }
+        });
+        let used = self.fft_used();
+        let mut picked = None;
+        for (p, _, _) in lavmfx_core::fft::Preset::ALL {
+            let id = lavmfx_core::signal::fft_id(p);
+            let name = self.comp.signals.name_of(id).unwrap_or_default();
+            let out = self.comp.signals.output(id).unwrap_or(0.0);
+            let bg = ui.painter().add(egui::Shape::Noop);
+            let row = ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                ui.allocate_exact_size(vec2(10.0, 16.0), egui::Sense::hover());
+                drag_handle(ui, id, &name, "Drag onto any slider, button, clip or parameter");
+                let about = format!(
+                    "{}\n{} following it · in formulas: {} · click to tune",
+                    super::fft_ui::describe(p, self.comp.fft_tracks.unwrap_or_default().get(p)),
+                    match used[p as usize] {
+                        1 => "1 control".to_owned(),
+                        n => format!("{n} controls"),
+                    },
+                    name.to_lowercase().replace(' ', "_"),
+                );
+                for (text, w) in [
+                    (RichText::new("FFT").small().color(pal.text_weak), 30.0),
+                    (RichText::new(&name), 96.0),
+                ] {
+                    let l = egui::Label::new(text).selectable(false).sense(egui::Sense::click());
+                    let cell = ui.allocate_ui_with_layout(
+                        vec2(w, 16.0),
+                        egui::Layout::left_to_right(egui::Align::Center),
+                        |ui| {
+                            ui.set_min_width(w);
+                            ui.add(l)
+                        },
+                    );
+                    if cell.inner.on_hover_text(&about).clicked() {
+                        picked = Some(id);
+                    }
+                }
+                let room = (ui.available_width() - 68.0).max(40.0);
+                meter(ui, out, false, room);
+                ui.add_sized(
+                    [40.0, 16.0],
+                    egui::Label::new(RichText::new(format!("{out:.3}")).small().monospace()),
+                );
+            });
+            if self.selected_signal == Some(id) {
+                ui.painter().set(
+                    bg,
+                    egui::Shape::rect_filled(row.response.rect.expand(1.0), 3.0, pal.accent_dim),
+                );
+            }
+        }
+        if let Some(id) = picked {
+            self.selected_signal = Some(id);
+            if !self.fft_panel_shown {
+                super::dock::open_signal_editor(&mut self.dock);
+            }
+        }
+        ui.separator();
+    }
+
     /// The Signal Editor: everything about the signal selected in the list.
     pub(super) fn signal_editor_panel(&mut self, ui: &mut egui::Ui) {
         let pal = theme::pal(ui);
         let beats = self.clock.beats();
         let snapshot = self.comp.signals.clone();
+        if self.selected_signal.and_then(lavmfx_core::signal::fft_track).is_some() {
+            if self.fft_panel_shown {
+                ui.add(
+                    egui::Label::new(RichText::new("Low, Mid and High are tuned in the External FFT panel.").weak())
+                        .wrap(),
+                );
+            } else {
+                self.external_fft_panel(ui);
+            }
+            return;
+        }
         let Some(id) = self.selected_signal.filter(|&id| snapshot.node(id).is_some()) else {
             ui.add(
                 egui::Label::new(
@@ -1613,7 +1713,7 @@ impl LavmfxApp {
         };
         let id = self.comp.signals.add(&mut self.comp.ids, NodeKind::Looper(Box::new(l)));
         let sel = self.control_selection();
-        let bound = lavmfx_core::control::with_range(&mut self.comp, &sel, &address, |p| (bind(p, id), true));
+        let bound = lavmfx_core::control::with_range(&mut self.comp, &sel, &address, |p| (p.follow_signal(id), true));
         if bound.is_none() {
             self.status = format!("Can't bind {address} to the looper");
         }
@@ -1913,7 +2013,7 @@ pub(super) fn drag_handle(ui: &mut egui::Ui, id: Id, name: &str, hover: &str) {
 }
 
 /// The ≡ of a handle, drawn (the font's is tiny).
-fn grip(p: &egui::Painter, c: egui::Pos2, color: egui::Color32) {
+pub(super) fn grip(p: &egui::Painter, c: egui::Pos2, color: egui::Color32) {
     for dy in [-4.0, 0.0, 4.0] {
         p.line_segment([c + vec2(-6.0, dy), c + vec2(6.0, dy)], egui::Stroke::new(2.0, color));
     }
@@ -3059,7 +3159,7 @@ mod tests {
         let mut p = lavmfx_core::RangeParam::new(1, 0.0, 1.0, 0.0);
         p.set(0.7);
         for signal in [5, 6] {
-            bind(&mut p, signal);
+            p.follow_signal(signal);
         }
         let mut entry = None;
         let mut frame =

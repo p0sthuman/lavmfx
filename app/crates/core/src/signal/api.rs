@@ -130,6 +130,8 @@ fn num(body: &J, key: &str) -> Result<Option<f64>, ApiError> {
 /// Every signal: name, type, its value or formula, this frame's output, the
 /// error that zeroes it (if any) and, for values, the control address.
 pub fn view(s: &Signals) -> J {
+    let fft = crate::fft::Preset::ALL.map(|(p, _, _)| super::fft_id(p));
+    let fft = s.outputs().into_iter().filter(|o| fft.contains(&o.id));
     J::Array(
         s.nodes
             .iter()
@@ -242,6 +244,7 @@ pub fn view(s: &Signals) -> J {
                 }
                 o
             })
+            .chain(fft.map(|o| json!({ "name": o.name, "type": "fft", "out": o.out })))
             .collect(),
     )
 }
@@ -296,6 +299,9 @@ pub fn edit(comp: &mut Composition, sel: &Selection, path: &str, body: &J) -> Re
         "add" => add(comp, sel, body),
         "remove" => {
             let id = find(&comp.signals, need(body, "name")?)?;
+            if super::fft_track(id).is_some() {
+                return Err(bad("the FFT tracks are always there"));
+            }
             comp.signals.remove(id);
             Ok(json!({}))
         }
@@ -509,6 +515,9 @@ fn looper_keys(
 
 fn set(comp: &mut Composition, sel: &Selection, body: &J) -> Result<J, ApiError> {
     let id = find(&comp.signals, need(body, "name")?)?;
+    if super::fft_track(id).is_some() {
+        return Err(bad("the FFT tracks have no settings here (External FFT panel)"));
+    }
     let src = looper_source(comp, sel, body)?;
     let mut s = comp.signals.clone();
     let mut ids = comp.ids.clone();
@@ -993,6 +1002,17 @@ fn bind(comp: &mut Composition, sel: &Selection, body: &J) -> Result<J, ApiError
     if control::with_range(comp, sel, address, |_| ((), false)).is_none() {
         return link(comp, sel, address, signal, body);
     }
+    if super::fft_track(signal).is_some() {
+        if combine.is_some() || transform.is_some() {
+            return Err(bad(
+                "a parameter follows an FFT track by its External FFT animation: no 'combine' or 'transform' (use the \
+                 track in a formula signal for that)",
+            ));
+        }
+        let name = signals.name_of(signal);
+        control::with_range(comp, sel, address, |p| (p.follow_signal(signal), true));
+        return Ok(json!({ "follows": name }));
+    }
     control::with_range(comp, sel, address, |p| {
         let inp = p.inputs.get_or_insert_with(Default::default);
         inp.bind(signal);
@@ -1066,9 +1086,7 @@ pub fn connect(comp: &mut Composition, sel: &Selection, address: &str, signal: c
     if comp.signals.output(signal).is_none() {
         return Err("This gives no signal by itself: drag one of its parts".into());
     }
-    let bound = control::with_range(comp, sel, address, |p| {
-        (p.inputs.get_or_insert_with(Default::default).bind(signal), true)
-    });
+    let bound = control::with_range(comp, sel, address, |p| (p.follow_signal(signal), true));
     if bound.is_none() {
         if matches!(control::read(comp, sel, address), Some(control::Value::Str(_))) {
             return Err("Texts can't follow a signal".into());
@@ -1268,6 +1286,12 @@ fn unbind(comp: &mut Composition, sel: &Selection, body: &J) -> Result<J, ApiErr
         return Ok(json!({ "inputs": inputs }));
     }
     control::with_range(comp, sel, address, |p| {
+        // An FFT track (or everything): its External FFT animation.
+        if p.followed_track()
+            .is_some_and(|t| signal.is_none_or(|s| s == super::fft_id(t)))
+        {
+            p.set_source(crate::drive::Source::Basic);
+        }
         match (signal, p.inputs.as_mut()) {
             (Some(id), Some(inp)) => inp.bindings.retain(|b| b.signal != id),
             (None, Some(inp)) => inp.bindings.clear(),
@@ -1821,6 +1845,32 @@ mod tests {
         let id = control::param_id(&mut c, &s, "/composition/layers/1/bypassed");
         assert_eq!(id, Some(c.layers[0].bypassed.id));
         assert_eq!(control::param_id(&mut c, &s, "/composition/layers/1/clear"), None);
+    }
+
+    #[test]
+    fn fft_tracks_drive_parameters() {
+        let mut c = Composition::new("T", 1, 1);
+        let at = "/composition/layers/1/master";
+        assert_eq!(view(&c.signals)[0]["name"], "FFT Low");
+        let r = ok(&mut c, "bind", json!({ "address": at, "signal": "FFT Mid" }));
+        assert_eq!(r["follows"], "FFT Mid");
+        assert_eq!(c.layers[0].master.followed_track(), Some(crate::fft::Preset::Mid));
+        ok(&mut c, "unbind", json!({ "address": at, "signal": "FFT Low" }));
+        assert!(c.layers[0].master.is_driven(), "it follows another one");
+        ok(&mut c, "unbind", json!({ "address": at, "signal": "FFT Mid" }));
+        assert!(!c.layers[0].master.is_driven());
+        let low = c.signals.id_by_name("fft low").unwrap();
+        connect(&mut c, &Selection::default(), at, low).unwrap();
+        assert!(c.layers[0].master.is_driven() && !c.layers[0].master.has_inputs());
+        connect(&mut c, &Selection::default(), "/composition/columns/1/connect", low).unwrap();
+        assert_eq!(c.signal_links.len(), 1, "a button is pressed by it");
+        for (path, body) in [
+            ("remove", json!({ "name": "FFT Low" })),
+            ("set", json!({ "name": "FFT Low", "rename": "Bass" })),
+            ("bind", json!({ "address": at, "signal": "FFT Low", "combine": "Add" })),
+        ] {
+            assert_eq!(err(&mut c, path, body).0, 400);
+        }
     }
 
     #[test]
