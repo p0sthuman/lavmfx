@@ -31,8 +31,9 @@
 //! then follows the track's colour. An address that isn't a parameter (a
 //! command or setting, e.g. `/composition/bins/1/connectnextclip` or
 //! `…/autoeject`) gets a link ([`super::links`]): `"mode": "press"` presses
-//! it each time the signal rises through 0.5, `"follow"` (default) sends
-//! the signal's value when it changes. The answer is then `{"link"}`.
+//! it each time the signal rises through 0.5, `"switch"` turns it on from
+//! 0.5 and off below, `"follow"` (default) sends the signal's value when it
+//! changes. The answer is then `{"link"}`.
 //!
 //! Gesture loopers: `add {"type": "looper", looper keys?}`. Looper keys:
 //! `source` (`"input"`: its own fader; a signal's name; or a parameter's
@@ -864,15 +865,65 @@ fn link(comp: &mut Composition, sel: &Selection, address: &str, signal: crate::I
     let mode = match text(body, "mode")?.map(norm).as_deref() {
         None | Some("follow") => LinkMode::Follow,
         Some("press") => LinkMode::Press,
-        Some(m) => return Err(bad(format!("unknown mode '{m}' (press, follow)"))),
+        Some("switch") => LinkMode::Switch,
+        Some(m) => return Err(bad(format!("unknown mode '{m}' (press, switch, follow)"))),
     };
     let mut probe = comp.clone();
     if control::apply(&mut probe, sel, address, &control::Value::Trigger) == control::Outcome::Unknown {
         return Err(missing(format!("no parameter or command at {address}")));
     }
     links::link(&mut comp.signal_links, signal, address, mode);
-    let mode = if mode == LinkMode::Press { "press" } else { "follow" };
+    let mode = match mode {
+        LinkMode::Press => "press",
+        LinkMode::Switch => "switch",
+        LinkMode::Follow => "follow",
+    };
     Ok(json!({ "link": { "address": address, "mode": mode } }))
+}
+
+/// How a signal dropped on the control at `address` drives it: switches and
+/// held buttons turn on and off with it, lists and sweeps follow its value,
+/// everything else is a button it presses.
+fn drop_mode(comp: &mut Composition, sel: &Selection, address: &str) -> super::links::LinkMode {
+    use super::links::LinkMode;
+    let last = address.rsplit('/').next().unwrap_or_default();
+    match control::read(comp, sel, address) {
+        Some(control::Value::Bool(_)) => LinkMode::Switch,
+        Some(_) => LinkMode::Follow,
+        None if last == "press" => LinkMode::Switch,
+        None if address.starts_with("/composition/bins/") && matches!(last, "page" | "clip") => LinkMode::Follow,
+        None => LinkMode::Press,
+    }
+}
+
+/// A signal dropped on the control at `address`: a parameter follows it, a
+/// button, switch or list gets a link that suits it.
+pub fn connect(comp: &mut Composition, sel: &Selection, address: &str, signal: crate::Id) -> Result<(), String> {
+    // Dropped on a colour, a sequencer means its colour track.
+    if control::with_color(comp, sel, address, |_| ((), false)).is_some() {
+        let track = comp
+            .signals
+            .colour_track(signal)
+            .ok_or("A colour follows colour tracks and colour controls only")?;
+        control::with_color(comp, sel, address, |p| {
+            (p.inputs.get_or_insert_with(Default::default).bind(track), true)
+        });
+        return Ok(());
+    }
+    if comp.signals.output(signal).is_none() {
+        return Err("This gives no signal by itself: drag one of its parts".into());
+    }
+    let bound = control::with_range(comp, sel, address, |p| {
+        (p.inputs.get_or_insert_with(Default::default).bind(signal), true)
+    });
+    if bound.is_none() {
+        if matches!(control::read(comp, sel, address), Some(control::Value::Str(_))) {
+            return Err("Texts can't follow a signal".into());
+        }
+        let mode = drop_mode(comp, sel, address);
+        super::links::link(&mut comp.signal_links, signal, address, mode);
+    }
+    Ok(())
 }
 
 fn unbind(comp: &mut Composition, sel: &Selection, body: &J) -> Result<J, ApiError> {
@@ -1280,6 +1331,36 @@ mod tests {
         let r = ok(&mut c, "unbind", json!({ "address": "/composition/bins/1/autoeject" }));
         assert_eq!(r["unlinked"], true);
         assert_eq!(c.signal_links.len(), 1);
+    }
+
+    #[test]
+    fn a_drop_connects_any_control() {
+        use super::super::links::LinkMode;
+        let mut c = Composition::new("T", 2, 1);
+        c.add_bin("Bin 1");
+        ok(&mut c, "add", json!({ "type": "value", "name": "Gate" }));
+        let gate = c.signals.id_by_name("gate").unwrap();
+        let s = Selection::default();
+        connect(&mut c, &s, "/composition/layers/2/master", gate).unwrap();
+        assert!(c.layers[1].master.has_inputs());
+        assert!(c.signal_links.is_empty(), "a range is bound, not linked");
+        for (a, mode) in [
+            ("/composition/layers/1/bypassed", LinkMode::Switch),
+            ("/composition/layers/1/clear", LinkMode::Press),
+            ("/composition/layers/1/clips/1/connect", LinkMode::Press),
+            ("/composition/columns/1/connect", LinkMode::Press),
+            ("/composition/layers/1/crossfadergroup", LinkMode::Follow),
+            ("/composition/timeline/loop", LinkMode::Press),
+            ("/composition/bins/1/clip", LinkMode::Follow),
+        ] {
+            connect(&mut c, &s, a, gate).unwrap();
+            let l = c.signal_links.last().unwrap();
+            assert_eq!((l.address.as_str(), l.mode), (a, mode));
+        }
+        assert!(connect(&mut c, &s, "/composition/layers/1/name", gate).is_err());
+        let id = control::param_id(&mut c, &s, "/composition/layers/1/bypassed");
+        assert_eq!(id, Some(c.layers[0].bypassed.id));
+        assert_eq!(control::param_id(&mut c, &s, "/composition/layers/1/clear"), None);
     }
 
     #[test]

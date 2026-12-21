@@ -2,7 +2,8 @@
 //! parameter (a button, a switch, a list of options), e.g. a Media Bin's
 //! `>` or its Auto-eject. [`LinkMode::Press`] presses the address each time
 //! the signal rises through 0.5 (a gate, a bool track's step);
-//! [`LinkMode::Follow`] sends the signal's value (0..1) whenever it changes,
+//! [`LinkMode::Switch`] turns it on from 0.5 and off below, sent only when
+//! it crosses; [`LinkMode::Follow`] sends the signal's value (0..1) whenever it changes,
 //! so a switch is on from 0.5 and a list of options is swept.
 //!
 //! Links are saved in the composition ([`crate::Composition::signal_links`]);
@@ -23,6 +24,8 @@ pub enum LinkMode {
     /// The signal's value, sent when it changes.
     #[default]
     Follow,
+    /// On from 0.5, off below, sent when it crosses.
+    Switch,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -88,6 +91,12 @@ impl LinkRun {
                         sends.push((l.address.clone(), Value::Trigger));
                     }
                 }
+                LinkMode::Switch => {
+                    let on = v >= PRESS_AT;
+                    if last.is_none_or(|p| (p >= PRESS_AT) != on) {
+                        sends.push((l.address.clone(), Value::Bool(on)));
+                    }
+                }
                 LinkMode::Follow => {
                     if last.is_none_or(|p| (p - v).abs() > 1e-6) {
                         sends.push((l.address.clone(), Value::Float(v)));
@@ -95,6 +104,12 @@ impl LinkRun {
                 }
             }
             seen.insert(key, v);
+        }
+        // A held button whose link (or signal) went away is let go.
+        for (key, v) in &self.last {
+            if *v >= PRESS_AT && key.1.ends_with("/press") && !seen.contains_key(key) {
+                sends.push((key.1.clone(), Value::Bool(false)));
+            }
         }
         self.last = seen;
         sends
@@ -139,6 +154,28 @@ mod tests {
         assert!(run.step(&links, |_| Some(0.2)).is_empty());
         assert_eq!(run.step(&links, |_| Some(0.8)).len(), 1);
         assert!(run.step(&links, |_| None).is_empty(), "a deleted signal sends nothing");
+    }
+
+    #[test]
+    fn switch_sends_crossings_and_lets_go() {
+        let links = [SignalLink {
+            signal: 1,
+            address: "/composition/signals/panel_1/button_1/press".into(),
+            mode: LinkMode::Switch,
+        }];
+        let mut run = LinkRun::default();
+        let mut sent = Vec::new();
+        for v in [0.1, 0.3, 0.6, 0.9, 0.2, 0.8] {
+            sent.extend(run.step(&links, |_| Some(v)).into_iter().map(|(_, v)| v.pressed()));
+        }
+        assert_eq!(sent, [false, true, false, true]);
+        let end = run.step(&[], |_| Some(0.8));
+        assert_eq!(
+            end,
+            [(links[0].address.clone(), Value::Bool(false))],
+            "unlinked while held"
+        );
+        assert!(run.step(&[], |_| Some(0.8)).is_empty());
     }
 
     #[test]

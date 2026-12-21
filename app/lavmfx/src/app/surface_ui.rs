@@ -554,6 +554,10 @@ fn web_menu(ui: &mut egui::Ui, port: Option<u16>, address: &str, panel: Id, turn
                 ui.ctx().copy_text(url);
                 ui.close();
             }
+            menu_note(
+                ui,
+                &format!("If the page doesn't open there, this computer's firewall blocks it: allow TCP port {port}."),
+            );
         }
         None if local => {
             menu_note(
@@ -760,13 +764,29 @@ fn control_settings(ui: &mut egui::Ui, bus: &Signals, c: &mut Control, acts: &mu
         }
     });
     ui.horizontal_wrapped(|ui| {
-        ui.label(RichText::new("Drag onto a parameter:").small().color(pal.text_weak));
+        ui.label(
+            RichText::new("Drag onto any slider, button, clip or parameter:")
+                .small()
+                .color(pal.text_weak),
+        );
     });
     let signals: Vec<(Id, String)> = c.signals().collect();
     // Rows of whole pieces: a dragged piece can't wrap by itself.
-    let per_row = ((ui.available_width() / 96.0) as usize).max(1);
-    for some in signals.chunks(per_row) {
+    let room = ui.available_width();
+    let mut rows: Vec<Vec<&(Id, String)>> = Vec::new();
+    let mut left = 0.0;
+    for s in &signals {
+        let w = signals_ui::chip_width(ui, &s.1) + 6.0;
+        if rows.is_empty() || w > left {
+            rows.push(Vec::new());
+            left = room + 6.0;
+        }
+        left -= w;
+        rows.last_mut().expect("a row was just added").push(s);
+    }
+    for some in rows {
         ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
             for (id, name) in some {
                 signals_ui::drag_chip(ui, *id, name);
             }

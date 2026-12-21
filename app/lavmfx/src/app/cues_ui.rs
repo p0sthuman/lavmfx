@@ -261,18 +261,18 @@ impl LavmfxApp {
         let pal = super::theme::pal(ui);
         // Wraps in a narrow panel rather than running under its neighbours.
         ui.horizontal_wrapped(|ui| {
-            use super::shortcuts::{LearnTarget, learn_target};
+            use super::shortcuts::LearnTarget;
             let back = ui
                 .button("Back")
                 .on_hover_text("Recall the cue before the last one recalled");
-            learn_target(ui, back.rect, LearnTarget::Address("/composition/cuelist/back".into()));
+            super::signals_ui::button_target(ui, &back, LearnTarget::Address("/composition/cuelist/back".into()));
             if back.clicked() {
                 self.step_cue(lavmfx_core::control::CueTarget::Prev);
             }
             let go = ui
                 .button("Next")
                 .on_hover_text("Recall the next cue (the first when none was recalled yet)");
-            learn_target(ui, go.rect, LearnTarget::Address("/composition/cuelist/go".into()));
+            super::signals_ui::button_target(ui, &go, LearnTarget::Address("/composition/cuelist/go".into()));
             if go.clicked() {
                 self.step_cue(lavmfx_core::control::CueTarget::Next);
             }
@@ -284,7 +284,7 @@ impl LavmfxApp {
                 "Recall the cues by themselves, one every few bars (in order, reverse or at random)",
                 egui::vec2(44.0, 20.0),
             );
-            learn_target(ui, r.rect, LearnTarget::Address("/composition/cuelist/auto".into()));
+            super::signals_ui::button_target(ui, &r, LearnTarget::Address("/composition/cuelist/auto".into()));
             if r.clicked() {
                 self.set_cue_auto(auto);
             }
@@ -394,9 +394,9 @@ impl LavmfxApp {
                             pal.button
                         });
                         let r = ui.add(go_b).on_hover_text("Recall this cue");
-                        super::shortcuts::learn_target(
+                        super::signals_ui::button_target(
                             ui,
-                            r.rect,
+                            &r,
                             super::shortcuts::LearnTarget::Address(format!("/composition/cuelist/{}/go", i + 1)),
                         );
                         if r.clicked() {

@@ -200,22 +200,45 @@ pub struct Learn {
 #[derive(Clone, Default)]
 struct LearnFrame {
     active: bool,
-    targets: Vec<(egui::Rect, LearnTarget)>,
+    targets: Vec<Target>,
+}
+
+/// A mappable control drawn this frame.
+#[derive(Clone)]
+pub(super) struct Target {
+    pub rect: egui::Rect,
+    pub to: LearnTarget,
+    pub layer: egui::LayerId,
+    pub viewport: egui::ViewportId,
+}
+
+/// The mappable controls drawn this frame (only while learning, or while a
+/// signal is dragged).
+pub(super) fn frame_targets(ctx: &egui::Context) -> Vec<Target> {
+    ctx.data(|d| d.get_temp::<LearnFrame>(frame_id()).unwrap_or_default().targets)
 }
 
 fn frame_id() -> egui::Id {
     egui::Id::unique("learn-frame")
 }
 
-/// Register a mappable control (no-op unless learn mode is on).
+/// Register a mappable control: learn mode maps shortcuts to it, and a
+/// dragged signal can be dropped on it. Linked ones get their line here.
 pub fn learn_target(ui: &egui::Ui, rect: egui::Rect, t: LearnTarget) {
+    super::signals_ui::link_mark(ui, rect, &t);
     // Ask egui before taking its memory lock (it needs the same lock).
     let ctx = ui.ctx();
     if !ctx.data(|d| d.get_temp::<LearnFrame>(frame_id()).is_some_and(|f| f.active)) || !ui.is_rect_visible(rect) {
         return;
     }
     let r = rect.intersect(ui.clip_rect());
-    ctx.data_mut(|d| d.get_temp_mut_or_default::<LearnFrame>(frame_id()).targets.push((r, t)));
+    let target = Target {
+        rect: r,
+        to: t,
+        layer: ui.layer_id(),
+        viewport: ctx.viewport_id(),
+    };
+    ctx.data_mut(|d| d.get_temp_mut_or_default::<LearnFrame>(frame_id()).targets.push(target));
 }
 
 /// A control panel button: held from press to release.
@@ -736,7 +759,7 @@ impl LavmfxApp {
 
     /// Start of the frame: tell widgets to register; keys while learning.
     pub(super) fn learn_begin(&mut self, ctx: &egui::Context) {
-        let active = self.learn.is_some();
+        let active = self.learn.is_some() || super::signals_ui::dragging(ctx);
         ctx.data_mut(|d| {
             *d.get_temp_mut_or_default::<LearnFrame>(frame_id()) = LearnFrame {
                 active,
@@ -821,16 +844,16 @@ impl LavmfxApp {
     /// End of the frame: collect targets, draw the overlay and the panel.
     pub(super) fn learn_end(&mut self, ctx: &egui::Context) {
         let Some(l) = &mut self.learn else { return };
-        let targets = ctx.data(|d| d.get_temp::<LearnFrame>(frame_id()).unwrap_or_default().targets);
+        let targets = frame_targets(ctx);
         if l.addresses_at.is_none_or(|t| t.elapsed().as_secs_f32() > 1.0) {
             l.addresses = control::param_addresses(&self.comp);
             l.addresses_at = Some(Instant::now());
         }
         l.rects = targets
             .into_iter()
-            .filter_map(|(r, t)| match t {
-                LearnTarget::Address(a) => Some((r, a)),
-                LearnTarget::Param(id) => l.addresses.get(&id).map(|a| (r, a.clone())),
+            .filter_map(|t| match t.to {
+                LearnTarget::Address(a) => Some((t.rect, a)),
+                LearnTarget::Param(id) => l.addresses.get(&id).map(|a| (t.rect, a.clone())),
             })
             .collect();
         // Labels of existing shortcuts per address.

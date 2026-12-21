@@ -2360,6 +2360,16 @@ pub fn choice_row_hover(
     r.inner
 }
 
+/// [`bool_row`] of a switch parameter: shortcuts and signals can drive it.
+pub fn bool_param_row(ui: &mut egui::Ui, label: &str, p: &mut lavmfx_core::BoolParam, hover: &str) -> bool {
+    let top = ui.cursor().min;
+    let width = ui.available_width();
+    let changed = bool_row(ui, label, &mut p.value, hover);
+    let rect = egui::Rect::from_min_size(top, vec2(width, ROW_H));
+    super::shortcuts::learn_target(ui, rect, super::shortcuts::LearnTarget::Param(p.id));
+    changed
+}
+
 /// `name · checkbox` row, the box right after the name.
 pub fn bool_row(ui: &mut egui::Ui, label: &str, value: &mut bool, hover: &str) -> bool {
     let r = ui

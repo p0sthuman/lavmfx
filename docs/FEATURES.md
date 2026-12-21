@@ -132,6 +132,10 @@ Status words used below:
   (`/panels`) for a phone or tablet in the same network, with multi-touch; a
   held button lets go when the device drops out. The panels are listed over
   OSC Query too. *new*
+- **Drop a signal on any control**: drag a signal's ≡ onto a fader, button,
+  clip, column, deck or list and it drives it. Faders follow it, switches turn
+  on and off with it, buttons and clips are pressed when it rises. Everything
+  that takes a drop is outlined while you drag; right-click unlinks. *new*
 - **BPM Rate** drive: the value follows the tempo between a minimum and a
   maximum BPM. *new*
 - FFT from an audio input, from clips, from a layer or from the composition,

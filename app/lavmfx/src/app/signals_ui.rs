@@ -7,7 +7,9 @@
 //! the signal list (id, name, output) into egui's memory once a frame
 //! ([`publish`]) for parameter rows to read.
 
+use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::Instant;
 
 use eframe::egui::{self, RichText, vec2};
 use lavmfx_core::Id;
@@ -19,6 +21,7 @@ use lavmfx_core::signal::panel::{Control, Kind};
 use lavmfx_core::signal::seq::{self, Advance, Sequencer, TrackKind};
 use lavmfx_core::signal::{NodeKind, Signals};
 
+use super::shortcuts::LearnTarget;
 use super::widgets::End;
 use super::{LavmfxApp, theme, widgets};
 
@@ -47,7 +50,22 @@ struct Registry(Arc<Vec<SignalInfo>>);
 
 /// The composition's signal links, for widgets to show.
 #[derive(Clone, Default)]
-struct LinkRegistry(Arc<Vec<SignalLink>>);
+struct LinkRegistry(Arc<Links>);
+
+/// The links, and the address of each linked parameter by its id.
+#[derive(Default)]
+struct Links {
+    list: Vec<SignalLink>,
+    params: HashMap<Id, String>,
+}
+
+/// The ids of linked parameters, looked up again when the links change and
+/// now and then (a layer may have moved to another address).
+#[derive(Default)]
+pub struct LinkParams {
+    links: Arc<Links>,
+    at: Option<Instant>,
+}
 
 /// Link edits widgets ask for; the app makes them after the panels.
 #[derive(Clone, Default)]
@@ -75,9 +93,8 @@ fn registry_id() -> egui::Id {
 
 /// Once a frame, before the panels: the signals parameter rows can show,
 /// and the links buttons and switches show.
-pub fn publish(ctx: &egui::Context, s: &Signals, links: &[SignalLink]) {
-    let links = LinkRegistry(Arc::new(links.to_vec()));
-    ctx.data_mut(|d| d.insert_temp(link_registry_id(), links));
+fn publish(ctx: &egui::Context, s: &Signals, links: Arc<Links>) {
+    ctx.data_mut(|d| d.insert_temp(link_registry_id(), LinkRegistry(links)));
     // Nodes and sequencer tracks: each track is a signal of its own.
     let list: Vec<SignalInfo> = s
         .outputs()
@@ -98,8 +115,17 @@ fn registry(ctx: &egui::Context) -> Arc<Vec<SignalInfo>> {
     ctx.data(|d| d.get_temp::<Registry>(registry_id()).unwrap_or_default().0)
 }
 
-/// Bind `signal` to `p`; true if it wasn't bound yet.
+/// Is a signal being dragged?
+pub(super) fn dragging(ctx: &egui::Context) -> bool {
+    egui::DragAndDrop::has_payload_of_type::<SignalDrag>(ctx)
+}
+
+/// Bind `signal` to `p`; true if it wasn't bound yet. A control's own value
+/// can't follow itself.
 fn bind(p: &mut lavmfx_core::RangeParam, signal: Id) -> bool {
+    if p.id == signal {
+        return false;
+    }
     p.inputs.get_or_insert_with(Default::default).bind(signal)
 }
 
@@ -152,37 +178,119 @@ pub fn address_link(ui: &egui::Ui, r: &egui::Response, address: &str, mode: Link
             push_link_edit(ctx, LinkEdit::Link(d.0, address.to_owned(), mode));
         }
     }
-    let links = ctx.data(|d| d.get_temp::<LinkRegistry>(link_registry_id()).unwrap_or_default().0);
-    let mine: Vec<Id> = links
-        .iter()
-        .filter(|l| l.address == address)
-        .map(|l| l.signal)
-        .collect();
-    if mine.is_empty() {
-        return;
+    link_menu(ui, r, &LearnTarget::Address(address.to_owned()));
+}
+
+fn links(ctx: &egui::Context) -> Arc<Links> {
+    ctx.data(|d| d.get_temp::<LinkRegistry>(link_registry_id()).unwrap_or_default().0)
+}
+
+/// The address of control `t` and its links, if it has any.
+fn links_to(ctx: &egui::Context, t: &LearnTarget) -> Option<(String, Vec<(Id, LinkMode)>)> {
+    let links = links(ctx);
+    if links.list.is_empty() {
+        return None;
     }
-    let y = rect.bottom() + 1.0;
+    let address = match t {
+        LearnTarget::Address(a) => a,
+        LearnTarget::Param(id) => links.params.get(id)?,
+    };
+    let mine: Vec<_> = links
+        .list
+        .iter()
+        .filter(|l| l.address == *address)
+        .map(|l| (l.signal, l.mode))
+        .collect();
+    (!mine.is_empty()).then(|| (address.clone(), mine))
+}
+
+fn signal_name(ctx: &egui::Context, id: Id) -> String {
+    registry(ctx)
+        .iter()
+        .find(|s| s.id == id)
+        .map_or("(deleted)".to_owned(), |s| s.name.clone())
+}
+
+/// The accent line of a control a signal drives.
+fn mark(ui: &egui::Ui, rect: egui::Rect) {
+    let y = rect.bottom() - 1.0;
     ui.painter().line_segment(
         [egui::pos2(rect.left() + 2.0, y), egui::pos2(rect.right() - 2.0, y)],
-        egui::Stroke::new(2.0, pal.accent),
+        egui::Stroke::new(2.0, theme::pal(ui).accent),
     );
-    let list = registry(ctx);
-    let name = |id: Id| {
-        list.iter()
-            .find(|s| s.id == id)
-            .map_or("(deleted)".to_owned(), |s| s.name.clone())
+}
+
+/// Mark control `t` when a signal is linked to it.
+pub(super) fn link_mark(ui: &egui::Ui, rect: egui::Rect, t: &LearnTarget) {
+    if ui.is_rect_visible(rect) && links_to(ui.ctx(), t).is_some() {
+        mark(ui, rect);
+    }
+}
+
+/// "Unlink …" menu entries for the signals linked to `t`.
+pub(super) fn unlink_items(ui: &mut egui::Ui, t: &LearnTarget) {
+    let Some((address, mine)) = links_to(ui.ctx(), t) else {
+        return;
     };
-    let names: Vec<String> = mine.iter().map(|&id| name(id)).collect();
-    let what = match mode {
-        LinkMode::Press => "pressed when it rises",
-        LinkMode::Follow => "follows it",
-    };
+    for (id, _) in mine {
+        if ui.button(format!("Unlink {}", signal_name(ui.ctx(), id))).clicked() {
+            push_link_edit(ui.ctx(), LinkEdit::Unlink(address.clone(), Some(id)));
+            ui.close();
+        }
+    }
+}
+
+/// While signals are linked to `t`: `r` names them on hover and unlinks
+/// them by right-click.
+fn link_menu(ui: &egui::Ui, r: &egui::Response, t: &LearnTarget) {
+    let Some((_, mine)) = links_to(ui.ctx(), t) else { return };
+    let names: Vec<String> = mine
+        .iter()
+        .map(|&(id, mode)| {
+            let what = match mode {
+                LinkMode::Press => "presses it",
+                LinkMode::Switch => "switches it on and off",
+                LinkMode::Follow => "sets it",
+            };
+            format!("{} {what}", signal_name(ui.ctx(), id))
+        })
+        .collect();
     r.clone()
-        .on_hover_text(format!("← {} ({what}; right-click: unlink)", names.join(", ")));
+        .on_hover_text(format!("← {} (right-click: unlink)", names.join(", ")));
+    r.context_menu(|ui| unlink_items(ui, t));
+}
+
+/// A button or switch without a right-click menu of its own as a mappable
+/// control: learn mode, signal drops, and unlinking by right-click.
+pub(super) fn button_target(ui: &egui::Ui, r: &egui::Response, t: LearnTarget) {
+    link_menu(ui, r, &t);
+    super::shortcuts::learn_target(ui, r.rect, t);
+}
+
+/// A fader or slider outside the parameter rows as a mappable control: a
+/// signal dropped on it binds. Right-click resets it to `reset`, or lists
+/// the signals it follows to unlink them.
+pub(super) fn fader_target(ui: &egui::Ui, r: &egui::Response, p: &mut lavmfx_core::RangeParam, reset: Option<f64>) {
+    super::shortcuts::learn_target(ui, r.rect, LearnTarget::Param(p.id));
+    row_drop(ui, r.rect, p);
+    let bound: Vec<Id> = p.inputs.iter().flat_map(|i| &i.bindings).map(|b| b.signal).collect();
+    if bound.is_empty() {
+        widgets::reset_on_right_click(r, p, reset);
+        return;
+    }
+    mark(ui, r.rect);
+    let names: Vec<String> = bound.iter().map(|&id| signal_name(ui.ctx(), id)).collect();
+    r.clone()
+        .on_hover_text(format!("← {} (right-click: unlink)", names.join(", ")));
     r.context_menu(|ui| {
-        for (id, n) in mine.iter().zip(&names) {
+        for (id, n) in bound.iter().zip(&names) {
             if ui.button(format!("Unlink {n}")).clicked() {
-                push_link_edit(ui.ctx(), LinkEdit::Unlink(address.to_owned(), Some(*id)));
+                if let Some(i) = p.inputs.as_mut() {
+                    i.bindings.retain(|b| b.signal != *id);
+                }
+                if p.inputs.as_ref().is_some_and(|i| i.bindings.is_empty()) {
+                    p.inputs = None;
+                }
                 ui.close();
             }
         }
@@ -961,7 +1069,7 @@ impl LavmfxApp {
                     // Not a signal itself: nothing to drag.
                     ui.add_sized([10.0, 16.0], egui::Label::new(""));
                 } else {
-                    drag_handle(ui, id, &node.name, "Drag onto a parameter to bind it");
+                    drag_handle(ui, id, &node.name, "Drag onto any slider, button, clip or parameter");
                 }
                 let tag = ui
                     .add_sized(
@@ -1195,6 +1303,85 @@ impl LavmfxApp {
 }
 
 impl LavmfxApp {
+    /// Before the panels: the signals and links widgets show.
+    pub(super) fn publish_signals(&mut self, ctx: &egui::Context) {
+        let c = &mut self.link_params;
+        let changed = c.links.list != self.comp.signal_links;
+        let old = !c.links.list.is_empty() && c.at.is_none_or(|t| t.elapsed().as_secs_f32() > 1.0);
+        if changed || old {
+            let list = self.comp.signal_links.clone();
+            let sel = lavmfx_core::control::Selection::default();
+            let mut params = HashMap::new();
+            for l in &list {
+                if let Some(id) = lavmfx_core::control::param_id(&mut self.comp, &sel, &l.address) {
+                    params.insert(id, l.address.clone());
+                }
+            }
+            c.links = Arc::new(Links { list, params });
+            c.at = Some(Instant::now());
+        }
+        publish(ctx, &self.comp.signals, c.links.clone());
+    }
+
+    /// After the panels: a dragged signal over any mappable control (a
+    /// button, a clip, a fader). All of them are outlined; released on one,
+    /// the signal drives it. Rows and buttons that take the drop themselves
+    /// have done so by now.
+    pub(super) fn signal_drop(&mut self, ctx: &egui::Context) {
+        let Some(d) = egui::DragAndDrop::payload::<SignalDrag>(ctx) else {
+            return;
+        };
+        let targets: Vec<_> = super::shortcuts::frame_targets(ctx)
+            .into_iter()
+            .filter(|t| {
+                t.viewport == ctx.viewport_id()
+                    && t.rect.is_positive()
+                    && ctx.layer_id_at(t.rect.center()) == Some(t.layer)
+            })
+            .collect();
+        // The smallest under the pointer (a slot inside the clip wall…).
+        let hit = ctx.pointer_hover_pos().and_then(|p| {
+            targets
+                .iter()
+                .filter(|t| t.rect.contains(p) && ctx.layer_id_at(p) == Some(t.layer))
+                .min_by(|a, b| a.rect.area().total_cmp(&b.rect.area()))
+        });
+        let pal = theme::cur();
+        let painter = ctx.layer_painter(egui::LayerId::new(
+            egui::Order::Foreground,
+            egui::Id::unique("signal-drop"),
+        ));
+        let outline = |r: egui::Rect, w: f32, c| {
+            painter.rect_stroke(r, 2.0, egui::Stroke::new(w, c), egui::StrokeKind::Inside);
+        };
+        for t in &targets {
+            outline(t.rect, 1.0, pal.drop.gamma_multiply(0.35));
+        }
+        let Some(hit) = hit else { return };
+        outline(hit.rect, 2.0, pal.drop);
+        if !ctx.input(|i| i.pointer.any_released()) || super::effects_ui::take::<SignalDrag>(ctx).is_none() {
+            return;
+        }
+        if hit.to == LearnTarget::Param(d.0) {
+            self.status = "A control can't follow itself".into();
+            return;
+        }
+        let address = match &hit.to {
+            LearnTarget::Address(a) => Some(a.clone()),
+            LearnTarget::Param(id) => lavmfx_core::control::param_addresses(&self.comp).remove(id),
+        };
+        let Some(address) = address else {
+            self.status = "This control has no address, so a signal can't drive it".into();
+            return;
+        };
+        let sel = self.control_selection();
+        let name = self.comp.signals.name_of(d.0).unwrap_or_else(|| "signal".into());
+        self.status = match lavmfx_core::signal::api::connect(&mut self.comp, &sel, &address, d.0) {
+            Ok(()) => format!("{name} → {address}"),
+            Err(e) => e,
+        };
+    }
+
     /// After the panels: a colour parameter's "New sequencer with a colour
     /// track" adds one, shows it in the Signal Editor, and has the
     /// parameter bind it when its row is drawn next.
@@ -1557,7 +1744,8 @@ pub(super) fn drag_handle(ui: &mut egui::Ui, id: Id, name: &str, hover: &str) {
     let pal = theme::pal(ui);
     let handle = ui
         .dnd_drag_source(egui::Id::unique(("signal-drag", id)), SignalDrag(id), |ui| {
-            ui.label(RichText::new("≡").strong().color(pal.accent));
+            let (rect, _) = ui.allocate_exact_size(vec2(22.0, ui.spacing().interact_size.y), egui::Sense::hover());
+            grip(ui.painter(), rect.center(), pal.accent);
         })
         .response
         .on_hover_text(hover);
@@ -1566,15 +1754,44 @@ pub(super) fn drag_handle(ui: &mut egui::Ui, id: Id, name: &str, hover: &str) {
     }
 }
 
-/// A signal's ≡ and name as one piece to drag onto a parameter.
+/// The ≡ of a handle, drawn (the font's is tiny).
+fn grip(p: &egui::Painter, c: egui::Pos2, color: egui::Color32) {
+    for dy in [-4.0, 0.0, 4.0] {
+        p.line_segment([c + vec2(-6.0, dy), c + vec2(6.0, dy)], egui::Stroke::new(2.0, color));
+    }
+}
+
+const CHIP_H: f32 = 26.0;
+/// Around a chip's name: the ≡ and the margins.
+const CHIP_PAD: f32 = 34.0;
+
+/// How wide [`drag_chip`] gets with this name.
+pub(super) fn chip_width(ui: &egui::Ui, name: &str) -> f32 {
+    let col = egui::Color32::WHITE;
+    super::bin_ui::fit(ui.painter(), name, 13.0, 160.0, col).size().x + CHIP_PAD
+}
+
+/// A signal's ≡ and name as one piece to drag onto any control.
 pub(super) fn drag_chip(ui: &mut egui::Ui, id: Id, name: &str) {
     let pal = theme::pal(ui);
+    let w = chip_width(ui, name).min(ui.available_width().max(60.0));
     let r = ui
         .dnd_drag_source(egui::Id::unique(("signal-chip", id)), SignalDrag(id), |ui| {
-            ui.label(RichText::new(format!("≡ {name}")).small().color(pal.accent));
+            let (rect, _) = ui.allocate_exact_size(vec2(w, CHIP_H), egui::Sense::hover());
+            let p = ui.painter();
+            p.rect_filled(rect, 4.0, pal.button);
+            p.rect_stroke(
+                rect,
+                4.0,
+                egui::Stroke::new(1.0, pal.accent_dim),
+                egui::StrokeKind::Inside,
+            );
+            grip(p, rect.left_center() + vec2(14.0, 0.0), pal.accent);
+            let g = super::bin_ui::fit(p, name, 13.0, w - CHIP_PAD, pal.text_strong);
+            p.galley(rect.left_center() + vec2(26.0, -g.size().y * 0.5), g, pal.text_strong);
         })
         .response
-        .on_hover_text("Drag onto a parameter to bind it");
+        .on_hover_text(format!("{name}: drag it onto any slider, button, clip or parameter"));
     if r.dragged() {
         super::effects_ui::drag_label(ui.ctx(), name);
     }
@@ -1593,7 +1810,7 @@ fn control_rows(ui: &mut egui::Ui, bus: &Signals, c: &mut Control) -> bool {
             let hover = if c.rgba().is_some() {
                 "Drag onto a parameter, or onto a colour, to bind it"
             } else {
-                "Drag onto a parameter to bind it"
+                "Drag onto any slider, button, clip or parameter"
             };
             drag_handle(ui, *id, name, hover);
             let tag = if k == 0 { control_tag(c.body.kind()) } else { "" };
@@ -1654,7 +1871,7 @@ fn track_row(ui: &mut egui::Ui, bus: &Signals, t: &mut seq::Track) -> bool {
         let hover = if t.kind == TrackKind::Colour {
             "Drag onto a parameter, or onto a colour, to bind it"
         } else {
-            "Drag onto a parameter to bind it"
+            "Drag onto any slider, button, clip or parameter"
         };
         drag_handle(ui, id, &t.name, hover);
         ui.add_sized(

@@ -288,6 +288,7 @@ impl LavmfxApp {
         for l in &self.comp.signal_links {
             let mode = match l.mode {
                 lavmfx_core::signal::links::LinkMode::Press => "presses",
+                lavmfx_core::signal::links::LinkMode::Switch => "switches",
                 lavmfx_core::signal::links::LinkMode::Follow => "sets",
             };
             rows.push((
@@ -300,7 +301,7 @@ impl LavmfxApp {
         rows.retain(|(k, from, a, _)| hit(k) || hit(from) || hit(a));
         if rows.is_empty() {
             let t = "No mappings. Shortcuts › Edit Keyboard / MIDI / DMX / Gamepad Shortcuts makes them; \
-                     drop a signal on a button or list for a signal link.";
+                     drag a signal onto a button or list for a signal link.";
             ui.add(egui::Label::new(RichText::new(t).weak()).wrap());
             return;
         }
