@@ -1,6 +1,6 @@
 //! MIDI messages that must go out on time, whatever the frame rate: the MIDI
-//! clock. A thread of its own sends them; the app only tells it, once a
-//! frame, where the beat is.
+//! clock and MIDI Timecode. A thread of its own sends them; the app only tells
+//! it, once a frame, where the beat and the timecode are.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -9,6 +9,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use lavmfx_core::midiclock::{BeatState, ClockGen};
+use lavmfx_core::timecode_out::{MtcGen, TcState};
 
 use crate::midi::OutPorts;
 
@@ -26,6 +27,10 @@ pub struct SyncState {
     pub clock_to: Vec<String>,
     /// Send Start / Stop / Continue with it.
     pub transport: bool,
+    /// MIDI Timecode, None = off.
+    pub tc: Option<TcState>,
+    /// Outputs the timecode goes to.
+    pub tc_to: Vec<String>,
 }
 
 /// The sending thread; it ends (after a Stop) when this is dropped.
@@ -72,6 +77,8 @@ fn run(state: &Mutex<SyncState>, quit: &AtomicBool) {
     // others run on.
     let mut clocks: HashMap<String, ClockGen> = HashMap::new();
     let mut out = Vec::new();
+    let mut mtc = MtcGen::default();
+    let mut frames = Vec::new();
     loop {
         let s = match state.lock() {
             Ok(g) => g.clone(),
@@ -102,6 +109,17 @@ fn run(state: &Mutex<SyncState>, quit: &AtomicBool) {
                 out.drain(..).for_each(|m| s.ports.send_raw(to, &[m]));
                 sleep = sleep.min(g.wait(&b, now));
             }
+        }
+        match s.tc.filter(|_| !s.tc_to.is_empty()) {
+            Some(tc) => {
+                let now = Instant::now();
+                mtc.due(&tc, now, &mut frames);
+                for m in frames.drain(..) {
+                    s.tc_to.iter().for_each(|to| s.ports.send_raw(to, &m));
+                }
+                sleep = sleep.min(mtc.wait(&tc, now));
+            }
+            None => mtc = MtcGen::default(),
         }
         // At least a little rest, also when behind.
         std::thread::sleep(sleep.max(Duration::from_micros(200)));
@@ -153,6 +171,7 @@ mod tests {
             clock: Some(beat),
             clock_to: vec![name],
             transport: true,
+            ..Default::default()
         });
         std::thread::sleep(Duration::from_secs(4));
         let now = Instant::now();

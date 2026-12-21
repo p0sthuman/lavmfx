@@ -403,6 +403,7 @@ impl LavmfxApp {
             .collect();
         let mut sent_to = super::senders::midi_devices(&self.comp.senders);
         sent_to.extend(self.prefs.midi_devices.clock_out.iter().cloned());
+        sent_to.extend(self.prefs.timecode_out.mtc.iter().cloned());
         let want_out: Vec<String> = self
             .midi
             .ports

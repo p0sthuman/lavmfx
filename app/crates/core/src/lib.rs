@@ -45,6 +45,7 @@ pub mod signal;
 pub mod sources;
 pub mod takeover;
 pub mod timecode;
+pub mod timecode_out;
 pub mod timeline;
 pub mod timeline_api;
 pub mod transport;

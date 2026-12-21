@@ -1,4 +1,4 @@
-//! SMPTE timecode in (M7 slice 4): the SMPTE 1 / SMPTE 2 inputs, fed by
+//! SMPTE timecode in: the SMPTE 1 / SMPTE 2 inputs, fed by
 //! LTC on an audio input channel or by MIDI Timecode; the SMPTE panel
 //! (View › SMPTE) shows them with their delay compensation. Clips with
 //! transport "SMPTE n" follow `SmpteState::now[n]` (see `tick_playback`).
@@ -109,5 +109,7 @@ impl LavmfxApp {
             .small()
             .weak(),
         );
+        ui.separator();
+        self.timecode_out_section(ui, &devs);
     }
 }

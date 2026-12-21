@@ -149,6 +149,9 @@ Status words used below:
 - **MIDI clock** in and out: follow the tempo, beat and Start of a drum
   machine, DAW or DJ mixer, or run other gear on LAVMFX's beat. *new*
 - SMPTE timecode input (LTC, MTC and Art-Net timecode from lighting desks). *stable*
+- **Timecode out**: MIDI Timecode and LTC audio from a generator, the show
+  timeline, the time of day or an incoming timecode, at any of the usual
+  frame rates. *new*
 
 ## Projection mapping
 

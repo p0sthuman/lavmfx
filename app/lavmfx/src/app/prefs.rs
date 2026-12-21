@@ -370,6 +370,8 @@ pub struct Preferences {
     /// MIDI middle C naming: 0 legacy, 1 C3, 2 C4.
     pub midi_middle_c: usize,
     pub midi_devices: MidiDevices,
+    /// Timecode sent out (View › SMPTE).
+    pub timecode_out: super::timecode_out::TimecodeOut,
     /// Toolbar › LINK: Ableton Link on.
     pub ableton_link: bool,
     pub osc: Osc,
