@@ -509,7 +509,13 @@ impl LavmfxApp {
             }
             self.put_file(p, (li, ci))
         } else if let Some(s) = body.get("source").and_then(J::as_str) {
-            self.comp.layers[li].clips[ci].load_source(&mut self.comp.ids, s)
+            if !self.comp.layers[li].clips[ci].load_source(&mut self.comp.ids, s) {
+                return bad(
+                    r,
+                    format!("no source named {s} (GET /api/v1/lavmfx/sources lists them)"),
+                );
+            }
+            true
         } else {
             return bad(
                 r,
