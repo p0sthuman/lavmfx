@@ -1221,13 +1221,15 @@ impl LavmfxApp {
                 let room = (ui.available_width() - 68.0).max(40.0);
                 match &mut node.kind {
                     NodeKind::Value { value } => {
-                        let mut v = value.value;
+                        let mut v = value.normalized();
                         let r = widgets::area_slider(ui, &mut v, false, vec2(room, 18.0)).on_hover_text(format!(
-                            "OSC / REST: /composition/signals/{}",
+                            "{} .. {}\nOSC / REST: /composition/signals/{}",
+                            value.min,
+                            value.max,
                             lavmfx_core::control::norm(&node.name)
                         ));
                         if r.changed() {
-                            value.set(v);
+                            value.set(value.min + v * (value.max - value.min));
                         }
                         // Keys, MIDI, DMX and pads can be learned onto it.
                         super::shortcuts::learn_target(ui, r.rect, super::shortcuts::LearnTarget::Param(value.id));
@@ -1372,9 +1374,13 @@ impl LavmfxApp {
             let tag = ui.label(RichText::new(kind_tag(&node.kind)).small().color(pal.text_weak));
             with_address(tag, kind_hover(&node.kind).to_owned());
             name_field(ui, &snapshot, id, &mut node.name, "editor", 140.0);
+            let level = match &node.kind {
+                NodeKind::Value { value } => value.normalized(),
+                _ => node.out,
+            };
             meter(
                 ui,
-                node.out,
+                level,
                 node.error().is_some(),
                 (ui.available_width() - 50.0).max(40.0),
             );
@@ -1390,10 +1396,11 @@ impl LavmfxApp {
                     value,
                     widgets::RowOpts {
                         animate: true,
-                        hover: "The signal's value (0..1)",
+                        hover: "The signal's value, between Min and Max",
                         ..Default::default()
                     },
                 );
+                value_limits(ui, value);
             }
             NodeKind::Expr { formula } => {
                 formula_field(ui, &snapshot, id, formula, "editor");
@@ -1946,6 +1953,36 @@ pub(super) fn drag_chip(ui: &mut egui::Ui, id: Id, name: &str) {
     if r.dragged() {
         super::effects_ui::drag_label(ui.ctx(), name);
     }
+}
+
+/// Min and Max of a value signal.
+fn value_limits(ui: &mut egui::Ui, p: &mut lavmfx_core::RangeParam) {
+    /// Closest the two can get.
+    const GAP: f64 = 0.001;
+    const FAR: f64 = 1e6;
+    let (mut min, mut max) = (p.min, p.max);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        let speed = ((max - min) / 200.0).max(GAP);
+        let mut field = |label: &str, v: &mut f64, range: std::ops::RangeInclusive<f64>, hover: &str| {
+            ui.label(label);
+            let drag = egui::DragValue::new(v).range(range).speed(speed).max_decimals(3);
+            ui.add(drag)
+                .on_hover_text(format!(
+                    "{hover}\nParameters read a signal as 0..1 of their range, so 0.2 to 0.8 keeps them in the \
+                     middle; formulas take any number"
+                ))
+                .changed()
+        };
+        let changed = field("Min", &mut min, -FAR..=max - GAP, "What the slider's left end gives")
+            | field("Max", &mut max, min + GAP..=FAR, "What the slider's right end gives");
+        if changed {
+            p.set_limits(min, max);
+        }
+        if (p.min, p.max) != (0.0, 1.0) && ui.small_button("0 .. 1").on_hover_text("Back to 0 to 1").clicked() {
+            p.set_limits(0.0, 1.0);
+        }
+    });
 }
 
 /// A control under its panel in the list, one row per signal (an XY pad

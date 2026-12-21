@@ -4,9 +4,12 @@
 //!
 //! | Path | Body | Answer |
 //! |---|---|---|
-//! | `add` | `{"type": "value" \| "formula" \| "lfo", "name"?, "value"?, "formula"?, LFO keys?}` | `{"name"}` |
+//! | `add` | `{"type": "value" \| "formula" \| "lfo", "name"?, "value"?, "min"?, "max"?, "formula"?, LFO keys?}` | `{"name"}` |
 //! | `remove` | `{"name"}` | `{}` |
-//! | `set` | `{"name", "value"?, "formula"?, "rename"?, LFO keys?}` | `{"name"}` |
+//! | `set` | `{"name", "value"?, "min"?, "max"?, "formula"?, "rename"?, LFO keys?}` | `{"name"}` |
+//!
+//! A value moves between `min` and `max` (0 and 1 unless set). Parameters
+//! read signals as 0..1 of their range; formulas take any number.
 //!
 //! LFO keys: `wave` (sine, triangle, saw up, saw down, square, random,
 //! smooth random, curve), `unit` (beats, seconds), `mode` (loop, bounce,
@@ -132,6 +135,8 @@ pub fn view(s: &Signals) -> J {
                     NodeKind::Value { value } => {
                         o["type"] = "value".into();
                         o["value"] = value.value.into();
+                        o["min"] = value.min.into();
+                        o["max"] = value.max.into();
                         o["address"] = format!("/composition/signals/{}", norm(&n.name)).into();
                     }
                     NodeKind::Expr { formula } => {
@@ -353,7 +358,7 @@ fn add(comp: &mut Composition, sel: &Selection, body: &J) -> Result<J, ApiError>
     let mut s = comp.signals.clone();
     let mut ids = comp.ids.clone();
     let kind = match need(body, "type")? {
-        "value" => NodeKind::value(&mut ids, num(body, "value")?.unwrap_or(0.0)),
+        "value" => NodeKind::value(&mut ids, 0.0),
         "formula" => NodeKind::Expr {
             formula: text(body, "formula")?.unwrap_or("0").to_owned(),
         },
@@ -408,6 +413,7 @@ fn finish_add(
     body: &J,
     src: Option<looper::Source>,
 ) -> Result<J, ApiError> {
+    value_keys(&mut s, id, body)?;
     lfo_keys(&mut s, id, body)?;
     seq_keys(&mut s, id, body)?;
     track_keys(&mut s, id, body)?;
@@ -500,12 +506,7 @@ fn set(comp: &mut Composition, sel: &Selection, body: &J) -> Result<J, ApiError>
     if s.control(id).is_some() && body.get("kind").is_some() {
         return Err(bad("a control keeps its kind; remove it and add another"));
     }
-    if s.control(id).is_none()
-        && let Some(v) = num(body, "value")?
-        && !s.set_value(id, v)
-    {
-        return Err(bad("'value' is only for value signals"));
-    }
+    value_keys(&mut s, id, body)?;
     if let Some(f) = text(body, "formula")? {
         let Some(NodeKind::Expr { formula }) = s.node_mut(id).map(|n| &mut n.kind) else {
             return Err(bad("'formula' is only for formula signals"));
@@ -541,6 +542,30 @@ fn set(comp: &mut Composition, sel: &Selection, body: &J) -> Result<J, ApiError>
     comp.signals = s;
     comp.ids = ids;
     Ok(json!({ "name": name }))
+}
+
+/// `min`, `max` and `value` of `body` onto value node `id` (refused on other
+/// kinds; a panel control's `value` is [`panel_keys`]' business).
+fn value_keys(s: &mut Signals, id: crate::Id, body: &J) -> Result<(), ApiError> {
+    let (min, max) = (num(body, "min")?, num(body, "max")?);
+    let v = num(body, "value").ok().flatten().filter(|_| s.control(id).is_none());
+    let Some(NodeKind::Value { value }) = s.node_mut(id).map(|n| &mut n.kind) else {
+        return if min.is_some() || max.is_some() || v.is_some() {
+            Err(bad("'value', 'min' and 'max' are only for value signals"))
+        } else {
+            Ok(())
+        };
+    };
+    if body.get("value").is_some_and(|v| !v.is_null()) && v.is_none() {
+        return Err(bad("'value' must be a number"));
+    }
+    if (min.is_some() || max.is_some()) && !value.set_limits(min.unwrap_or(value.min), max.unwrap_or(value.max)) {
+        return Err(bad("'min' must be below 'max'"));
+    }
+    if let Some(v) = v {
+        value.set(v);
+    }
+    Ok(())
 }
 
 /// `name` in `all` (case, spaces and `_` ignored).
@@ -1300,6 +1325,30 @@ mod tests {
         assert_eq!(view(&c.signals)[1]["out"], 0.8);
         ok(&mut c, "remove", json!({ "name": "Double" }));
         assert_eq!(c.signals.nodes.len(), 1);
+    }
+
+    #[test]
+    fn value_limits() {
+        let mut c = Composition::new("t", 1, 1);
+        let add = json!({ "type": "value", "min": 10, "max": 20, "value": 12 });
+        ok(&mut c, "add", add);
+        c.signals.step(&SignalCtx::default());
+        let v = &view(&c.signals)[0];
+        assert_eq!(
+            (&v["min"], &v["max"], &v["out"]),
+            (&json!(10.0), &json!(20.0), &json!(12.0))
+        );
+        // OSC / MIDI sweep the whole range.
+        let half = crate::control::Value::Float(0.5);
+        control::apply(&mut c, &Selection::default(), "/composition/signals/value1", &half);
+        assert_eq!(view(&c.signals)[0]["value"], 15.0);
+        ok(&mut c, "set", json!({ "name": "value 1", "max": 14 }));
+        assert_eq!(view(&c.signals)[0]["value"], 14.0, "kept inside");
+        assert_eq!(err(&mut c, "set", json!({ "name": "value 1", "min": 14 })).0, 400);
+        ok(&mut c, "add", json!({ "type": "lfo" }));
+        assert_eq!(err(&mut c, "set", json!({ "name": "lfo 1", "min": 0 })).0, 400);
+        let back: Composition = serde_json::from_str(&serde_json::to_string(&c).unwrap()).unwrap();
+        assert_eq!(view(&back.signals)[0]["max"], 14.0);
     }
 
     #[test]

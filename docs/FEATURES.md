@@ -105,7 +105,7 @@ Status words used below:
   parameters follow. Drag a signal onto any parameter row to bind it. A
   parameter can follow several signals: the one that moved last wins (your
   own slider, MIDI or OSC move counts too), or they add, multiply, or take
-  the max / min. Each input has a min and max in the parameter's own units
+  the max / min. A value has a Min and a Max of its own. Each input has a min and max in the parameter's own units
   (on its row, or as two handles on the slider), invert, steps, smoothing,
   a dead band, a curve and a formula. Saved with the composition. *new*
 - **LFO signals**: sine, triangle, saw, square, random, smooth random or a

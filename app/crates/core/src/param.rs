@@ -274,6 +274,24 @@ impl RangeParam {
     pub fn set(&mut self, v: f64) {
         self.value = v.clamp(self.min, self.max);
     }
+    /// Change the limits; false (and unchanged) unless `min` is below `max`.
+    /// The value stays where it is as far as the new limits allow; an
+    /// animation keeps covering the same part of the range.
+    pub fn set_limits(&mut self, min: f64, max: f64) -> bool {
+        if !(min.is_finite() && max.is_finite() && min < max) {
+            return false;
+        }
+        let (lo, span) = (self.min, self.max - self.min);
+        if let Some(d) = self.drive.as_mut().filter(|_| span > 0.0) {
+            for v in [&mut d.from, &mut d.to] {
+                *v = min + (*v - lo) / span * (max - min);
+            }
+            d.base = d.base.clamp(min, max);
+        }
+        (self.min, self.max) = (min, max);
+        self.set(self.value);
+        true
+    }
     /// Two values this close are the same mark.
     fn mark_eps(&self) -> f64 {
         (self.max - self.min).abs() * 1e-6
