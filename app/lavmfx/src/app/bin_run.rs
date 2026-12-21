@@ -107,6 +107,12 @@ impl LavmfxApp {
             .map(|s| s.clip)
     }
 
+    /// The selected layer, else the selected clip's: where bins play that
+    /// aren't fixed to a layer.
+    pub(super) fn launch_layer(&self) -> Option<usize> {
+        self.selected_layer.or(self.focus_layer())
+    }
+
     /// Launch clip `clip` of bin `bin_id`: on the bin's quantise boundary,
     /// or now. The voice mode picks the layer.
     pub(crate) fn trigger_bin(&mut self, bin_id: Id, clip: Id) {
@@ -278,10 +284,7 @@ impl LavmfxApp {
     /// start it. `by_hand`: not by autopilot (mixers auto-fade to it).
     pub(crate) fn trigger_bin_now(&mut self, bin_id: Id, clip: Id, layer: Option<Id>, by_hand: bool) {
         let layers: Vec<Id> = self.comp.layers.iter().map(|l| l.id).collect();
-        let selected = self
-            .selected_layer
-            .or(self.focus_layer())
-            .and_then(|i| layers.get(i).copied());
+        let selected = self.launch_layer().and_then(|i| layers.get(i).copied());
         let on_layer: HashMap<Id, Option<u64>> = (0..layers.len())
             .map(|li| {
                 let started = self
