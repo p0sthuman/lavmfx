@@ -49,11 +49,15 @@
 //! Control panels: `add {"type": "panel", "cols"?, "rows"?}` makes an empty
 //! one, `add {"type": "control", "panel", "kind"?, "name"?, control keys?}`
 //! puts a control on it. Kinds: slider, button, toggle, xy pad, colour,
-//! multi slider. Controls are signals (an XY pad gives `<name> x` and
-//! `<name> y`, a multi-slider `<name> s1`…); `set` and `remove` take the
+//! multi slider, multi toggle, multi select. Controls are signals (an XY pad gives `<name> x` and
+//! `<name> y`, a multi-slider `<name> s1`…, a multi toggle or select
+//! `<name> t1`…); `set` and `remove` take the
 //! control's name. Control keys: `value` (slider 0..1, toggle on from 0.5),
 //! `x`, `y` (pad), `values` (multi-slider, from the first), `colour`
 //! (`"#rrggbb"`), `sliders` (how many), `horizontal` (multi-slider), `at` (`[column, row]`, from 0),
+//! `toggles` (how many), `labels` (a text per toggle, `""` = its number),
+//! `layers` (multi select: toggle n selects layer n and shows whether it's the
+//! selected one; `values` then follow the selection),
 //! `size` (`[columns, rows]`), `expression` (`$VAL` is the hand-set value,
 //! other signals by name; `""` removes it). `export {"name"}` answers
 //! `{"panel"}`, the panel as a file; `import {"panel"}` adds one.
@@ -264,6 +268,11 @@ fn control_json(panel: &str, c: &super::panel::Control) -> J {
         Body::Multi { sliders, horizontal } => {
             j["values"] = sliders.iter().map(|p| p.value).collect::<Vec<_>>().into();
             j["horizontal"] = (*horizontal).into();
+        }
+        Body::Toggles { toggles, layers, .. } => {
+            j["values"] = toggles.iter().map(|t| t.value).collect::<Vec<_>>().into();
+            j["labels"] = (0..toggles.len()).map(|k| c.label(k)).collect::<Vec<_>>().into();
+            j["layers"] = (*layers).into();
         }
     }
     if let Some(f) = &c.formula {
@@ -701,7 +710,19 @@ fn panel_keys(s: &mut Signals, ids: &mut crate::IdGen, id: crate::Id, body: &J) 
         let n = |v: Option<f64>, old: u32| v.map_or(old, |v| v.round().clamp(1.0, 32.0) as u32);
         p.set_grid(n(cols, p.cols), n(rows, p.rows));
     }
-    const KEYS: [&str; 8] = ["x", "y", "colour", "sliders", "horizontal", "at", "size", "expression"];
+    const KEYS: [&str; 11] = [
+        "x",
+        "y",
+        "colour",
+        "sliders",
+        "toggles",
+        "labels",
+        "layers",
+        "horizontal",
+        "at",
+        "size",
+        "expression",
+    ];
     let Some((panel, cid)) = s.control(id).map(|(p, c)| (p, c.id)) else {
         return if KEYS.iter().any(|k| body.get(*k).is_some()) {
             Err(bad(format!("{} are only for panel controls", KEYS.join(", "))))
@@ -709,12 +730,21 @@ fn panel_keys(s: &mut Signals, ids: &mut crate::IdGen, id: crate::Id, body: &J) 
             Ok(())
         };
     };
-    if let Some(n) = num(body, "sliders")? {
-        if !matches!(s.control(cid).map(|(_, c)| &c.body), Some(Body::Multi { .. })) {
-            return Err(bad("'sliders' is only for multi-sliders"));
+    for (key, what) in [
+        ("sliders", "multi-sliders"),
+        ("toggles", "multi toggles and multi selects"),
+    ] {
+        let Some(n) = num(body, key)? else { continue };
+        let fits = match s.control(cid).map(|(_, c)| &c.body) {
+            Some(Body::Multi { .. }) => key == "sliders",
+            Some(Body::Toggles { .. }) => key == "toggles",
+            _ => false,
+        };
+        if !fits {
+            return Err(bad(format!("'{key}' is only for {what}")));
         }
-        s.set_control_sliders(ids, cid, n.round().clamp(2.0, 32.0) as u32)
-            .map_err(|e| bad(format!("sliders: {e}")))?;
+        s.set_control_count(ids, cid, n.round().clamp(2.0, 32.0) as u32)
+            .map_err(|e| bad(format!("{key}: {e}")))?;
     }
     let (at, size) = (pair(body, "at")?, pair(body, "size")?);
     if let Some(p) = s.panel_mut(panel).filter(|_| at.is_some() || size.is_some())
@@ -767,20 +797,52 @@ fn panel_keys(s: &mut Signals, ids: &mut crate::IdGen, id: crate::Id, body: &J) 
         };
         *horizontal = v.as_bool().ok_or_else(|| bad("'horizontal' must be true or false"))?;
     }
-    if let Some(v) = body.get("values").filter(|v| !v.is_null()) {
-        let Body::Multi { sliders, .. } = &mut c.body else {
-            return wrong("values");
+    if let Some(v) = body.get("layers").filter(|v| !v.is_null()) {
+        if c.body.kind() != Kind::Select {
+            return wrong("layers");
+        }
+        let on = v.as_bool().ok_or_else(|| bad("'layers' must be true or false"))?;
+        if on != c.is_layers() {
+            c.set_layers(on);
+        }
+    }
+    if let Some(v) = body.get("labels").filter(|v| !v.is_null()) {
+        let Body::Toggles { toggles, .. } = &c.body else {
+            return wrong("labels");
         };
+        let n = toggles.len();
+        let v = v.as_array().ok_or_else(|| bad("'labels' must be a list"))?;
+        if v.len() > n {
+            return Err(bad(format!("'labels' has {} texts for {n} toggles", v.len())));
+        }
+        for (k, v) in v.iter().enumerate() {
+            c.set_label(k, v.as_str().ok_or_else(|| bad("'labels' must be texts"))?);
+        }
+    }
+    if let Some(v) = body.get("values").filter(|v| !v.is_null()) {
         let v = v.as_array().ok_or_else(|| bad("'values' must be a list"))?;
-        if v.len() > sliders.len() {
+        let what = match &c.body {
+            Body::Multi { .. } => "sliders",
+            Body::Toggles { .. } => "toggles",
+            _ => return wrong("values"),
+        };
+        if v.len() > c.body.parts() {
             return Err(bad(format!(
-                "'values' has {} numbers for {} sliders",
+                "'values' has {} values for {} {what}",
                 v.len(),
-                sliders.len()
+                c.body.parts()
             )));
         }
-        for (p, v) in sliders.iter_mut().zip(v) {
-            p.set(v.as_f64().ok_or_else(|| bad("'values' must be numbers"))?);
+        for (k, v) in v.iter().enumerate() {
+            let on = v.as_bool();
+            let v = v
+                .as_f64()
+                .or(on.map(|b| f64::from(u8::from(b))))
+                .ok_or_else(|| bad("'values' must be numbers (toggles: true or false)"))?;
+            match &mut c.body {
+                Body::Multi { sliders, .. } => sliders[k].set(v),
+                _ => c.put(k, v >= 0.5),
+            }
         }
     }
     Ok(())
@@ -1349,6 +1411,42 @@ mod tests {
         assert_eq!(err(&mut c, "set", json!({ "name": "lfo 1", "min": 0 })).0, 400);
         let back: Composition = serde_json::from_str(&serde_json::to_string(&c).unwrap()).unwrap();
         assert_eq!(view(&back.signals)[0]["max"], 14.0);
+    }
+
+    #[test]
+    fn toggle_groups() {
+        let mut c = Composition::new("t", 1, 1);
+        ok(&mut c, "add", json!({ "type": "panel" }));
+        let add = json!({ "type": "control", "panel": "panel 1", "kind": "multi select", "toggles": 3,
+            "labels": ["Red", "", "Blue"], "values": [true, false, true] });
+        assert_eq!(ok(&mut c, "add", add)["name"], "Select 1");
+        let get = |c: &Composition| view(&c.signals)[0]["controls"][0].clone();
+        assert_eq!(get(&c)["labels"], json!(["Red", "2", "Blue"]));
+        assert_eq!(get(&c)["values"], json!([false, false, true]), "one at most");
+        assert_eq!(get(&c)["signals"][2]["name"], "Select 1 t3");
+        ok(&mut c, "set", json!({ "name": "select 1", "layers": true }));
+        c.signals.sync_layers(Some(0), &["Layer 1"]);
+        assert_eq!(get(&c)["labels"], json!(["Layer 1", null, null]));
+        assert_eq!(get(&c)["values"], json!([true, false, false]));
+        for bad in [
+            json!({ "sliders": 4 }),
+            json!({ "labels": [1] }),
+            json!({ "layers": 1 }),
+        ] {
+            let mut body = bad;
+            body["name"] = "select 1".into();
+            assert_eq!(err(&mut c, "set", body).0, 400);
+        }
+        let add = json!({ "type": "control", "panel": "panel 1", "kind": "multi toggle", "values": [1, 1] });
+        ok(&mut c, "add", add);
+        assert_eq!(
+            view(&c.signals)[0]["controls"][1]["values"],
+            json!([true, true, false, false])
+        );
+        assert_eq!(
+            err(&mut c, "set", json!({ "name": "toggles 1", "layers": true })).0,
+            400
+        );
     }
 
     #[test]

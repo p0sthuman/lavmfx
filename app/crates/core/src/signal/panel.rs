@@ -1,17 +1,22 @@
-//! Control panel node: sliders, buttons, toggles, XY pads, colours and
-//! multi-sliders laid out on a grid of cells.
+//! Control panel node: sliders, buttons, toggles (single or in a group), XY
+//! pads, colours and multi-sliders laid out on a grid of cells.
 //!
 //! Every value of a control is its own signal, whose id is the id of the
 //! parameter behind it: a slider, button, toggle or colour gives one signal
 //! under the control's name, an XY pad two (`<name> x`, `<name> y`), a
-//! multi-slider one per fader (`<name> s1`, `<name> s2`…). The panel itself
+//! multi-slider one per fader (`<name> s1`, `<name> s2`…), a group of toggles
+//! one per toggle (`<name> t1`…). The panel itself
 //! has a name on the bus but no output.
 //!
 //! The parameters are reached at `/composition/signals/<panel>/<control>`
-//! (`…/x`, `…/y`, `…/sliders/<n>` for the ones with several), so OSC, MIDI,
+//! (`…/x`, `…/y`, `…/sliders/<n>`, `…/toggles/<n>` for the ones with several), so OSC, MIDI,
 //! keys and cues move them. A button is an event parameter that holds: its
 //! signal is 1 from press to release ([`crate::trigger::hold`]), and at
 //! least one frame, so a fast tap is never lost and no press is an edit.
+//!
+//! In a multi select one toggle at most is on: the one that turns on, from
+//! wherever, turns the others off. It can stand for the layers: then the lit
+//! toggle is the selected layer ([`super::Signals::sync_layers`]).
 //!
 //! A control can carry a formula ([`super::expr`]): `$VAL` is its hand-set
 //! value (0..1) and other signals are read by name; the signal is then the
@@ -27,7 +32,7 @@ use crate::param::{BoolParam, ColorParam, EventParam, RangeParam};
 
 /// Largest grid (cells per side).
 pub const MAX_CELLS: u32 = 32;
-/// Most faders of a multi-slider.
+/// Most faders of a multi-slider, or toggles of a group.
 pub const MAX_SLIDERS: u32 = 32;
 
 /// The kinds of control, for menus and the API.
@@ -39,16 +44,22 @@ pub enum Kind {
     Pad,
     Colour,
     Multi,
+    /// Toggles that are each on or off.
+    Toggles,
+    /// Toggles of which one at most is on.
+    Select,
 }
 
 impl Kind {
-    pub const ALL: [(Kind, &'static str); 6] = [
+    pub const ALL: [(Kind, &'static str); 8] = [
         (Kind::Slider, "Slider"),
         (Kind::Button, "Button"),
         (Kind::Toggle, "Toggle"),
         (Kind::Pad, "XY Pad"),
         (Kind::Colour, "Colour"),
         (Kind::Multi, "Multi Slider"),
+        (Kind::Toggles, "Multi Toggle"),
+        (Kind::Select, "Multi Select"),
     ];
 
     pub fn name(self) -> &'static str {
@@ -60,6 +71,8 @@ impl Kind {
         match self {
             Kind::Pad => "Pad",
             Kind::Multi => "Multi",
+            Kind::Toggles => "Toggles",
+            Kind::Select => "Select",
             k => k.name(),
         }
     }
@@ -67,7 +80,7 @@ impl Kind {
     /// Cells a new one takes (width, height).
     fn size(self) -> (u32, u32) {
         match self {
-            Kind::Slider => (4, 1),
+            Kind::Slider | Kind::Toggles | Kind::Select => (4, 1),
             Kind::Button | Kind::Toggle => (2, 1),
             Kind::Colour => (2, 2),
             Kind::Pad => (3, 3),
@@ -104,6 +117,19 @@ pub enum Body {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         horizontal: bool,
     },
+    Toggles {
+        toggles: Vec<BoolParam>,
+        /// One at most is on (a multi select).
+        #[serde(default)]
+        exclusive: bool,
+        /// What is written on them; missing or empty: their number.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        labels: Vec<String>,
+        /// Toggle n is layer n: the lit one is the selected layer. Always
+        /// `exclusive`.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        layers: bool,
+    },
 }
 
 fn unit(ids: &mut IdGen, v: f64) -> RangeParam {
@@ -131,6 +157,12 @@ impl Body {
                 sliders: (0..8).map(|_| unit(ids, 0.0)).collect(),
                 horizontal: false,
             },
+            Kind::Toggles | Kind::Select => Body::Toggles {
+                toggles: (0..4).map(|_| BoolParam::new(ids.alloc(), false)).collect(),
+                exclusive: kind == Kind::Select,
+                labels: Vec::new(),
+                layers: false,
+            },
         }
     }
 
@@ -142,6 +174,8 @@ impl Body {
             Body::Pad { .. } => Kind::Pad,
             Body::Colour { .. } => Kind::Colour,
             Body::Multi { .. } => Kind::Multi,
+            Body::Toggles { exclusive: true, .. } => Kind::Select,
+            Body::Toggles { .. } => Kind::Toggles,
         }
     }
 
@@ -150,6 +184,7 @@ impl Body {
         match self {
             Body::Pad { .. } => 2,
             Body::Multi { sliders, .. } => sliders.len(),
+            Body::Toggles { toggles, .. } => toggles.len(),
             _ => 1,
         }
     }
@@ -164,6 +199,7 @@ impl Body {
             (Body::Pad { y, .. }, 1) => y.id,
             (Body::Colour { colour }, 0) => colour.id,
             (Body::Multi { sliders, .. }, k) => sliders.get(k)?.id,
+            (Body::Toggles { toggles, .. }, k) => toggles.get(k)?.id,
             _ => return None,
         })
     }
@@ -174,7 +210,7 @@ impl Body {
             Body::Slider { value } => vec![value],
             Body::Pad { x, y } => vec![x, y],
             Body::Multi { sliders, .. } => sliders.iter_mut().collect(),
-            Body::Button { .. } | Body::Toggle { .. } | Body::Colour { .. } => vec![],
+            Body::Button { .. } | Body::Toggle { .. } | Body::Toggles { .. } | Body::Colour { .. } => vec![],
         }
     }
 
@@ -189,6 +225,7 @@ impl Body {
         match self {
             Body::Button { press } => press.id = ids.alloc(),
             Body::Toggle { value } => value.id = ids.alloc(),
+            Body::Toggles { toggles, .. } => toggles.iter_mut().for_each(|t| t.id = ids.alloc()),
             Body::Colour { colour } => {
                 colour.id = ids.alloc();
                 colour.inputs = None;
@@ -214,6 +251,7 @@ impl Body {
             }
             Body::Colour { colour } => seq::hue(parse_color(&colour.value)),
             Body::Multi { sliders, .. } => sliders.get(k).map_or(0.0, |p| p.value),
+            Body::Toggles { toggles, .. } => f64::from(u8::from(toggles.get(k).is_some_and(|t| t.value))),
         }
     }
 }
@@ -248,6 +286,13 @@ pub struct Control {
     /// Output per part this frame (runtime).
     #[serde(default, rename = "rt_out", skip_serializing_if = "skip_runtime")]
     pub outs: Vec<f64>,
+    /// Which toggles of a group were on last frame, to tell which one turned
+    /// on since (runtime; empty: not looked yet).
+    #[serde(default, rename = "rt_seen", skip_serializing_if = "skip_runtime")]
+    pub(super) seen: Vec<bool>,
+    /// The layers' names, for toggles that stand for layers (runtime).
+    #[serde(skip)]
+    pub(super) layer_names: Vec<String>,
     #[serde(skip)]
     pub(super) rt: NodeRuntime,
 }
@@ -257,6 +302,7 @@ fn part_name(name: &str, body: &Body, k: usize) -> String {
     match body {
         Body::Pad { .. } => format!("{name} {}", if k == 0 { "x" } else { "y" }),
         Body::Multi { .. } => format!("{name} s{}", k + 1),
+        Body::Toggles { .. } => format!("{name} t{}", k + 1),
         _ => name.to_owned(),
     }
 }
@@ -296,23 +342,190 @@ impl Control {
 
     /// The hand-set values into the outputs (before the formula).
     pub(super) fn read(&mut self, ctx: &SignalCtx<'_>) {
+        self.settle();
         let n = self.body.parts();
         self.outs.clear();
         self.outs.extend((0..n).map(|k| self.body.raw(k, ctx)));
     }
 
-    /// Give a multi-slider `n` faders; false for other kinds.
-    pub fn set_sliders(&mut self, ids: &mut IdGen, n: u32) -> bool {
-        let Body::Multi { sliders, .. } = &mut self.body else {
-            return false;
-        };
+    /// Give a multi-slider `n` faders, a group `n` toggles; false for other
+    /// kinds.
+    pub fn set_count(&mut self, ids: &mut IdGen, n: u32) -> bool {
         let n = n.clamp(2, MAX_SLIDERS) as usize;
-        sliders.truncate(n);
-        while sliders.len() < n {
-            sliders.push(unit(ids, 0.0));
+        match &mut self.body {
+            Body::Multi { sliders, .. } => {
+                sliders.truncate(n);
+                while sliders.len() < n {
+                    sliders.push(unit(ids, 0.0));
+                }
+            }
+            Body::Toggles { toggles, labels, .. } => {
+                toggles.truncate(n);
+                labels.truncate(n);
+                while toggles.len() < n {
+                    toggles.push(BoolParam::new(ids.alloc(), false));
+                }
+            }
+            _ => return false,
         }
         true
     }
+
+    /// Turn toggle `k` of a group on or off; on turns the others of a multi
+    /// select off.
+    pub fn put(&mut self, k: usize, on: bool) {
+        let Body::Toggles { toggles, exclusive, .. } = &mut self.body else {
+            return;
+        };
+        if on && *exclusive && k < toggles.len() {
+            toggles.iter_mut().for_each(|t| t.value = false);
+        }
+        if let Some(t) = toggles.get_mut(k) {
+            t.value = on;
+        }
+    }
+
+    /// Toggle `k` of a group is pressed: it flips, but the selected layer
+    /// stays selected.
+    pub fn press(&mut self, k: usize) {
+        let Body::Toggles { toggles, layers, .. } = &self.body else {
+            return;
+        };
+        if let Some(on) = toggles.get(k).map(|t| t.value) {
+            self.put(k, !on || *layers);
+        }
+    }
+
+    /// The toggle that turned on since the last look.
+    fn turned_on(&self) -> Option<usize> {
+        let Body::Toggles { toggles, .. } = &self.body else {
+            return None;
+        };
+        (0..toggles.len()).find(|&k| toggles[k].value && self.seen.get(k) == Some(&false))
+    }
+
+    /// A multi select with several on (turned on over OSC, MIDI, a cue…):
+    /// the newest stays on. Layer toggles are [`super::Signals::sync_layers`]' business.
+    fn settle(&mut self) {
+        let new = self.turned_on();
+        let Body::Toggles {
+            toggles,
+            exclusive,
+            layers,
+            ..
+        } = &self.body
+        else {
+            return;
+        };
+        if *layers {
+            return;
+        }
+        if *exclusive
+            && toggles.iter().filter(|t| t.value).count() > 1
+            && let Some(k) = new.or_else(|| toggles.iter().position(|t| t.value))
+        {
+            self.put(k, true);
+        }
+        self.note();
+    }
+
+    /// Remember which toggles are on.
+    fn note(&mut self) {
+        if let Body::Toggles { toggles, .. } = &self.body {
+            self.seen.clear();
+            self.seen.extend(toggles.iter().map(|t| t.value));
+        }
+    }
+
+    /// Its toggles stand for the layers.
+    pub fn is_layers(&self) -> bool {
+        matches!(&self.body, Body::Toggles { layers: true, .. })
+    }
+
+    /// The layer a layer toggle picked since the last frame.
+    pub(super) fn picked_layer(&self) -> Option<usize> {
+        self.is_layers().then(|| self.turned_on()).flatten()
+    }
+
+    /// Light the toggle of `selected`, and take the layers' names.
+    pub(super) fn show_layer(&mut self, selected: Option<usize>, names: &[&str]) {
+        if !self.is_layers() {
+            return;
+        }
+        if let Body::Toggles { toggles, .. } = &mut self.body {
+            for (k, t) in toggles.iter_mut().enumerate() {
+                t.value = selected == Some(k);
+            }
+        }
+        self.note();
+        if self.layer_names != names {
+            self.layer_names = names.iter().map(|n| (*n).to_owned()).collect();
+        }
+    }
+
+    /// What is written on toggle `k` of a group. `None`: it stands for a
+    /// layer there isn't.
+    pub fn label(&self, k: usize) -> Option<String> {
+        let Body::Toggles { labels, layers, .. } = &self.body else {
+            return None;
+        };
+        if *layers {
+            return self.layer_names.get(k).cloned();
+        }
+        let own = labels.get(k).filter(|l| !l.trim().is_empty());
+        Some(own.cloned().unwrap_or_else(|| (k + 1).to_string()))
+    }
+
+    /// Write `text` on toggle `k` of a group (empty: its number).
+    pub fn set_label(&mut self, k: usize, text: &str) {
+        let Body::Toggles { toggles, labels, .. } = &mut self.body else {
+            return;
+        };
+        if k >= toggles.len() {
+            return;
+        }
+        if labels.len() <= k {
+            labels.resize(k + 1, String::new());
+        }
+        text.trim().clone_into(&mut labels[k]);
+        while labels.last().is_some_and(String::is_empty) {
+            labels.pop();
+        }
+    }
+
+    /// Have the toggles stand for the layers, or not any more.
+    pub fn set_layers(&mut self, on: bool) {
+        if let Body::Toggles { layers, exclusive, .. } = &mut self.body {
+            *layers = on;
+            *exclusive |= on;
+            // What is lit now was no pick of a layer.
+            self.seen.clear();
+        }
+    }
+
+    /// One toggle at most on, or each on its own (layers are always the
+    /// first).
+    pub fn set_exclusive(&mut self, on: bool) {
+        if let Body::Toggles { layers, exclusive, .. } = &mut self.body {
+            *exclusive = on;
+            *layers &= on;
+            self.settle();
+        }
+    }
+}
+
+/// Columns and rows for `n` buttons in `w` × `h`: the split whose buttons are
+/// closest to twice as wide as high, with few empty places.
+pub fn arrange(n: usize, w: f64, h: f64) -> (usize, usize) {
+    let n = n.max(1);
+    let (w, h) = (w.max(1.0), h.max(1.0));
+    let cost = |cols: usize| {
+        let rows = n.div_ceil(cols);
+        let shape = (w / cols as f64) / (h / rows as f64) / 2.0;
+        shape.ln().abs() + (cols * rows - n) as f64 / n as f64
+    };
+    let cols = (1..=n).min_by(|a, b| cost(*a).total_cmp(&cost(*b))).unwrap_or(1);
+    (cols, n.div_ceil(cols))
 }
 
 /// A panel: its grid and its controls.
@@ -449,6 +662,10 @@ impl PanelFile {
             {
                 return Err(format!("'{}' must have 1 to {MAX_SLIDERS} sliders", c.name));
             }
+            if matches!(&c.body, Body::Toggles { toggles, .. } if toggles.is_empty() || toggles.len() > MAX_SLIDERS as usize)
+            {
+                return Err(format!("'{}' must have 1 to {MAX_SLIDERS} toggles", c.name));
+            }
         }
         Ok(f)
     }
@@ -460,6 +677,7 @@ impl Control {
         self.id = ids.alloc();
         self.body.renew(ids);
         self.outs.clear();
+        self.seen.clear();
         self.rt = NodeRuntime::default();
     }
 }
@@ -521,9 +739,9 @@ mod tests {
         let col = c.signals.id_by_name("colour 1").unwrap();
         assert_eq!(f.colour(col), Some([0.0, 1.0, 0.0, 1.0]));
         assert_eq!(c.signals.colour_track(col), Some(col));
-        // Panels aren't signals; 6 controls give 1+1+1+2+1+8.
-        assert_eq!(f.len(), 14);
-        assert_eq!(c.signals.outputs().len(), 14);
+        // Panels aren't signals; 8 controls give 1+1+1+2+1+8+4+4.
+        assert_eq!(f.len(), 22);
+        assert_eq!(c.signals.outputs().len(), 22);
         assert_eq!(c.signals.output(p), None);
         // The listed addresses are the ones that work.
         let all = control::param_addresses(&c);
@@ -728,7 +946,7 @@ mod tests {
         let mut seen: Vec<Id> = fresh.outputs().iter().map(|o| o.id).collect();
         seen.sort_unstable();
         seen.dedup();
-        assert_eq!(seen.len(), 14, "every id its own");
+        assert_eq!(seen.len(), 22, "every id its own");
         // Bad files.
         for edit in [
             |f: &mut PanelFile| f.lavmfx_panel = 2,
@@ -756,12 +974,112 @@ mod tests {
         let v = c.signals.add_value(&mut c.ids, 0.0);
         c.signals.rename(v, "Multi 1 s9").unwrap();
         let first = c.signals.id_by_name("multi 1 s1");
-        assert_eq!(c.signals.set_control_sliders(&mut c.ids, m, 9), Err(NameError::Taken));
+        assert_eq!(c.signals.set_control_count(&mut c.ids, m, 9), Err(NameError::Taken));
         c.signals.remove(v);
-        c.signals.set_control_sliders(&mut c.ids, m, 9).unwrap();
+        c.signals.set_control_count(&mut c.ids, m, 9).unwrap();
         assert!(c.signals.id_by_name("multi 1 s9").is_some());
-        c.signals.set_control_sliders(&mut c.ids, m, 1).unwrap();
+        c.signals.set_control_count(&mut c.ids, m, 1).unwrap();
         assert_eq!(c.signals.control(m).unwrap().1.body.parts(), 2, "at least two");
         assert_eq!(c.signals.id_by_name("multi 1 s1"), first, "bindings survive");
+    }
+
+    fn on(c: &Composition, id: Id) -> Vec<usize> {
+        let c = c.signals.control(id).unwrap().1;
+        (0..c.body.parts()).filter(|&k| c.out(k) > 0.5).collect()
+    }
+
+    fn turn(c: &mut Composition, address: &str, v: bool) {
+        let out = control::apply(c, &Selection::default(), address, &Value::Bool(v));
+        assert!(matches!(out, Outcome::Changed), "{address}: {out:?}");
+    }
+
+    #[test]
+    fn multi_select_keeps_the_newest() {
+        let (mut c, p) = comp();
+        let s = add(&mut c, p, Kind::Select);
+        let at = |k: usize| format!("/composition/signals/panel1/select1/toggles/{k}");
+        c.signals.step(&SignalCtx::default());
+        for k in [3, 1, 4] {
+            turn(&mut c, &at(k), true);
+            c.signals.step(&SignalCtx::default());
+            assert_eq!(on(&c, s), [k - 1]);
+        }
+        // It's a toggle: off again leaves none.
+        c.signals.control_mut(s).unwrap().press(3);
+        c.signals.step(&SignalCtx::default());
+        assert!(on(&c, s).is_empty());
+        // A multi toggle keeps them all.
+        let t = add(&mut c, p, Kind::Toggles);
+        turn(&mut c, "/composition/signals/panel1/toggles1/toggles/1", true);
+        turn(&mut c, "/composition/signals/panel1/toggles1/toggles/3", true);
+        c.signals.step(&SignalCtx::default());
+        assert_eq!(on(&c, t), [0, 2]);
+        // Turned into a multi select one stays.
+        c.signals.control_mut(t).unwrap().set_exclusive(true);
+        c.signals.step(&SignalCtx::default());
+        assert_eq!(on(&c, t), [0]);
+        assert!(c.signals.id_by_name("toggles 1 t4").is_some());
+        // What's lit is saved, the memory of it isn't.
+        let text = serde_json::to_string(&c).unwrap();
+        assert!(!text.contains("rt_seen"));
+        let mut back: Composition = serde_json::from_str(&text).unwrap();
+        back.signals.step(&SignalCtx::default());
+        assert_eq!(on(&back, t), [0]);
+    }
+
+    #[test]
+    fn toggles_show_and_pick_the_layer() {
+        let (mut c, p) = comp();
+        let s = add(&mut c, p, Kind::Select);
+        c.signals.control_mut(s).unwrap().set_layers(true);
+        let names = ["Back", "Middle", "Front"];
+        assert_eq!(c.signals.sync_layers(Some(1), &names), None);
+        c.signals.step(&SignalCtx::default());
+        assert_eq!(on(&c, s), [1]);
+        let key = crate::history::undo_key(&c);
+        // Selected elsewhere: shown, no edit.
+        assert_eq!(c.signals.sync_layers(Some(0), &names), None);
+        c.signals.step(&SignalCtx::default());
+        assert_eq!(on(&c, s), [0]);
+        assert_eq!(crate::history::undo_key(&c), key, "selecting isn't an edit");
+        let look = crate::showcues::base_look_addresses(&c);
+        assert!(!look.iter().any(|a| a.contains("select1")), "nor part of a look");
+        // Pressed, or turned on over OSC: that layer.
+        turn(&mut c, "/composition/signals/panel1/select1/toggles/3", true);
+        assert_eq!(c.signals.sync_layers(Some(0), &names), Some(2));
+        c.signals.step(&SignalCtx::default());
+        assert_eq!(on(&c, s), [2]);
+        // Pressed again, or turned off: it stays selected.
+        c.signals.control_mut(s).unwrap().press(2);
+        assert_eq!(c.signals.sync_layers(Some(2), &names), None);
+        turn(&mut c, "/composition/signals/panel1/select1/toggles/3", false);
+        assert_eq!(c.signals.sync_layers(Some(2), &names), None);
+        c.signals.step(&SignalCtx::default());
+        assert_eq!(on(&c, s), [2]);
+        // The fourth toggle has no layer.
+        let ctl = c.signals.control_mut(s).unwrap();
+        assert_eq!((ctl.label(0).as_deref(), ctl.label(3)), (Some("Back"), None));
+        ctl.press(3);
+        assert_eq!(c.signals.sync_layers(Some(2), &names), None);
+        // Loading a file doesn't pick the layer that was lit when it was saved.
+        let mut back: Composition = serde_json::from_str(&serde_json::to_string(&c).unwrap()).unwrap();
+        assert_eq!(back.signals.sync_layers(Some(0), &names), None);
+    }
+
+    #[test]
+    fn toggle_labels_and_places() {
+        let (mut c, p) = comp();
+        let t = add(&mut c, p, Kind::Toggles);
+        let k = c.signals.control_mut(t).unwrap();
+        k.set_label(1, " Strobe ");
+        assert_eq!(
+            (k.label(0).unwrap(), k.label(1).unwrap()),
+            ("1".into(), "Strobe".into())
+        );
+        k.set_label(1, "");
+        assert!(matches!(&k.body, Body::Toggles { labels, .. } if labels.is_empty()));
+        assert_eq!(arrange(4, 400.0, 40.0), (4, 1));
+        assert_eq!(arrange(4, 60.0, 400.0), (1, 4));
+        assert_eq!(arrange(8, 300.0, 300.0), (2, 4));
     }
 }

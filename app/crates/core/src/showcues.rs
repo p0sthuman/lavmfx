@@ -393,10 +393,15 @@ fn effect_bypass_address(address: &str) -> Option<String> {
 }
 
 /// Value types a cue stores (names and other text, and events, aren't looks).
+/// A switch without its value shows the selection ([`crate::history`] leaves
+/// it out).
 fn recordable(p: &serde_json::Value) -> bool {
+    if p.get("valuetype").and_then(serde_json::Value::as_str) == Some("ParamBoolean") {
+        return p.get("value").is_some();
+    }
     matches!(
         p.get("valuetype").and_then(serde_json::Value::as_str),
-        Some("ParamRange" | "ParamBoolean" | "ParamChoice" | "ParamNumber" | "ParamColor")
+        Some("ParamRange" | "ParamChoice" | "ParamNumber" | "ParamColor")
     )
 }
 

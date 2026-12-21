@@ -25,6 +25,9 @@
     white-space: nowrap; pointer-events: none; }
   .face { display: flex; align-items: center; justify-content: center; background: var(--button); }
   .face .name { position: static; padding: 0 6px; }
+  .group { display: grid; grid-auto-rows: minmax(0, 1fr); gap: 2px; background: none; }
+  .group .face { min-width: 0; border-radius: inherit; overflow: hidden; }
+  .group .none { background: none; border: 1px solid var(--button); }
   .face.on { background: var(--accent); color: var(--on); }
   .fill { position: absolute; background: var(--dim); pointer-events: none; }
   .bar { position: absolute; top: 0; bottom: 0; border-right: 2px solid var(--ground); pointer-events: none; }
@@ -183,6 +186,48 @@ function build(c) {
       }
     });
     label();
+  } else if (c.kind === "Multi Toggle" || c.kind === "Multi Select") {
+    const one = c.kind === "Multi Select", n = c.values.length;
+    el.classList.add("group");
+    const press = k => {
+      if (c.labels[k] === null) return;
+      const on = !c.values[k] || c.layers;
+      // The app turns the others off too: until it says so, they look it.
+      if (one && on) c.values.forEach((_, i) => { if (i !== k) { c.values[i] = false; busy.set(c.ids[i], performance.now() + 400); } });
+      set(k, on, true);
+    };
+    const keys = c.values.map((_, k) => {
+      const b = make("div", "face", el);
+      b.setAttribute("role", "button");
+      make("div", "name", b);
+      b.addEventListener("pointerdown", () => press(k));
+      b.addEventListener("keydown", ev => { if (ev.key === " " && !ev.repeat) { ev.preventDefault(); press(k); } });
+      return b;
+    });
+    // Like `arrange` in the app: buttons about twice as wide as high.
+    const cost = cols => {
+      const rows = Math.ceil(n / cols), w = Math.max(1, el.clientWidth), h = Math.max(1, el.clientHeight);
+      return Math.abs(Math.log(w / cols / (h / rows) / 2)) + (cols * rows - n) / n;
+    };
+    const lay = () => {
+      let cols = 1;
+      for (let i = 2; i <= n; i++) if (cost(i) < cost(cols)) cols = i;
+      el.style.gridTemplateColumns = `repeat(${cols}, minmax(0, 1fr))`;
+      // Layers in one column: from the bottom up, like the clip grid.
+      keys.forEach((b, k) => { b.style.order = cols === 1 && c.layers ? n - k : k; });
+    };
+    d.draw = () => {
+      lay();
+      keys.forEach((b, k) => {
+        const text = c.labels[k];
+        b.firstChild.textContent = text === null ? "" : text;
+        b.classList.toggle("on", c.values[k]);
+        b.classList.toggle("none", text === null);
+        b.tabIndex = text === null ? -1 : 0;
+        b.setAttribute("aria-label", `${c.name}: ${text === null ? k + 1 : text}`);
+        b.setAttribute("aria-pressed", c.values[k]);
+      });
+    };
   }
   d.draw();
   return d;
@@ -194,7 +239,7 @@ function show() {
   $("empty").hidden = !!p;
   if (p) shown = p.id;
   const key = JSON.stringify(panels.map(q => [q.id, q.name]).concat(p ? [p.id, p.cols, p.rows,
-    p.controls.map(c => [c.name, c.kind, c.horizontal, c.cells, c.ids])] : []));
+    p.controls.map(c => [c.name, c.kind, c.horizontal, c.layers, c.labels, c.cells, c.ids])] : []));
   if (key !== layout) {
     layout = key;
     // Rebuilt under a finger: let go of what it held.

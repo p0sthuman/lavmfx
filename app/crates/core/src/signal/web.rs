@@ -37,12 +37,20 @@ pub fn state(s: &Signals, held: &[Id]) -> J {
                             vec![c.into()]
                         }
                         Body::Multi { sliders, .. } => sliders.iter().map(|p| p.normalized().into()).collect(),
+                        Body::Toggles { toggles, .. } => toggles.iter().map(|t| t.value.into()).collect(),
+                    };
+                    // Groups of toggles: what is on them (null: no such layer).
+                    let labels: Vec<Option<String>> = match &c.body {
+                        Body::Toggles { toggles, .. } => (0..toggles.len()).map(|k| c.label(k)).collect(),
+                        _ => Vec::new(),
                     };
                     let ids: Vec<Id> = c.signals().map(|(id, _)| id).collect();
                     json!({
                         "name": c.name,
                         "kind": c.body.kind().name(),
                         "horizontal": matches!(c.body, Body::Multi { horizontal: true, .. }),
+                        "labels": labels,
+                        "layers": c.is_layers(),
                         "cells": [c.cells.x, c.cells.y, c.cells.w, c.cells.h],
                         "ids": ids,
                         "values": values,
@@ -71,6 +79,11 @@ pub fn touch(s: &mut Signals, id: Id, v: &J) -> Option<Touch> {
     let c = s.control_mut(id)?;
     let num = || v.as_f64().filter(|x| x.is_finite());
     let on = || v.as_bool().or_else(|| num().map(|x| x >= 0.5));
+    if let Body::Toggles { toggles, .. } = &c.body {
+        let k = toggles.iter().position(|t| t.id == id)?;
+        c.put(k, on()?);
+        return Some(Touch::Set);
+    }
     match &mut c.body {
         // `control_mut` also finds a control by its own id: not a value.
         Body::Button { press } if press.id == id => return Some(Touch::Hold(id, on()?)),
@@ -119,6 +132,10 @@ mod tests {
             ("pad 1 y", json!(2.0)),
             ("colour 1", json!("#00ff80")),
             ("multi 1 s8", json!(0.75)),
+            ("toggles 1 t1", json!(true)),
+            ("toggles 1 t3", json!(true)),
+            ("select 1 t1", json!(true)),
+            ("select 1 t3", json!(true)),
         ] {
             let i = id(&s, n);
             assert_eq!(touch(&mut s, i, &v), Some(Touch::Set), "{n}");
@@ -139,6 +156,8 @@ mod tests {
         assert_eq!(of("XY Pad"), json!([0.5, 1.0]));
         assert_eq!(of("Colour"), json!(["#00ff80"]));
         assert_eq!(of("Multi Slider")[7], json!(0.75));
+        assert_eq!(of("Multi Toggle"), json!([true, false, true, false]));
+        assert_eq!(of("Multi Select"), json!([false, false, true, false]));
     }
 
     #[test]
