@@ -108,6 +108,13 @@ Status words used below:
   a dead band, a curve and a formula. A value signal also has a Min and Max
   of its own, 0 and 1 unless you change them. Saved with the composition.
   *new*
+- **Math signals**: a list of steps on another signal, each picked from a
+  menu: add, subtract, multiply, divide, average, highest, lowest, power,
+  invert, absolute, wrap, limit, steps, above, smooth. A step works with a
+  number or with another signal (pick it, or drop it on the box), shows its
+  result live, and can be switched off, moved or removed. Right-click a
+  signal (an FFT track, an LFO, a slider on a control panel…) › Calculate
+  with this. *new*
 - **LFO signals**: sine, triangle, saw, square, random, smooth random or a
   drawn curve, over beats (on the clock's grid) or seconds; loop, bounce or
   once with a Restart button; length, phase and width are parameters (OSC,

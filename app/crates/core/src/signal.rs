@@ -37,6 +37,9 @@
 //! signals by name. Each frame they are evaluated after the nodes they read;
 //! a formula that reads itself through others (a cycle), or names a signal
 //! that doesn't exist, outputs 0 and reports why ([`SignalNode::error`]).
+//!
+//! Math nodes ([`NodeKind::Math`], [`math`]) do the same without a formula:
+//! a chain of steps (add, multiply, smooth…) on a signal, read by id.
 
 pub mod api;
 pub mod expr;
@@ -44,6 +47,7 @@ pub mod inputs;
 pub mod lfo;
 pub mod links;
 pub mod looper;
+pub mod math;
 pub mod panel;
 pub mod send;
 pub mod seq;
@@ -152,6 +156,8 @@ struct NodeRuntime {
     /// Per program ref: the signal it reads, resolved this frame.
     deps: Vec<Option<Dep>>,
     error: Option<String>,
+    /// Math nodes: the start value and each step's result, this frame's.
+    results: Vec<f64>,
 }
 
 /// A signal by position: a node, or a part of one.
@@ -192,6 +198,22 @@ impl NodeRuntime {
     }
 }
 
+impl NodeRuntime {
+    /// Find the signals `m` reads.
+    fn resolve_math(&mut self, m: &math::Math, by_id: &std::collections::HashMap<Id, Dep>) {
+        self.compiled = None;
+        self.error = None;
+        self.deps.clear();
+        for id in m.reads() {
+            let d = id.and_then(|id| by_id.get(&id).copied());
+            if id.is_some() && d.is_none() {
+                self.error = Some("a signal it reads was deleted".into());
+            }
+            self.deps.push(d);
+        }
+    }
+}
+
 impl PartialEq for NodeRuntime {
     fn eq(&self, _: &Self) -> bool {
         true
@@ -202,6 +224,12 @@ impl SignalNode {
     /// Why this node outputs 0 instead of its formula (last frame), if so.
     pub fn error(&self) -> Option<&str> {
         self.rt.error.as_deref()
+    }
+
+    /// A math node's start value and each step's result, this frame's
+    /// (empty while it can't run).
+    pub fn math_results(&self) -> &[f64] {
+        &self.rt.results
     }
 }
 
@@ -216,6 +244,8 @@ pub enum NodeKind {
     Value { value: RangeParam },
     /// A formula over other signals ([`expr`]).
     Expr { formula: String },
+    /// Steps of simple math on another signal ([`math`]).
+    Math(Box<math::Math>),
     /// A wave over seconds or beats ([`lfo`]); its settings are parameters
     /// (`/composition/signals/<name>/length`, `phase`, `width`, `restart`).
     Lfo(Box<lfo::Lfo>),
@@ -245,6 +275,7 @@ impl NodeKind {
         match self {
             NodeKind::Value { .. } => "Value",
             NodeKind::Expr { .. } => "Formula",
+            NodeKind::Math(_) => "Math",
             NodeKind::Lfo(_) => "LFO",
             NodeKind::Sequencer(_) => "Sequencer",
             NodeKind::Looper(_) => "Looper",
@@ -269,8 +300,11 @@ pub struct Output {
 /// What nodes can read this frame.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct SignalCtx<'a> {
-    /// Seconds since the last frame.
+    /// Seconds since the last frame, times the composition's speed.
     pub dt: f64,
+    /// The same in real time (`None`: `dt`), for smoothing, which must go on
+    /// at speed 0.
+    pub wall_dt: Option<f64>,
     /// Composition beats (clock).
     pub beats: f64,
     /// Composition tempo (BPM).
@@ -913,7 +947,7 @@ impl Signals {
         self.nodes.iter_mut().flat_map(|n| -> Vec<&mut RangeParam> {
             match &mut n.kind {
                 NodeKind::Value { value } => vec![value],
-                NodeKind::Expr { .. } => vec![],
+                NodeKind::Expr { .. } | NodeKind::Math(_) => vec![],
                 NodeKind::Lfo(l) => vec![&mut l.length, &mut l.phase, &mut l.width],
                 NodeKind::Sequencer(q) => vec![&mut q.length, &mut q.position],
                 NodeKind::Looper(l) => vec![&mut l.input],
@@ -1091,11 +1125,26 @@ impl Signals {
                 self.nodes[i].out = if n > 1 { q.cur as f64 / (n - 1) as f64 } else { 0.0 };
                 continue;
             }
+            if let NodeKind::Math(m) = &self.nodes[i].kind {
+                let rt = &self.nodes[i].rt;
+                let results = if rt.error.is_none() {
+                    let read: Vec<f64> = rt.deps.iter().map(|d| self.read(d)).collect();
+                    m.run(&read, &rt.results, ctx.wall_dt.unwrap_or(ctx.dt))
+                } else {
+                    Vec::new()
+                };
+                let n = &mut self.nodes[i];
+                n.out = results.last().copied().unwrap_or(0.0);
+                n.rt.results = results;
+                continue;
+            }
             let out = match &self.nodes[i].kind {
                 NodeKind::Value { value } => value.value,
-                NodeKind::Lfo(_) | NodeKind::Sequencer(_) | NodeKind::Looper(_) | NodeKind::Panel(_) => {
-                    unreachable!("stepped above")
-                }
+                NodeKind::Lfo(_)
+                | NodeKind::Sequencer(_)
+                | NodeKind::Looper(_)
+                | NodeKind::Panel(_)
+                | NodeKind::Math(_) => unreachable!("stepped above"),
                 NodeKind::Expr { .. } => self.eval(&self.nodes[i].rt, &env),
             };
             self.nodes[i].out = out;
@@ -1136,33 +1185,35 @@ impl Signals {
         SignalFrame { values, colours }
     }
 
+    /// The latest output of the signal at `d` (none: 0).
+    fn read(&self, d: &Option<Dep>) -> f64 {
+        let Some((j, sub)) = *d else { return 0.0 };
+        if let Sub::Fft(k) = sub {
+            return self.fft.0.get(k).map_or(0.0, |f| f.out);
+        }
+        match (&self.nodes[j].kind, sub) {
+            (_, Sub::Node) => self.nodes[j].out,
+            (NodeKind::Sequencer(q), Sub::Track(t)) => q.tracks.get(t).map_or(0.0, |t| t.out),
+            (NodeKind::Panel(p), Sub::Control(c, k)) => p.controls.get(c).map_or(0.0, |c| c.out(k)),
+            _ => 0.0,
+        }
+    }
+
     /// Result of a resolved formula, 0 when it can't run.
     fn eval(&self, rt: &NodeRuntime, env: &Env) -> f64 {
         let (Some((_, Ok(p))), None) = (&rt.compiled, &rt.error) else {
             return 0.0;
-        };
-        let read = |d: &Option<Dep>| {
-            let Some((j, sub)) = *d else { return 0.0 };
-            if let Sub::Fft(k) = sub {
-                return self.fft.0.get(k).map_or(0.0, |f| f.out);
-            }
-            match (&self.nodes[j].kind, sub) {
-                (_, Sub::Node) => self.nodes[j].out,
-                (NodeKind::Sequencer(q), Sub::Track(t)) => q.tracks.get(t).map_or(0.0, |t| t.out),
-                (NodeKind::Panel(p), Sub::Control(c, k)) => p.controls.get(c).map_or(0.0, |c| c.out(k)),
-                _ => 0.0,
-            }
         };
         // Up to this many referenced values live on the stack.
         let mut buf = [0.0f64; 32];
         let k = rt.deps.len();
         if k <= buf.len() {
             for (b, d) in buf.iter_mut().zip(&rt.deps) {
-                *b = read(d);
+                *b = self.read(d);
             }
             p.eval(env, &buf[..k])
         } else {
-            let vals: Vec<f64> = rt.deps.iter().map(read).collect();
+            let vals: Vec<f64> = rt.deps.iter().map(|d| self.read(d)).collect();
             p.eval(env, &vals)
         }
     }
@@ -1170,16 +1221,19 @@ impl Signals {
     /// Compile changed formulas and find the signals they read.
     fn resolve(&mut self) {
         let mut index: std::collections::HashMap<String, Dep> = Default::default();
+        let mut by_id: std::collections::HashMap<Id, Dep> = Default::default();
         for (k, f) in self.fft.0.iter().enumerate() {
             index.insert(norm(&f.name), (0, Sub::Fft(k)));
+            by_id.insert(f.id, (0, Sub::Fft(k)));
         }
         for (i, n) in self.nodes.iter().enumerate() {
             match &n.kind {
                 // A panel has no value of its own.
                 NodeKind::Panel(p) => {
                     for (c, ctl) in p.controls.iter().enumerate() {
-                        for (k, (_, name)) in ctl.signals().enumerate() {
+                        for (k, (id, name)) in ctl.signals().enumerate() {
                             index.insert(norm(&name), (i, Sub::Control(c, k)));
+                            by_id.insert(id, (i, Sub::Control(c, k)));
                         }
                     }
                     continue;
@@ -1187,11 +1241,13 @@ impl Signals {
                 NodeKind::Sequencer(q) => {
                     for (k, t) in q.tracks.iter().enumerate() {
                         index.insert(norm(&t.name), (i, Sub::Track(k)));
+                        by_id.insert(t.id, (i, Sub::Track(k)));
                     }
                 }
                 _ => {}
             }
             index.insert(norm(&n.name), (i, Sub::Node));
+            by_id.insert(n.id, (i, Sub::Node));
         }
         for n in &mut self.nodes {
             if let NodeKind::Panel(p) = &mut n.kind {
@@ -1204,6 +1260,7 @@ impl Signals {
             }
             match &n.kind {
                 NodeKind::Expr { formula } => n.rt.resolve(formula, &index),
+                NodeKind::Math(m) => n.rt.resolve_math(m, &by_id),
                 _ => n.rt = NodeRuntime::default(),
             }
         }
@@ -1297,6 +1354,54 @@ impl Signals {
         w.out.into_iter().map(|u| units[u]).collect()
     }
 
+    /// The signals math node `id` may read, in panel order: all but itself
+    /// and those that depend on it.
+    pub fn math_choices(&self, id: Id) -> Vec<Id> {
+        let mut t = self.clone();
+        t.resolve();
+        // What depends on `id`, as (node, control).
+        type Unit = (usize, Option<usize>);
+        let unit = |d: &Dep| match d.1 {
+            Sub::Fft(_) => None,
+            Sub::Control(c, _) => Some((d.0, Some(c))),
+            _ => Some((d.0, None)),
+        };
+        let mut reads: Vec<(Unit, Vec<Unit>)> = Vec::new();
+        let mut tainted: Vec<Unit> = Vec::new();
+        for (i, n) in t.nodes.iter().enumerate() {
+            if n.id == id {
+                tainted.push((i, None));
+            }
+            reads.push(((i, None), n.rt.deps.iter().flatten().filter_map(unit).collect()));
+            if let NodeKind::Panel(p) = &n.kind {
+                for (k, c) in p.controls.iter().enumerate() {
+                    let deps = c.rt.deps.iter().flatten().filter_map(unit).collect();
+                    reads.push(((i, Some(k)), deps));
+                }
+            }
+        }
+        while let Some(at) = reads
+            .iter()
+            .position(|(u, d)| !tainted.contains(u) && d.iter().any(|d| tainted.contains(d)))
+        {
+            tainted.push(reads[at].0);
+        }
+        let mut bad: Vec<Id> = Vec::new();
+        for &(i, k) in &tainted {
+            match (&t.nodes[i].kind, k) {
+                (NodeKind::Panel(p), Some(k)) => bad.extend(p.controls[k].signals().map(|(id, _)| id)),
+                _ => bad.push(t.nodes[i].id),
+            }
+        }
+        let all = t.outputs().into_iter().map(|o| o.id);
+        all.filter(|o| !bad.contains(o)).collect()
+    }
+
+    /// Would math node `id` as `m` work? As [`check_formula`](Self::check_formula).
+    pub fn check_math(&self, id: Id, m: &math::Math) -> Result<(), String> {
+        self.check_kind(id, NodeKind::Math(Box::new(m.clone())))
+    }
+
     /// Would control `id` with `formula` work? As
     /// [`check_formula`](Self::check_formula).
     pub fn check_control_formula(&self, id: Id, formula: &str) -> Result<(), String> {
@@ -1318,11 +1423,13 @@ impl Signals {
     /// (bad syntax, an unknown signal, a cycle), checked before an edit is
     /// accepted.
     pub fn check_formula(&self, id: Id, formula: &str) -> Result<(), String> {
+        let formula = formula.to_owned();
+        self.check_kind(id, NodeKind::Expr { formula })
+    }
+
+    fn check_kind(&self, id: Id, kind: NodeKind) -> Result<(), String> {
         let mut t = self.clone();
-        let node = t.node_mut(id).ok_or("no such signal")?;
-        node.kind = NodeKind::Expr {
-            formula: formula.to_owned(),
-        };
+        t.node_mut(id).ok_or("no such signal")?.kind = kind;
         t.resolve();
         t.order();
         match t.node(id).and_then(SignalNode::error) {

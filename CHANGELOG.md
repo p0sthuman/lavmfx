@@ -10,6 +10,10 @@ yourself, and a Media Bin next to the clip grid.
 
 ### Added
 
+- **Math signals**: change any signal step by step without writing a formula:
+  add, multiply, divide, average, smooth and more, with a number or another
+  signal, and the result shown after every step. Right-click a signal ›
+  Calculate with this.
 - **Signals**: values, formulas, LFOs, step sequencers and gesture loopers
   that parameters follow. Drag one onto any slider, button, clip or list. A
   parameter can follow several, each with its own range, curve, smoothing

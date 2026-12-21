@@ -426,12 +426,12 @@ fn tools() -> Vec<Tool> {
         Tool {
             name: "get_signals",
             title: "Signals",
-            description: "The signal bus: named values, formulas, LFOs, step sequencers, gesture loopers and control panels that \
-                parameters can follow. Each has a name, type (value, formula, lfo, sequencer, looper or panel), its value (with min, max) or formula, \
+            description: "The signal bus: named values, math, formulas, LFOs, step sequencers, gesture loopers and control panels that \
+                parameters can follow. Each has a name, type (value, math, formula, lfo, sequencer, looper or panel), its value (with min, max) or formula, \
                 this frame's output 'out', an 'error' when a formula can't run (it outputs 0), and for values, \
                 LFOs and sequencers the control address (set_parameter works on a value's address, an LFO's \
                 <address>/length, /phase, /width and a sequencer's <address>/length, /position; trigger \
-                <address>/restart, and a sequencer's /next, /prev). LFOs also list wave, unit, mode, length, \
+                <address>/restart, and a sequencer's /next, /prev). Math signals list from and math: the steps with each one's result. LFOs also list wave, unit, mode, length, \
                 phase, width and a 'recording' {signal, done 0..1} while one runs. Sequencers list advance, \
                 direction, steps, length, position, skip (step numbers), step (playing now, from 1) and tracks: \
                 each track is a signal of its own {name, kind, out, values per step, glide, count (index), \
@@ -458,7 +458,7 @@ fn tools() -> Vec<Tool> {
             name: "edit_signals",
             title: "Edit signals and bind them to parameters",
             description: "Edit the signal bus (undoable). Signals are named by name (case, spaces and _ ignored).\n\
-                add {type: value | formula | lfo | sequencer | looper | panel, name?, value?, min?, max? (value signals: 0 and 1 unless set; parameters read 0..1, formulas any number), formula?, LFO keys?, \
+                add {type: value | math | formula | lfo | sequencer | looper | panel, name?, value?, min?, max? (value signals: 0 and 1 unless set; parameters read 0..1, formulas any number), formula?, LFO keys?, \
                 sequencer keys?, looper keys?} → {name} (a sequencer starts with one number track);\n\
                 add {type: track, sequencer, kind? (number, bool, index, colour), name?, track keys?} → {name};\n\
                 add {type: control, panel, kind? (slider, button, toggle, xy pad, colour, multi slider, multi toggle: each on or off, multi select: one on at most), name?, \
@@ -482,6 +482,10 @@ fn tools() -> Vec<Tool> {
                 track keys: kind, glide (hold, linear, smooth, ease in, ease out: number and colour tracks), \
                 count (index tracks: choices; out = index / (count - 1)), gate (bool tracks: on part of the step), \
                 values (from step 1: numbers, bools 0 / 1, indices from 0; colour tracks: \"#rrggbb\" texts);\n\
+                math keys: from (a signal's name or a number) and math, the list of steps {op, by?, on?} worked through in \
+                order (replaces all): op add, subtract, multiply, divide, average, highest, lowest, power, invert (1 - x), \
+                absolute, wrap (the part after the point), limit (0..1), steps (that many levels), above (1 from 'by' up, \
+                else 0), smooth ('by' seconds); by: a number or a signal's name. Easier for people to edit than a formula;\n\
                 LFO keys: wave (sine, triangle, saw up, saw down, square, random, smooth random, curve), \
                 unit (beats: on the clock's grid; seconds), mode (loop, bounce, once: plays after a restart), \
                 length (0.01..64 beats or seconds), phase (0..1 offset), width (0..1: triangle peak, square on \
@@ -512,7 +516,7 @@ fn tools() -> Vec<Tool> {
             schema: || {
                 let mut j = json!({ "type": "object", "required": ["action"], "properties": {
                     "action": { "type": "string", "enum": SIGNAL_EDITS },
-                    "type": { "type": "string", "enum": ["value", "formula", "lfo", "sequencer", "track", "looper",
+                    "type": { "type": "string", "enum": ["value", "math", "formula", "lfo", "sequencer", "track", "looper",
                         "panel", "control"] },
                     "sequencer": { "type": "string" },
                     "advance": { "type": "string", "enum": ["beats", "seconds", "position", "manual"] },
@@ -550,6 +554,8 @@ fn tools() -> Vec<Tool> {
                 }});
                 // A second table: one `json!` with everything hits the macro's recursion limit.
                 let sender = json!({
+                    "from": { "type": ["string", "number"] },
+                    "math": { "type": "array", "items": { "type": "object", "required": ["op"] } },
                     "sender": { "type": "integer", "minimum": 1 },
                     "to": { "type": "string", "enum": ["osc", "midi", "dmx"] },
                     "enabled": { "type": "boolean" },

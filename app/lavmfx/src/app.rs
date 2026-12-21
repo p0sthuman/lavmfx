@@ -854,6 +854,27 @@ impl LavmfxApp {
                             }
                             app.selected_layer = Some(0);
                         }
+                        // `=math`: FFT Low and an LFO in a math signal, in the Signal Editor.
+                        Ok("math") => {
+                            use lavmfx_core::signal::math::{Op, Operand, Step};
+                            use lavmfx_core::signal::{NodeKind, fft_id, lfo::Lfo};
+                            if let Some(p) = app.dock.find_tab(&dock::Tab::Clip) {
+                                app.dock[p.surface][p.node].append_tab(dock::Tab::Signals);
+                            }
+                            dock::focus_tab(&mut app.dock, dock::Tab::Signals);
+                            let l = Lfo::new(&mut app.comp.ids);
+                            let l = app.comp.signals.add(&mut app.comp.ids, NodeKind::Lfo(Box::new(l)));
+                            app.add_math(fft_id(lavmfx_core::fft::TrackId::Low));
+                            let id = app.selected_signal.unwrap_or_default();
+                            if let Some(NodeKind::Math(m)) = app.comp.signals.node_mut(id).map(|n| &mut n.kind) {
+                                m.steps = [Op::Multiply, Op::Average, Op::Invert, Op::Smooth, Op::Limit]
+                                    .map(Step::new)
+                                    .into();
+                                m.steps[0].by = Operand::Number(1.5);
+                                m.steps[1].by = Operand::Signal(l);
+                                m.steps[2].on = false;
+                            }
+                        }
                         // `=seq`: a step sequencer in the Signal Editor below the list: 16 steps with
                         // two skipped, a gliding number track (driving layer 1's master), a bool
                         // track with a short gate, an index track and a rainbow colour track.
@@ -5879,6 +5900,7 @@ impl eframe::App for LavmfxApp {
         self.comp.signals.set_fft(tracks, &self.fft_levels);
         self.signal_frame = self.comp.signals.step(&lavmfx_core::signal::SignalCtx {
             dt: self.last_dt,
+            wall_dt: Some(self.last_wall_dt),
             beats: self.clock.beats(),
             tempo: self.comp.tempo_controller.tempo.value,
             fired: &self.fired,
@@ -6001,6 +6023,7 @@ impl eframe::App for LavmfxApp {
         self.grid_view = egui::Rect::NOTHING; // set again if the grid is drawn
         self.preview_fx_keep = false;
         prof::mark("menu/toolbar/status");
+        self.math_request(&ctx);
         self.publish_signals(&ctx);
         self.publish_takeover(&ctx);
         self.bin_drops.new_frame();

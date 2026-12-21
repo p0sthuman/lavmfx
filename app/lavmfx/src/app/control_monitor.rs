@@ -212,12 +212,14 @@ impl LavmfxApp {
                 if stale {
                     let mut list = Vec::new();
                     leaves(&lavmfx_core::oscquery::tree(&self.comp), &mut list);
+                    use lavmfx_core::signal::NodeKind;
+                    // No parameter to address.
                     let formula = |id| {
                         self.comp
                             .signals
                             .nodes
                             .iter()
-                            .any(|n| n.id == id && matches!(n.kind, lavmfx_core::signal::NodeKind::Expr { .. }))
+                            .any(|n| n.id == id && matches!(n.kind, NodeKind::Expr { .. } | NodeKind::Math(_)))
                     };
                     // Panel controls are in the tree already.
                     let on_panel = |p: Option<_>| p.is_some_and(|p| self.comp.signals.panel(p).is_some());
