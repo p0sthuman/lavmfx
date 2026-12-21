@@ -937,6 +937,17 @@ mod sim {
     use super::*;
     use lavmfx_core::transport::{Direction, PlayMode};
 
+    /// First thing in a test that opens files, so it goes last: waits until
+    /// its decoders are closed. The test program would hang now and then if
+    /// it ended while one was still inside the GPU driver.
+    struct Closed;
+
+    impl Drop for Closed {
+        fn drop(&mut self) {
+            lavmfx_media::wait_closed(std::time::Duration::from_secs(10));
+        }
+    }
+
     #[test]
     #[ignore]
     fn transport_modes_on_real_file() {
@@ -1083,6 +1094,7 @@ mod sim {
     /// Skips when the ffmpeg CLI is missing.
     #[test]
     fn still_image_shows_once_and_lasts_a_bar() {
+        let _closed = Closed;
         let path = std::env::temp_dir().join(format!("lavmfx-still-{}.jpg", std::process::id()));
         let made = std::process::Command::new("ffmpeg")
             .args([
@@ -1151,6 +1163,7 @@ mod sim {
 
     #[test]
     fn trimmed_clip_plays_between_in_and_out() {
+        let _closed = Closed;
         use lavmfx_core::transport::Trim;
         let slot = Slot {
             deck: 0,
@@ -1184,6 +1197,7 @@ mod sim {
 
     #[test]
     fn smpte_clip_follows_timecode_not_wall_time() {
+        let _closed = Closed;
         use lavmfx_core::transport::SmpteFollow;
         let slot = Slot {
             deck: 0,
@@ -1211,6 +1225,7 @@ mod sim {
     /// count (also backwards), wall time without timecode and jumps don't.
     #[test]
     fn smpte_clip_counts_played_from_timecode() {
+        let _closed = Closed;
         use lavmfx_core::transport::SmpteFollow;
         let slot = Slot {
             deck: 0,
@@ -1290,12 +1305,14 @@ mod sim {
     /// the last second, fading in, and takes over at the wrap without a seek.
     #[test]
     fn loop_crossfade_mixes_and_swaps_decoders() {
+        let _closed = Closed;
         crossfade_plays("whole", None);
     }
 
     /// The same between in / out points: the start is the in point's.
     #[test]
     fn loop_crossfade_works_between_in_and_out_points() {
+        let _closed = Closed;
         let trim = lavmfx_core::transport::Trim { start: 1.0, end: 5.0 };
         crossfade_plays("trimmed", Some(trim));
     }
@@ -1396,6 +1413,7 @@ mod sim {
     /// images for their beats), wraps, and picks up a file added later.
     #[test]
     fn folder_clip_plays_files_in_turn() {
+        let _closed = Closed;
         let dir = std::env::temp_dir().join(format!("lavmfx-folder-play-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -1445,7 +1463,8 @@ mod sim {
             {
                 seen.push(n);
             }
-            std::thread::sleep(std::time::Duration::from_millis(10));
+            // Real time: a file slow to open loses few of its 25 frames.
+            std::thread::sleep(std::time::Duration::from_millis(40));
         }
         // Numbers in names by value: a1, a2, a10; then around again. No .txt.
         assert_eq!(seen, ["a1.mp4", "a2.mp4", "a10.png", "a1.mp4"]);
@@ -1470,6 +1489,7 @@ mod sim {
     /// media, and follows a reordered or shortened list.
     #[test]
     fn stack_clip_plays_its_list_in_order() {
+        let _closed = Closed;
         let dir = std::env::temp_dir().join(format!("lavmfx-stack-play-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -1552,6 +1572,7 @@ mod sim {
     /// Next / Prev step through the list.
     #[test]
     fn stack_cuts_away_from_a_removed_file_and_skips() {
+        let _closed = Closed;
         let dir = std::env::temp_dir().join(format!("lavmfx-stack-cut-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
