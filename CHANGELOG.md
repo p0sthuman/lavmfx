@@ -87,6 +87,8 @@ yourself, and a Media Bin next to the clip grid.
 
 ### Fixed
 
+- Plain PCM `.wav` files play with sound and show their waveform; they were silent
+  when the file didn't name its speaker layout.
 - Changing clips no longer freezes the app for a tenth of a second when H.264 /
   HEVC clips play on an NVIDIA GPU, and the next clip opens faster.
 - The previous / next clip buttons act as the mouse goes down, and quick presses
