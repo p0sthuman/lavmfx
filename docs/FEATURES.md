@@ -34,8 +34,8 @@ Status words used below:
 - **Cue points** in a clip: named marks on the timeline. You can jump to the
   previous or next mark, set a mark at the playhead, and learn marks to MIDI,
   keys, OSC, REST and MCP. *new*
-- **In / out points** in a clip: drag the handles at the ends of the Transport
-  bar to play only part of the file; every play mode stays inside them, and
+- **In / out points** in a clip: drag the handles at the ends of the Clip
+  panel's timeline to play only part of the file; every play mode stays inside them, and
   BPM Sync fits that part into its beats. Double-click a handle to reset it.
   *new*
 - **Folder clip**: plays every file in a folder, ordered by name (natural
@@ -46,7 +46,8 @@ Status words used below:
   Prev / Next. *new*
 - Layer autopilot: plays the next, previous or a random clip after N loops,
   on the bar. It can wait for a detected beat, and it counts SMPTE-driven
-  time. *stable / new*
+  time. The Layer panel, the grid's layer menu and the Media Bin all set the
+  same autopilot. *stable / new*
 - **Media Bin** (View › Panels › Media Bin): collections of clips outside
   the grid, in bins and pages, shown as thumbnails or a list, with search
   and sort. A page can follow a folder. A click plays a clip on the bin's
@@ -54,11 +55,12 @@ Status words used below:
   start at once or wait for the beat. < > ? play the previous, next or a
   random clip; × stops the bin's clips. Autopilot plays the next, previous
   or a random clip of the page on the same layer once a clip has played its
-  Loops (a layer's own Autopilot works on bin clips too). Removed clips
+  Loops; it's the autopilot of the layer the bin plays on. Removed clips
   leave empty slots, so pads mapped to slots (MIDI, keys, OSC, REST, MCP)
   stay on the same clips, with LED feedback. The bar's layer, trigger,
   autopilot, < > ? ×, Auto-eject and Preload take MIDI / key learn, OSC and
-  signals. Drag clips between the bin, the grid and layer headers. *new*
+  signals. Drag clips between the bin, the grid, layer headers and timeline
+  tracks. *new*
 - Media Manager: lists every file a composition uses and marks the missing
   ones. You can relink them one by one, search a folder for them, or swap a
   path prefix. *stable*
@@ -108,6 +110,13 @@ Status words used below:
   a dead band, a curve and a formula. A value signal also has a Min and Max
   of its own, 0 and 1 unless you change them. Saved with the composition.
   *new*
+- **Math signals**: a list of steps on another signal, each picked from a
+  menu: add, subtract, multiply, divide, average, highest, lowest, power,
+  invert, absolute, wrap, limit, steps, above, smooth, fall. A step works with a
+  number or with another signal (pick it, or drop it on the box), shows its
+  result live, and can be switched off, moved or removed. Right-click a
+  signal (an FFT track, an LFO, a slider on a control panel…) › Calculate
+  with this. *new*
 - **LFO signals**: sine, triangle, saw, square, random, smooth random or a
   drawn curve, over beats (on the clock's grid) or seconds; loop, bounce or
   once with a Restart button; length, phase and width are parameters (OSC,
@@ -154,10 +163,14 @@ Status words used below:
   that takes a drop is outlined while you drag; right-click unlinks. *new*
 - **BPM Rate** drive: the value follows the tempo between a minimum and a
   maximum BPM. *new*
-- **Low / Mid / High tracks** on the spectrum (External FFT panel, Preferences ›
-  Audio): drag one left / right for its frequency, up / down for its width;
-  every parameter set to L, M or H follows it. **Smooth** evens out the level
-  both ways, Fall slows only the way down. *new*
+- **Low / Mid / High tracks** on the spectrum (External FFT panel): drag one
+  left / right for its frequency, up / down for its width. Drag its handle
+  (≡) onto any slider, button or clip and it follows the track; the tracks are
+  also signals (FFT Low, FFT Mid, FFT High) in the Signals list and in
+  formulas. Under a parameter: Low, Mid, High, or a band of its own, with
+  Gain, **Smooth** (evens out the level both ways) and Fall (slows only the
+  way down). Add tracks of your own (kick, voice…), each with a name; every
+  track has its own gain, Smooth and Fall. The tracks are saved with the composition. *new*
 - FFT from an audio input, from clips, from a layer or from the composition,
   with gain and fan-noise reduction. *stable*
 - **Per-channel FFT**: each input channel is analysed on its own, and a
@@ -265,8 +278,8 @@ Status words used below:
 - **Scheduled playback**: at set times and weekdays, the app opens a
   composition, launches a column or stops everything. Entries can be
   imported from an `.ics` calendar. *new*
-- **Show timeline** (View › Panels › Timeline): lay files, grid clips and
-  generators out on tracks against show time; each track plays on a layer,
+- **Show timeline** (View › Panels › Timeline): lay files, grid clips,
+  Media Bin clips and generators out on tracks against show time; each track plays on a layer,
   and layers without a track keep playing their grid clips. Fades, overlaps
   that dissolve, speed and in points per clip; move, trim and split with
   snapping to beats, clip edges and cue points. Marks on the Cues lane
@@ -301,6 +314,8 @@ Status words used below:
   Layer / Group panel shows the selected layer (group), or always the one
   picked there, so several layers can be edited side by side. Saved with
   the layout. *new*
+- **Hide what you don't use**: the View menu switches off the toolbar, audio
+  controls, dashboards, layer transport and transition, and the crossfader.
 - **Sort panel sections**: drag a grey section title in the Clip, Layer,
   Group or Composition panel to another place (a line shows where it
   lands), or right-click it to move it up, down, to the top or bottom, or
@@ -310,7 +325,7 @@ Status words used below:
   and deletes your own. *new*
 - Long labels end in "…" and show their full text on hover.
 - **A saved composition reopens as you left it**: folded and open panel
-  sections (effects, Transform groups, Transport, Video, Audio…), the
+  sections (effects, Transform groups, Video, Audio…), the
   selected clip, layer and group, and the timeline's zoom. *new*
 
 ## Platforms and packages

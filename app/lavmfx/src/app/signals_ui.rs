@@ -13,10 +13,12 @@ use std::time::Instant;
 
 use eframe::egui::{self, RichText, vec2};
 use lavmfx_core::Id;
+use lavmfx_core::fft::{self, TrackId};
 use lavmfx_core::signal::inputs::{Combine, ParamInputs, Transform};
 use lavmfx_core::signal::lfo::{self, Lfo, LoopMode, Unit, Wave};
 use lavmfx_core::signal::links::{LinkMode, SignalLink};
 use lavmfx_core::signal::looper::{self, Looper, Quantise, Source as LoopSource, State as LoopState};
+use lavmfx_core::signal::math::{Math, Op, Operand, Step};
 use lavmfx_core::signal::panel::{Control, Kind};
 use lavmfx_core::signal::seq::{self, Advance, Sequencer, TrackKind};
 use lavmfx_core::signal::{NodeKind, Signals};
@@ -120,15 +122,6 @@ pub(super) fn dragging(ctx: &egui::Context) -> bool {
     egui::DragAndDrop::has_payload_of_type::<SignalDrag>(ctx)
 }
 
-/// Bind `signal` to `p`; true if it wasn't bound yet. A control's own value
-/// can't follow itself.
-fn bind(p: &mut lavmfx_core::RangeParam, signal: Id) -> bool {
-    if p.id == signal {
-        return false;
-    }
-    p.inputs.get_or_insert_with(Default::default).bind(signal)
-}
-
 /// A parameter row as a drop target for a dragged signal: outlined while
 /// one hovers it, bound on release.
 pub fn row_drop(ui: &egui::Ui, rect: egui::Rect, p: &mut lavmfx_core::RangeParam) {
@@ -150,7 +143,7 @@ pub fn row_drop(ui: &egui::Ui, rect: egui::Rect, p: &mut lavmfx_core::RangeParam
     if ui.input(|i| i.pointer.any_released())
         && let Some(d) = super::effects_ui::take::<SignalDrag>(ctx)
     {
-        bind(p, d.0);
+        p.follow_signal(d.0);
     }
 }
 
@@ -280,6 +273,25 @@ pub(super) fn fader_target(ui: &egui::Ui, r: &egui::Response, p: &mut lavmfx_cor
     super::shortcuts::learn_target(ui, r.rect, LearnTarget::Param(p.id));
     row_drop(ui, r.rect, p);
     let bound: Vec<Id> = p.inputs.iter().flat_map(|i| &i.bindings).map(|b| b.signal).collect();
+    if let Some(t) = p.followed_track() {
+        let name = signal_name(ui.ctx(), lavmfx_core::signal::fft_id(t));
+        mark(ui, r.rect);
+        r.clone()
+            .on_hover_text(format!("← {name} (right-click: stop following it)"));
+        r.context_menu(|ui| {
+            if ui.button(format!("Stop following {name}")).clicked() {
+                p.set_source(lavmfx_core::drive::Source::Basic);
+                ui.close();
+            }
+            for &id in &bound {
+                if ui.button(format!("Unlink {}", signal_name(ui.ctx(), id))).clicked() {
+                    unbind(p, id);
+                    ui.close();
+                }
+            }
+        });
+        return;
+    }
     if bound.is_empty() {
         widgets::reset_on_right_click(r, p, reset);
         return;
@@ -573,7 +585,13 @@ fn loop_request_id() -> egui::Id {
 
 /// The cogwheel menu's Inputs part: bind / unbind signals, combine mode.
 pub fn inputs_menu(ui: &mut egui::Ui, p: &mut lavmfx_core::RangeParam) {
-    let list = registry(ui.ctx());
+    // FFT tracks aren't offered here: External FFT above is how a parameter
+    // follows one.
+    let list: Vec<SignalInfo> = registry(ui.ctx())
+        .iter()
+        .filter(|s| lavmfx_core::signal::fft_track(s.id).is_none())
+        .cloned()
+        .collect();
     ui.separator();
     ui.label(RichText::new("Inputs (signals)").weak());
     if ui
@@ -619,7 +637,7 @@ pub fn inputs_menu(ui: &mut egui::Ui, p: &mut lavmfx_core::RangeParam) {
                         i.bindings.retain(|b| b.signal != s.id);
                     }
                 } else {
-                    bind(p, s.id);
+                    p.follow_signal(s.id);
                 }
                 ui.close();
             }
@@ -982,6 +1000,7 @@ fn kind_tag(k: &NodeKind) -> &'static str {
     match k {
         NodeKind::Value { .. } => "VAL",
         NodeKind::Expr { .. } => "f(x)",
+        NodeKind::Math(_) => "MATH",
         NodeKind::Lfo(_) => "LFO",
         NodeKind::Sequencer(_) => "SEQ",
         NodeKind::Looper(_) => "LOOP",
@@ -1004,6 +1023,7 @@ fn kind_hover(k: &NodeKind) -> &'static str {
     match k {
         NodeKind::Value { .. } => "Value: set here or over OSC / MIDI",
         NodeKind::Expr { .. } => "Formula over other signals",
+        NodeKind::Math(_) => "Math: steps (add, multiply, smooth…) on another signal",
         NodeKind::Lfo(_) => "LFO: a repeating wave",
         NodeKind::Sequencer(_) => "Step sequencer: each of its tracks is a signal",
         NodeKind::Looper(_) => "Gesture looper: records a fader, a signal or a parameter and loops it",
@@ -1014,7 +1034,7 @@ fn kind_hover(k: &NodeKind) -> &'static str {
 /// The control address of a node that has one (values, LFOs).
 fn node_address(n: &lavmfx_core::signal::SignalNode) -> Option<String> {
     match n.kind {
-        NodeKind::Expr { .. } => None,
+        NodeKind::Expr { .. } | NodeKind::Math(_) => None,
         _ => Some(format!("/composition/signals/{}", lavmfx_core::control::norm(&n.name))),
     }
 }
@@ -1042,17 +1062,22 @@ fn set_node_open(ctx: &egui::Context, id: Id, open: bool) {
 
 /// The arrow that folds signal `id`'s rows.
 fn fold_button(ui: &mut egui::Ui, id: Id, open: bool) {
-    let pal = theme::pal(ui);
-    let (rect, r) = ui.allocate_exact_size(vec2(10.0, 16.0), egui::Sense::click());
-    let col = if r.hovered() { pal.text_strong } else { pal.text_weak };
-    widgets::fold_arrow(ui.painter(), rect.center(), open, col);
     let hover = if open { "Fold" } else { "Show the signals in it" };
-    if r.on_hover_text(hover).clicked() {
+    if fold_arrow_button(ui, open, hover) {
         set_node_open(ui.ctx(), id, !open);
     }
 }
 
-fn meter(ui: &mut egui::Ui, out: f64, error: bool, width: f32) {
+/// A fold arrow in a list; true when clicked.
+fn fold_arrow_button(ui: &mut egui::Ui, open: bool, hover: &str) -> bool {
+    let pal = theme::pal(ui);
+    let (rect, r) = ui.allocate_exact_size(vec2(10.0, 16.0), egui::Sense::click());
+    let col = if r.hovered() { pal.text_strong } else { pal.text_weak };
+    widgets::fold_arrow(ui.painter(), rect.center(), open, col);
+    r.on_hover_text(hover).clicked()
+}
+
+pub(super) fn meter(ui: &mut egui::Ui, out: f64, error: bool, width: f32) {
     let pal = theme::pal(ui);
     let (rect, _) = ui.allocate_exact_size(vec2(width, 8.0), egui::Sense::hover());
     ui.painter().rect_filled(rect, 2.0, pal.field);
@@ -1068,15 +1093,20 @@ impl LavmfxApp {
     /// the Signal Editor; drag ≡ onto a parameter to bind it.
     pub(super) fn signals_panel(&mut self, ui: &mut egui::Ui) {
         let pal = theme::pal(ui);
-        // 0 value, 1 formula, 2 LFO, 3 sequencer, 4 looper, 5 control panel.
+        // 0 value, 1 math, 2 formula, 3 LFO, 4 sequencer, 5 looper, 6 control panel.
         let mut add_kind = None;
         ui.horizontal_wrapped(|ui| {
             ui.menu_button("+ Add ▾", |ui| {
-                let items: [(&str, &str); 6] = [
+                let items: [(&str, &str); 7] = [
                     ("Value", "A value you set here or over OSC / MIDI"),
                     (
+                        "Math",
+                        "Change a signal step by step: add, multiply, divide, average with another one, smooth… \
+                         Starts with the signal selected in the list",
+                    ),
+                    (
                         "Formula",
-                        "A value computed from other signals, e.g. avg(value_1, value_2)",
+                        "The same as text, for more than Math can do, e.g. avg(value_1, value_2)",
                     ),
                     (
                         "LFO",
@@ -1112,14 +1142,21 @@ impl LavmfxApp {
                 super::dock::open_signal_editor(&mut self.dock);
             }
         });
+        if add_kind == Some(1) {
+            let on = self
+                .selected_signal
+                .filter(|id| self.comp.signals.output(*id).is_some());
+            self.add_math(on.unwrap_or(lavmfx_core::signal::fft_id(TrackId::Low)));
+            add_kind = None;
+        }
         let added = add_kind.map(|k| {
             let ids = &mut self.comp.ids;
             let kind = match k {
                 0 => NodeKind::value(ids, 0.0),
-                1 => NodeKind::Expr { formula: "0".into() },
-                2 => NodeKind::Lfo(Box::new(Lfo::new(ids))),
-                4 => NodeKind::Looper(Box::new(Looper::new(ids))),
-                5 => NodeKind::Panel(Box::default()),
+                2 => NodeKind::Expr { formula: "0".into() },
+                3 => NodeKind::Lfo(Box::new(Lfo::new(ids))),
+                5 => NodeKind::Looper(Box::new(Looper::new(ids))),
+                6 => NodeKind::Panel(Box::default()),
                 _ => return self.comp.signals.add_sequencer(ids),
             };
             self.comp.signals.add(ids, kind)
@@ -1137,6 +1174,7 @@ impl LavmfxApp {
                 super::dock::open_signal_editor(&mut self.dock);
             }
         }
+        self.fft_signal_rows(ui);
         if self.comp.signals.is_empty() {
             ui.label(
                 RichText::new(
@@ -1274,6 +1312,19 @@ impl LavmfxApp {
             if let NodeKind::Expr { formula } = &mut node.kind {
                 formula_field(ui, &snapshot, id, formula, "list");
             }
+            // What a math signal does, in a line.
+            if let NodeKind::Math(m) = &node.kind {
+                ui.horizontal(|ui| {
+                    ui.add_space(14.0);
+                    let text = m.summary(|id| name_on(&snapshot, id));
+                    let line = egui::Label::new(RichText::new(&text).small().weak())
+                        .truncate()
+                        .sense(egui::Sense::click());
+                    if ui.add(line).on_hover_text(format!("{text}\nClick to edit")).clicked() {
+                        picked = Some(id);
+                    }
+                });
+            }
             // A sequencer's tracks, each a signal of its own.
             if let NodeKind::Sequencer(q) = &mut node.kind
                 && open
@@ -1322,11 +1373,119 @@ impl LavmfxApp {
         }
     }
 
+    /// The FFT tracks at the top of the Signals list: always there, tuned in
+    /// the External FFT panel.
+    fn fft_signal_rows(&mut self, ui: &mut egui::Ui) {
+        let pal = theme::pal(ui);
+        // Open until folded; kept with the composition, like the other folds.
+        let key = widgets::fold_key(ui.ctx(), &"fft-tracks");
+        let open = key.as_ref().is_none_or(|k| widgets::remembered_fold(ui.ctx(), k, true));
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            let hover = "The tracks of the External FFT panel · click to fold or unfold";
+            let mut hit = fold_arrow_button(ui, open, hover);
+            let title = egui::Label::new(RichText::new("Audio input").small().strong())
+                .selectable(false)
+                .sense(egui::Sense::click());
+            hit |= ui.add(title).on_hover_text(hover).clicked();
+            if let Some(k) = key.as_ref().filter(|_| hit) {
+                widgets::remember_fold(ui.ctx(), k, !open, true);
+            }
+            if self.audio_input_off() {
+                ui.label(RichText::new("no FFT input").small().weak())
+                    .on_hover_text("Choose one in View › Panels › External FFT");
+            }
+        });
+        if !open {
+            ui.separator();
+            return;
+        }
+        let tracks = self.comp.fft_tracks.clone().unwrap_or_default();
+        let mut picked = None;
+        for (p, short, track) in tracks.list() {
+            let id = lavmfx_core::signal::fft_id(p);
+            let name = self.comp.signals.name_of(id).unwrap_or_default();
+            let out = self.comp.signals.output(id).unwrap_or(0.0);
+            let bg = ui.painter().add(egui::Shape::Noop);
+            let row = ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                ui.allocate_exact_size(vec2(10.0, 16.0), egui::Sense::hover());
+                drag_handle(ui, id, &name, "Drag onto any slider, button, clip or parameter");
+                let about = format!(
+                    "{}\n{} following it · in formulas: {} · click to tune · right-click: calculate with it",
+                    super::fft_ui::describe(short, track),
+                    match self.fft_users(p) {
+                        1 => "1 control".to_owned(),
+                        n => format!("{n} controls"),
+                    },
+                    name.to_lowercase().replace(' ', "_"),
+                );
+                for (text, w) in [
+                    (RichText::new("FFT").small().color(pal.text_weak), 30.0),
+                    (RichText::new(&name), 96.0),
+                ] {
+                    let l = egui::Label::new(text)
+                        .truncate()
+                        .selectable(false)
+                        .sense(egui::Sense::click());
+                    let r = left_cell(ui, w, l).on_hover_text(&about);
+                    math_menu(&r, id);
+                    if r.clicked() {
+                        picked = Some(id);
+                    }
+                }
+                let room = (ui.available_width() - 68.0).max(40.0);
+                meter(ui, out, false, room);
+                ui.add_sized(
+                    [40.0, 16.0],
+                    egui::Label::new(RichText::new(format!("{out:.3}")).small().monospace()),
+                );
+            });
+            if self.selected_signal == Some(id) {
+                ui.painter().set(
+                    bg,
+                    egui::Shape::rect_filled(row.response.rect.expand(1.0), 3.0, pal.accent_dim),
+                );
+            }
+        }
+        if let Some(id) = picked {
+            self.selected_signal = Some(id);
+            if !self.fft_panel_shown {
+                super::dock::open_signal_editor(&mut self.dock);
+            }
+        }
+        ui.separator();
+    }
+
+    /// Add a math signal that starts with signal `from`, and show it.
+    pub(super) fn add_math(&mut self, from: Id) {
+        let kind = NodeKind::Math(Box::new(Math::of(Operand::Signal(from))));
+        self.selected_signal = Some(self.comp.signals.add(&mut self.comp.ids, kind));
+        super::dock::open_signal_editor(&mut self.dock);
+    }
+
+    /// Before the panels: a signal's Calculate with this was picked.
+    pub(super) fn math_request(&mut self, ctx: &egui::Context) {
+        if let Some(from) = ctx.data_mut(|d| d.remove_temp::<Id>(math_request_id())) {
+            self.add_math(from);
+        }
+    }
+
     /// The Signal Editor: everything about the signal selected in the list.
     pub(super) fn signal_editor_panel(&mut self, ui: &mut egui::Ui) {
         let pal = theme::pal(ui);
         let beats = self.clock.beats();
         let snapshot = self.comp.signals.clone();
+        if self.selected_signal.and_then(lavmfx_core::signal::fft_track).is_some() {
+            if self.fft_panel_shown {
+                ui.add(
+                    egui::Label::new(RichText::new("FFT tracks are tuned in the External FFT panel.").weak()).wrap(),
+                );
+            } else {
+                self.external_fft_panel(ui);
+            }
+            return;
+        }
         let Some(id) = self.selected_signal.filter(|&id| snapshot.node(id).is_some()) else {
             ui.add(
                 egui::Label::new(
@@ -1341,6 +1500,10 @@ impl LavmfxApp {
         let mut open_panel = false;
         let mut send_out = false;
         let sends = snapshot.output(id).is_some();
+        let choices = match snapshot.node(id).map(|n| &n.kind) {
+            Some(NodeKind::Math(_)) => snapshot.math_choices(id),
+            _ => Vec::new(),
+        };
         let Some(node) = self.comp.signals.node_mut(id) else {
             return;
         };
@@ -1388,7 +1551,9 @@ impl LavmfxApp {
             with_address(out, "Its output now".to_owned());
         });
         ui.separator();
+        let results = node.math_results().to_vec();
         match &mut node.kind {
+            NodeKind::Math(m) => math_body(ui, &snapshot, id, m, &results, &choices),
             NodeKind::Value { value } => {
                 widgets::param_row(
                     ui,
@@ -1476,6 +1641,7 @@ impl LavmfxApp {
             c.at = Some(Instant::now());
         }
         publish(ctx, &self.comp.signals, c.links.clone());
+        super::fft_ui::publish(ctx, self.comp.fft_tracks.clone().unwrap_or_default());
     }
 
     /// After the panels: a dragged signal over any mappable control (a
@@ -1613,7 +1779,7 @@ impl LavmfxApp {
         };
         let id = self.comp.signals.add(&mut self.comp.ids, NodeKind::Looper(Box::new(l)));
         let sel = self.control_selection();
-        let bound = lavmfx_core::control::with_range(&mut self.comp, &sel, &address, |p| (bind(p, id), true));
+        let bound = lavmfx_core::control::with_range(&mut self.comp, &sel, &address, |p| (p.follow_signal(id), true));
         if bound.is_none() {
             self.status = format!("Can't bind {address} to the looper");
         }
@@ -1907,13 +2073,14 @@ pub(super) fn drag_handle(ui: &mut egui::Ui, id: Id, name: &str, hover: &str) {
         })
         .response
         .on_hover_text(hover);
+    math_menu(&handle.interact(egui::Sense::click()), id);
     if handle.dragged() {
         super::effects_ui::drag_label(ui.ctx(), name);
     }
 }
 
 /// The ≡ of a handle, drawn (the font's is tiny).
-fn grip(p: &egui::Painter, c: egui::Pos2, color: egui::Color32) {
+pub(super) fn grip(p: &egui::Painter, c: egui::Pos2, color: egui::Color32) {
     for dy in [-4.0, 0.0, 4.0] {
         p.line_segment([c + vec2(-6.0, dy), c + vec2(6.0, dy)], egui::Stroke::new(2.0, color));
     }
@@ -2786,23 +2953,309 @@ fn wave_preview(ui: &mut egui::Ui, l: &Lfo, seed: u64, phase: f64) {
     });
 }
 
+/// `label` on the left of a cell `width` wide, so names in a list line up.
+pub(super) fn left_cell(ui: &mut egui::Ui, width: f32, label: egui::Label) -> egui::Response {
+    let layout = egui::Layout::left_to_right(egui::Align::Center);
+    ui.allocate_ui_with_layout(vec2(width, 16.0), layout, |ui| {
+        ui.set_min_width(width);
+        ui.add(label)
+    })
+    .inner
+}
+
+fn math_request_id() -> egui::Id {
+    egui::Id::unique("lavmfx-math-request")
+}
+
+/// Right-click on a signal: make a math signal of it.
+fn math_menu(r: &egui::Response, id: Id) {
+    r.context_menu(|ui| {
+        if ui
+            .button("Calculate with this")
+            .on_hover_text("A new Math signal that starts with it: add, multiply, divide, smooth… step by step")
+            .clicked()
+        {
+            ui.data_mut(|d| d.insert_temp(math_request_id(), id));
+            ui.close();
+        }
+    });
+}
+
+fn name_on(bus: &Signals, id: Id) -> String {
+    bus.name_of(id).unwrap_or_else(|| "(deleted signal)".into())
+}
+
+/// How an operation is called in the editor, and what it does.
+fn op_text(op: Op) -> (&'static str, &'static str) {
+    match op {
+        Op::Add => ("+ Add", "Adds a number or another signal"),
+        Op::Subtract => ("− Subtract", "Takes a number or another signal away"),
+        Op::Multiply => (
+            "× Multiply",
+            "Times a number or another signal: 2 doubles it, 0.5 halves it",
+        ),
+        Op::Divide => ("÷ Divide", "Divided by a number or another signal (by 0: 0)"),
+        Op::Average => ("Average", "Halfway between it and a number or another signal"),
+        Op::Highest => ("Highest", "The higher of it and a number or another signal"),
+        Op::Lowest => ("Lowest", "The lower of it and a number or another signal"),
+        Op::Power => (
+            "^ Power",
+            "To the power of: 2 keeps peaks and pushes the rest down, 0.5 lifts it",
+        ),
+        Op::Invert => ("Invert", "Upside down: 0 becomes 1, 1 becomes 0"),
+        Op::Absolute => ("Absolute", "Without its minus sign"),
+        Op::Wrap => ("Wrap", "Starts at 0 again after 1: 1.25 becomes 0.25"),
+        Op::Limit => ("Limit 0..1", "Never below 0 or above 1"),
+        Op::Steps => ("Steps", "Snaps to this many levels between 0 and 1"),
+        Op::Above => ("Above", "On (1) from this level up, off (0) below it"),
+        Op::Smooth => ("Smooth", "Evens it out over this many seconds, up and down alike"),
+        Op::Fall => (
+            "Fall",
+            "Jumps up at once, sinks back slowly: this many seconds from 1 to 0",
+        ),
+    }
+}
+
+/// The operations of a menu; the one clicked.
+fn op_menu(ui: &mut egui::Ui, now: Option<Op>) -> Option<Op> {
+    let mut picked = None;
+    for (op, _) in Op::ALL {
+        // Arithmetic, comparing two, changing one.
+        if matches!(op, Op::Average | Op::Invert | Op::Steps) {
+            ui.separator();
+        }
+        let (name, hover) = op_text(op);
+        if ui
+            .selectable_label(now == Some(op), name)
+            .on_hover_text(hover)
+            .clicked()
+        {
+            picked = Some(op);
+            ui.close();
+        }
+    }
+    picked
+}
+
+/// Widths of the math editor's columns.
+const MATH_TICK_W: f32 = 22.0;
+const MATH_OP_W: f32 = 96.0;
+const MATH_BY_W: f32 = 132.0;
+const MATH_OUT_W: f32 = 48.0;
+/// Up, down, ×.
+const MATH_BUTTONS_W: f32 = 3.0 * 18.0 + 2.0 * 2.0;
+
+/// A number or a signal: the number's box and a ▾ to pick a signal instead,
+/// or the signal's name (click: another one, or a number). Signals can also
+/// be dropped on it. `op` sets what the number is like.
+fn operand_field(ui: &mut egui::Ui, bus: &Signals, choices: &[Id], o: &mut Operand, op: Option<Op>) {
+    let pal = theme::pal(ui);
+    let h = ui.spacing().interact_size.y;
+    let layout = egui::Layout::left_to_right(egui::Align::Center);
+    let cell = ui.allocate_ui_with_layout(vec2(MATH_BY_W, h), layout, |ui| {
+        ui.set_min_width(MATH_BY_W);
+        ui.spacing_mut().item_spacing.x = 2.0;
+        let mut picked = None;
+        let mut list = |ui: &mut egui::Ui, now: Operand| {
+            ui.set_min_width(150.0);
+            egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+                if now.signal().is_some() && ui.button("A number").clicked() {
+                    picked = Some(Operand::Number(op.map_or(0.0, Op::start)));
+                    ui.close();
+                }
+                // The audio first: what math is used on most.
+                let (audio, others): (Vec<Id>, Vec<Id>) = choices
+                    .iter()
+                    .partition(|id| lavmfx_core::signal::fft_track(**id).is_some());
+                for id in audio.into_iter().chain(others) {
+                    let on = now == Operand::Signal(id);
+                    if ui.selectable_label(on, name_on(bus, id)).clicked() {
+                        picked = Some(Operand::Signal(id));
+                        ui.close();
+                    }
+                }
+            });
+        };
+        match o {
+            Operand::Number(n) => {
+                ui.spacing_mut().interact_size.x = MATH_BY_W - 24.0;
+                let field = egui::DragValue::new(n).max_decimals(3);
+                let field = match op {
+                    Some(Op::Smooth) => field.range(0.0..=10.0).speed(0.005).suffix(" s"),
+                    Some(Op::Fall) => field.range(0.0..=fft::FALL_MAX_S).speed(0.01).suffix(" s"),
+                    Some(Op::Steps) => field.range(2.0..=64.0).speed(0.1).max_decimals(0),
+                    _ => field.range(-1000.0..=1000.0).speed(0.01),
+                };
+                ui.add(field)
+                    .on_hover_text("Drag, or click to type · drop a signal here to use it instead");
+                ui.menu_button("▾", |ui| list(ui, *o))
+                    .response
+                    .on_hover_text("Use a signal instead of a number");
+            }
+            Operand::Signal(id) => {
+                let name = name_on(bus, *id);
+                let button = egui::Button::new(name.as_str())
+                    .right_text("▾")
+                    .truncate()
+                    .min_size(vec2(MATH_BY_W, h));
+                egui::containers::menu::MenuButton::from_button(button)
+                    .ui(ui, |ui| list(ui, *o))
+                    .0
+                    .on_hover_text(format!(
+                        "{name}\nClick: another signal or a number · or drop a signal here"
+                    ));
+            }
+        }
+        if let Some(p) = picked {
+            *o = p;
+        }
+    });
+    let ctx = ui.ctx();
+    let Some(d) = egui::DragAndDrop::payload::<SignalDrag>(ctx) else {
+        return;
+    };
+    let rect = cell.response.rect;
+    let ok = choices.contains(&d.0);
+    let over = ctx.pointer_hover_pos().is_some_and(|q| rect.contains(q)) && ui.clip_rect().intersects(rect);
+    let (w, col) = match (ok, over) {
+        (true, true) => (2.0, pal.drop),
+        (true, false) => (1.0, pal.drop.gamma_multiply(0.35)),
+        _ => return,
+    };
+    ui.painter()
+        .rect_stroke(rect, 2.0, egui::Stroke::new(w, col), egui::StrokeKind::Inside);
+    if over
+        && ui.input(|i| i.pointer.any_released())
+        && let Some(d) = super::effects_ui::take::<SignalDrag>(ctx)
+    {
+        *o = Operand::Signal(d.0);
+    }
+}
+
+/// The value so far: a meter in what's left of the row, and the number.
+fn math_result(ui: &mut egui::Ui, v: Option<f64>, error: bool, on: bool) {
+    let room = ui.available_width() - MATH_OUT_W - MATH_BUTTONS_W - 3.0 * ui.spacing().item_spacing.x;
+    if room >= 24.0 {
+        meter(ui, if on { v.unwrap_or(0.0) } else { 0.0 }, error, room);
+    }
+    let text = match v {
+        Some(v) if on => format!("{v:.3}"),
+        _ => String::new(),
+    };
+    ui.add_sized(
+        [MATH_OUT_W, 16.0],
+        egui::Label::new(RichText::new(text).small().monospace()).selectable(false),
+    )
+    .on_hover_text("The result up to here");
+}
+
+/// A math signal's settings: what it starts with, then a row per step, each
+/// working on the result of the one above.
+fn math_body(ui: &mut egui::Ui, bus: &Signals, id: Id, m: &mut Math, results: &[f64], choices: &[Id]) {
+    enum Edit {
+        Up(usize),
+        Down(usize),
+        Remove(usize),
+    }
+    let error = results.is_empty();
+    let mut edit = None;
+    ui.push_id(("math", id), |ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        ui.horizontal(|ui| {
+            ui.allocate_exact_size(vec2(MATH_TICK_W, 16.0), egui::Sense::hover());
+            let start = egui::Label::new(RichText::new("Start with").strong()).selectable(false);
+            left_cell(ui, MATH_OP_W, start);
+            operand_field(ui, bus, choices, &mut m.from, None);
+            math_result(ui, results.first().copied(), error, true);
+        });
+        let n = m.steps.len();
+        for (k, s) in m.steps.iter_mut().enumerate() {
+            ui.push_id(k, |ui| {
+                ui.horizontal(|ui| {
+                    let tick = vec2(MATH_TICK_W, 16.0);
+                    ui.allocate_ui_with_layout(tick, egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        ui.set_min_width(tick.x);
+                        ui.checkbox(&mut s.on, "")
+                            .on_hover_text("Off: this step is passed over");
+                    });
+                    let (name, hover) = op_text(s.op);
+                    let r = ui.allocate_ui(vec2(MATH_OP_W, ui.spacing().interact_size.y), |ui| {
+                        ui.set_min_width(MATH_OP_W);
+                        egui::ComboBox::from_id_salt("op")
+                            .width(MATH_OP_W - 8.0)
+                            .height(420.0)
+                            .selected_text(name)
+                            .show_ui(ui, |ui| op_menu(ui, Some(s.op)))
+                    });
+                    r.inner.response.on_hover_text(hover);
+                    if let Some(op) = r.inner.inner.flatten() {
+                        s.set_op(op);
+                    }
+                    if s.op.takes_operand() {
+                        operand_field(ui, bus, choices, &mut s.by, Some(s.op));
+                    } else {
+                        ui.allocate_exact_size(vec2(MATH_BY_W, 16.0), egui::Sense::hover());
+                    }
+                    math_result(ui, results.get(k + 1).copied(), error, s.on);
+                    ui.spacing_mut().item_spacing.x = 2.0;
+                    let small = vec2(18.0, 18.0);
+                    use widgets::{Icon, icon_button};
+                    if icon_button(ui, Icon::Up, false, small, k > 0)
+                        .on_hover_text("Do it earlier")
+                        .clicked()
+                    {
+                        edit = Some(Edit::Up(k));
+                    }
+                    if icon_button(ui, Icon::Down, false, small, k + 1 < n)
+                        .on_hover_text("Do it later")
+                        .clicked()
+                    {
+                        edit = Some(Edit::Down(k));
+                    }
+                    if icon_button(ui, Icon::Close, false, small, true)
+                        .on_hover_text("Remove this step")
+                        .clicked()
+                    {
+                        edit = Some(Edit::Remove(k));
+                    }
+                });
+            });
+        }
+        match edit {
+            Some(Edit::Up(k)) => m.steps.swap(k - 1, k),
+            Some(Edit::Down(k)) => m.steps.swap(k, k + 1),
+            Some(Edit::Remove(k)) => {
+                m.steps.remove(k);
+            }
+            None => {}
+        }
+        ui.add_enabled_ui(m.steps.len() < lavmfx_core::signal::math::MAX_STEPS, |ui| {
+            let add = ui.menu_button("+ Step ▾", |ui| op_menu(ui, None));
+            add.response
+                .on_hover_text("Do something more with the result: add, multiply, smooth…");
+            if let Some(op) = add.inner.flatten() {
+                m.steps.push(Step::new(op));
+            }
+        });
+    });
+}
+
 /// The name, double-click to rename (refused names show why). `salt` keeps
 /// the list's and the editor's fields apart. True when clicked.
 pub(super) fn name_field(ui: &mut egui::Ui, bus: &Signals, id: Id, name: &mut String, salt: &str, width: f32) -> bool {
     let key = egui::Id::unique(("signal-rename", id, salt));
     let editing: Option<String> = ui.data(|d| d.get_temp(key));
     let Some(mut text) = editing else {
-        let r = ui
-            .add_sized(
-                [width, 16.0],
-                egui::Label::new(RichText::new(name.as_str()).strong())
-                    .truncate()
-                    .sense(egui::Sense::click()),
-            )
-            .on_hover_text(format!(
-                "{name} · double-click to rename · formulas: {}",
-                name.replace(' ', "_")
-            ));
+        let label = egui::Label::new(RichText::new(name.as_str()).strong())
+            .truncate()
+            .sense(egui::Sense::click());
+        let r = left_cell(ui, width, label).on_hover_text(format!(
+            "{name} · double-click to rename · formulas: {}",
+            name.replace(' ', "_")
+        ));
+        if bus.output(id).is_some() {
+            math_menu(&r, id);
+        }
         if r.double_clicked() {
             ui.data_mut(|d| d.insert_temp(key, name.clone()));
         }
@@ -3034,6 +3487,46 @@ mod tests {
         assert!(none.p.inputs.is_none());
     }
 
+    /// A signal dropped on a math operand takes the number's place; one that
+    /// would make a circle doesn't.
+    #[test]
+    fn a_signal_drops_on_an_operand() {
+        let mut ids = lavmfx_core::IdGen::new();
+        let mut bus = Signals::default();
+        let v = bus.add_value(&mut ids, 0.5);
+        let m = bus.add(&mut ids, NodeKind::Math(Box::default()));
+        let choices = bus.math_choices(m);
+        let drop = |signal: Id| {
+            let ctx = egui::Context::default();
+            let mut o = Operand::Number(2.0);
+            for press in [None, Some(true), Some(false)] {
+                let at = egui::pos2(30.0, 15.0);
+                let mut events = vec![egui::Event::PointerMoved(at)];
+                events.extend(press.map(|pressed| egui::Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: Default::default(),
+                }));
+                let input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(300.0, 100.0))),
+                    events,
+                    ..Default::default()
+                };
+                let mut out = ctx.run_ui(input, |ui| {
+                    if press.is_some() {
+                        egui::DragAndDrop::set_payload(ui.ctx(), SignalDrag(signal));
+                    }
+                    operand_field(ui, &bus, &choices, &mut o, Some(Op::Multiply));
+                });
+                out.textures_delta.clear();
+            }
+            o
+        };
+        assert_eq!(drop(v), Operand::Signal(v));
+        assert_eq!(drop(m), Operand::Number(2.0), "itself");
+    }
+
     #[test]
     fn folds_are_kept_with_the_composition() {
         let ctx = egui::Context::default();
@@ -3059,7 +3552,7 @@ mod tests {
         let mut p = lavmfx_core::RangeParam::new(1, 0.0, 1.0, 0.0);
         p.set(0.7);
         for signal in [5, 6] {
-            bind(&mut p, signal);
+            p.follow_signal(signal);
         }
         let mut entry = None;
         let mut frame =

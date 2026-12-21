@@ -132,6 +132,8 @@ pub struct InputTap {
     pub timecode: [Arc<SharedTimecode>; 2],
     gain: Arc<AtomicU32>,
     noise: Arc<AtomicU32>,
+    /// Channel the FFT reads: 0 = all, n = channel n (1-based).
+    pick: Arc<AtomicU32>,
     pub device_name: String,
     pub channels: u16,
     pub sample_rate: u32,
@@ -154,6 +156,7 @@ impl InputTap {
         let gain = Arc::new(AtomicU32::new(cfg.gain.to_bits()));
         let noise = Arc::new(AtomicU32::new(cfg.noise.to_bits()));
         let fft = cfg.fft.map(|c| c.filter(|&c| c < channels as usize));
+        let pick = Arc::new(AtomicU32::new(pick_code(fft.flatten())));
         let open = |buffer_size| {
             let config = cpal::StreamConfig {
                 channels,
@@ -161,7 +164,8 @@ impl InputTap {
                 buffer_size,
             };
             let tap = Tap {
-                fft,
+                fft: fft.is_some(),
+                pick: pick.clone(),
                 ltc: cfg.ltc,
                 fps: cfg.ltc_fps,
                 spectrum: spectrum.clone(),
@@ -204,6 +208,7 @@ impl InputTap {
             timecode,
             gain,
             noise,
+            pick,
             device_name,
             channels,
             sample_rate,
@@ -219,11 +224,23 @@ impl InputTap {
     pub fn set_noise(&self, n: f32) {
         self.noise.store(n.to_bits(), Ordering::Relaxed);
     }
+
+    /// Change the channel the FFT reads (`None`: all mixed) without
+    /// reopening, so nothing has to be learned again.
+    pub fn set_channel(&self, c: Option<usize>) {
+        let c = c.filter(|&c| c < self.channels as usize);
+        self.pick.store(pick_code(c), Ordering::Relaxed);
+    }
+}
+
+fn pick_code(c: Option<usize>) -> u32 {
+    c.map_or(0, |c| c as u32 + 1)
 }
 
 /// What the input callback feeds.
 struct Tap {
-    fft: Option<Option<usize>>,
+    fft: bool,
+    pick: Arc<AtomicU32>,
     ltc: [Option<usize>; 2],
     fps: Fps,
     spectrum: Arc<SharedSpectrum>,
@@ -275,7 +292,8 @@ where
                     }
                 }
             }
-            if let Some(ch) = tap.fft {
+            if tap.fft {
+                let ch = (tap.pick.load(Ordering::Relaxed) as usize).checked_sub(1);
                 an.set(
                     f32::from_bits(tap.gain.load(Ordering::Relaxed)),
                     f32::from_bits(tap.noise.load(Ordering::Relaxed)),

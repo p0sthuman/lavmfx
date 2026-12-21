@@ -111,7 +111,8 @@ mapped to a slot keeps playing the same clip. The bin's bar has addresses
 too: `layer` (the layer it plays on: a number, 0 or "selected" for the
 selected layer), `trigger` (a number from 1, a name, 0..1 over the options, a
 press: the next), `autopilot` (Off,
-Next, Previous, Random, like `trigger`), `autoeject` and `preload` (on / off;
+Next, Previous, Random, like `trigger`; it's the autopilot of the layer the
+bin plays on), `autoeject` and `preload` (on / off;
 a press flips them). To play on several layers, which the bar doesn't
 offer, set `voice` (Cycle: each in turn, Poly: a free one) and tick the layers
 with `layers/<n>`.

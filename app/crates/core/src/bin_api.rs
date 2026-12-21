@@ -98,9 +98,9 @@ fn trigger_option(s: &str) -> Option<&'static str> {
     }
 }
 
-/// Every bin with its settings and pages; `playing`: bin clips playing now.
+/// Every bin with its settings and pages; `selected`: the selected layer; `playing`: bin clips playing now.
 /// A page's `clips` has one entry per slot, `null` for a gap.
-pub fn view(comp: &Composition, playing: &[Id]) -> J {
+pub fn view(comp: &Composition, selected: Option<Id>, playing: &[Id]) -> J {
     let layer_no = |id: &Id| comp.layers.iter().position(|l| l.id == *id).map(|i| i + 1);
     let bins: Vec<J> = comp
         .bins
@@ -146,7 +146,7 @@ pub fn view(comp: &Composition, playing: &[Id]) -> J {
                 "layers": b.targets.iter().filter_map(layer_no).collect::<Vec<_>>(),
                 "auto_eject": b.auto_eject,
                 "preload": b.preload,
-                "autopilot": b.autopilot.name(),
+                "autopilot": comp.bin_autopilot(b, selected).name(),
                 "pages": pages,
             })
         })
@@ -154,8 +154,9 @@ pub fn view(comp: &Composition, playing: &[Id]) -> J {
     json!({ "bins": bins })
 }
 
-/// Apply edit `what` (see the module table). Refused requests change nothing.
-pub fn edit(comp: &mut Composition, what: &str, body: &J) -> Result<J, ApiError> {
+/// Apply edit `what` (see the module table; `selected`: the selected layer,
+/// where bins play that aren't fixed to one). Refused requests change nothing.
+pub fn edit(comp: &mut Composition, selected: Option<Id>, what: &str, body: &J) -> Result<J, ApiError> {
     if what == "new" {
         let id = comp.add_bin(text(body, "name")?.unwrap_or(""));
         let i = comp.bins.iter().position(|b| b.id == id).unwrap_or(0);
@@ -170,7 +171,7 @@ pub fn edit(comp: &mut Composition, what: &str, body: &J) -> Result<J, ApiError>
             comp.bins.remove(bi);
             Ok(json!({}))
         }
-        "set" => set(comp, bi, body).map(|_| json!({})),
+        "set" => set(comp, selected, bi, body).map(|_| json!({})),
         "add_page" => {
             let id = comp.bins[bi].id;
             let p = comp.add_bin_page(id, text(body, "name")?.unwrap_or("")).unwrap_or(0);
@@ -233,7 +234,7 @@ pub fn edit(comp: &mut Composition, what: &str, body: &J) -> Result<J, ApiError>
 }
 
 /// `set`: checks everything first, then changes.
-fn set(comp: &mut Composition, bi: usize, body: &J) -> Result<(), ApiError> {
+fn set(comp: &mut Composition, selected: Option<Id>, bi: usize, body: &J) -> Result<(), ApiError> {
     let name = text(body, "name")?.map(str::trim).filter(|n| !n.is_empty());
     let voice = match text(body, "voice")? {
         Some(v) => {
@@ -305,7 +306,8 @@ fn set(comp: &mut Composition, bi: usize, body: &J) -> Result<(), ApiError> {
         b.preload = p;
     }
     if let Some(a) = autopilot {
-        b.autopilot = a;
+        let id = b.id;
+        comp.set_bin_autopilot(id, selected, a);
     }
     Ok(())
 }
@@ -325,39 +327,41 @@ mod tests {
     fn edits_and_view() {
         let mut c = comp();
         assert_eq!(
-            edit(&mut c, "new", &json!({ "name": "Loops" })).unwrap(),
+            edit(&mut c, None, "new", &json!({ "name": "Loops" })).unwrap(),
             json!({ "bin": 2 })
         );
         let b = json!({ "bin": "loops" });
         assert_eq!(
-            edit(&mut c, "add_page", &json!({ "bin": 2, "name": "B" })).unwrap()["page"],
+            edit(&mut c, None, "add_page", &json!({ "bin": 2, "name": "B" })).unwrap()["page"],
             2
         );
         for _ in 0..3 {
-            edit(&mut c, "copy_clip", &json!({ "bin": 2, "layer": 1, "column": 1 })).unwrap();
+            edit(&mut c, None, "copy_clip", &json!({ "bin": 2, "layer": 1, "column": 1 })).unwrap();
         }
         assert_eq!(
-            edit(&mut c, "copy_clip", &json!({ "bin": 2, "layer": 2, "column": 1 }))
+            edit(&mut c, None, "copy_clip", &json!({ "bin": 2, "layer": 2, "column": 1 }))
                 .unwrap_err()
                 .0,
             404,
             "an empty slot"
         );
         assert_eq!(
-            edit(&mut c, "remove_clips", &json!({ "bin": 2, "slots": [2] })).unwrap()["removed"],
+            edit(&mut c, None, "remove_clips", &json!({ "bin": 2, "slots": [2] })).unwrap()["removed"],
             1
         );
         edit(
             &mut c,
+            None,
             "set",
             &json!({ "bin": 2, "voice": "poly", "trigger": "Immediately", "layers": [2, 1], "page": 2, "autopilot": "random" }),
         )
         .unwrap();
-        let v = view(&c, &[c.bins[1].pages[0].clips[0].id]);
+        let v = view(&c, None, &[c.bins[1].pages[0].clips[0].id]);
         let bin = &v["bins"][1];
         assert_eq!(bin["name"], "Loops");
         assert_eq!(bin["voice"], "Poly");
         assert_eq!(bin["autopilot"], "Random");
+        assert!(c.layers.iter().all(|l| l.autopilot_step().is_some()), "its layers'");
         assert_eq!(bin["trigger"], "Immediately");
         assert_eq!(bin["layers"], json!([2, 1]));
         assert_eq!(bin["page"], 2);
@@ -366,7 +370,7 @@ mod tests {
         assert!(clips[1].is_null(), "a gap keeps slot 3 as slot 3");
         assert_eq!(clips[2]["slot"], 3);
         assert_eq!(
-            edit(&mut c, "close_gaps", &json!({ "bin": 2, "page": 1 })).unwrap()["closed"],
+            edit(&mut c, None, "close_gaps", &json!({ "bin": 2, "page": 1 })).unwrap()["closed"],
             1
         );
         // Refused requests change nothing.
@@ -381,12 +385,12 @@ mod tests {
             ("add_page", json!({ "bin": 7 })),
             ("add_page", json!({})),
         ] {
-            assert!(edit(&mut c, what, &body).is_err(), "{what} {body}");
+            assert!(edit(&mut c, None, what, &body).is_err(), "{what} {body}");
         }
         assert_eq!(serde_json::to_value(&c).unwrap(), before);
-        assert!(edit(&mut c, "remove", &b).is_ok());
+        assert!(edit(&mut c, None, "remove", &b).is_ok());
         assert_eq!(
-            edit(&mut c, "remove", &json!({ "bin": 1 })).unwrap_err().1,
+            edit(&mut c, None, "remove", &json!({ "bin": 1 })).unwrap_err().1,
             "the last bin stays"
         );
     }

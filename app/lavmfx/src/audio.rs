@@ -118,20 +118,19 @@ impl Audio {
         self.out_applied = Some(want);
     }
 
-    /// Reopen the tap when the device/channel/buffer changed; gain applies live.
+    /// Reopen the tap when the device or buffer changed; gain, fan noise and
+    /// the FFT channel apply live.
     pub fn sync(&mut self, p: &prefs::Audio) {
         self.sync_output(p);
         let want = Self::wanted(p);
         let same = |a: &TapConfig, b: &TapConfig| {
-            TapConfig {
+            let opened = |c: &TapConfig| TapConfig {
                 gain: 0.0,
                 noise: 0.0,
-                ..a.clone()
-            } == TapConfig {
-                gain: 0.0,
-                noise: 0.0,
-                ..b.clone()
-            }
+                fft: c.fft.map(|_| None),
+                ..c.clone()
+            };
+            opened(a) == opened(b)
         };
         match (&want, &self.applied) {
             (None, None) => {}
@@ -144,6 +143,7 @@ impl Audio {
                 if let Some(t) = &self.tap {
                     t.set_gain(w.gain);
                     t.set_noise(w.noise);
+                    t.set_channel(w.fft.flatten());
                 }
             }
             (Some(w), _) => {

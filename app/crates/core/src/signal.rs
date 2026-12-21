@@ -28,10 +28,18 @@
 //! buttons, XY pads…); each value of a control is a signal of its own, and
 //! a control may carry a formula too.
 //!
+//! The FFT tracks ([`fft_id`]) are signals too, "FFT Low", "FFT Mid", "FFT
+//! High" and the user's own by their names, without a node: formulas, links and senders read them like
+//! any other. A parameter follows one through its External FFT drive
+//! ([`crate::RangeParam::follow_signal`]), so there is one way to do it.
+//!
 //! Formula nodes ([`NodeKind::Expr`], language in [`expr`]) read other
 //! signals by name. Each frame they are evaluated after the nodes they read;
 //! a formula that reads itself through others (a cycle), or names a signal
 //! that doesn't exist, outputs 0 and reports why ([`SignalNode::error`]).
+//!
+//! Math nodes ([`NodeKind::Math`], [`math`]) do the same without a formula:
+//! a chain of steps (add, multiply, smooth…) on a signal, read by id.
 
 pub mod api;
 pub mod expr;
@@ -39,6 +47,7 @@ pub mod inputs;
 pub mod lfo;
 pub mod links;
 pub mod looper;
+pub mod math;
 pub mod panel;
 pub mod send;
 pub mod seq;
@@ -49,6 +58,7 @@ use serde::{Deserialize, Serialize};
 use self::expr::{Env, ExprError, Program};
 
 use crate::control::{norm, skip_runtime};
+use crate::fft::{TrackId, TrackLevels, Tracks};
 use crate::id::{Id, IdGen};
 use crate::param::RangeParam;
 
@@ -59,6 +69,69 @@ use crate::param::RangeParam;
 #[serde(transparent)]
 pub struct Signals {
     pub nodes: Vec<SignalNode>,
+    /// The FFT tracks' levels this frame.
+    #[serde(skip)]
+    fft: FftLevels,
+}
+
+/// An FFT track on the bus.
+#[derive(Debug, Clone)]
+struct FftSignal {
+    id: Id,
+    name: String,
+    out: f64,
+}
+
+/// Runtime state: never part of equality.
+#[derive(Debug, Clone)]
+struct FftLevels(Vec<FftSignal>);
+
+impl Default for FftLevels {
+    fn default() -> Self {
+        Self::new(&Tracks::default(), &TrackLevels::default())
+    }
+}
+
+impl FftLevels {
+    fn new(tracks: &Tracks, levels: &TrackLevels) -> Self {
+        let signal = |(t, name, _): (TrackId, &str, _)| FftSignal {
+            id: fft_id(t),
+            name: match t {
+                TrackId::Custom(_) => name.to_owned(),
+                _ => format!("FFT {name}"),
+            },
+            out: levels.get(t),
+        };
+        Self(tracks.list().into_iter().map(signal).collect())
+    }
+}
+
+impl PartialEq for FftLevels {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+/// Signals of the user's own FFT tracks: below this.
+const CUSTOM_FFT: Id = -1000;
+
+/// The signal of FFT track `t`, an id no [`IdGen`] hands out.
+pub fn fft_id(t: TrackId) -> Id {
+    match t {
+        TrackId::Low => -1,
+        TrackId::Mid => -2,
+        TrackId::High => -3,
+        TrackId::Custom(n) => CUSTOM_FFT - n,
+    }
+}
+
+/// The FFT track signal `id` stands for (one of the user's own may have
+/// been removed).
+pub fn fft_track(id: Id) -> Option<TrackId> {
+    if id < CUSTOM_FFT {
+        return Some(TrackId::Custom(CUSTOM_FFT - id));
+    }
+    TrackId::BUILT_IN.into_iter().find(|t| fft_id(*t) == id)
 }
 
 /// One producer.
@@ -83,6 +156,8 @@ struct NodeRuntime {
     /// Per program ref: the signal it reads, resolved this frame.
     deps: Vec<Option<Dep>>,
     error: Option<String>,
+    /// Math nodes: the start value and each step's result, this frame's.
+    results: Vec<f64>,
 }
 
 /// A signal by position: a node, or a part of one.
@@ -95,6 +170,8 @@ enum Sub {
     Track(usize),
     /// Panel control, and which of its values.
     Control(usize, usize),
+    /// FFT track; it has no node.
+    Fft(usize),
 }
 
 impl NodeRuntime {
@@ -121,6 +198,22 @@ impl NodeRuntime {
     }
 }
 
+impl NodeRuntime {
+    /// Find the signals `m` reads.
+    fn resolve_math(&mut self, m: &math::Math, by_id: &std::collections::HashMap<Id, Dep>) {
+        self.compiled = None;
+        self.error = None;
+        self.deps.clear();
+        for id in m.reads() {
+            let d = id.and_then(|id| by_id.get(&id).copied());
+            if id.is_some() && d.is_none() {
+                self.error = Some("a signal it reads was deleted".into());
+            }
+            self.deps.push(d);
+        }
+    }
+}
+
 impl PartialEq for NodeRuntime {
     fn eq(&self, _: &Self) -> bool {
         true
@@ -131,6 +224,12 @@ impl SignalNode {
     /// Why this node outputs 0 instead of its formula (last frame), if so.
     pub fn error(&self) -> Option<&str> {
         self.rt.error.as_deref()
+    }
+
+    /// A math node's start value and each step's result, this frame's
+    /// (empty while it can't run).
+    pub fn math_results(&self) -> &[f64] {
+        &self.rt.results
     }
 }
 
@@ -145,6 +244,8 @@ pub enum NodeKind {
     Value { value: RangeParam },
     /// A formula over other signals ([`expr`]).
     Expr { formula: String },
+    /// Steps of simple math on another signal ([`math`]).
+    Math(Box<math::Math>),
     /// A wave over seconds or beats ([`lfo`]); its settings are parameters
     /// (`/composition/signals/<name>/length`, `phase`, `width`, `restart`).
     Lfo(Box<lfo::Lfo>),
@@ -174,6 +275,7 @@ impl NodeKind {
         match self {
             NodeKind::Value { .. } => "Value",
             NodeKind::Expr { .. } => "Formula",
+            NodeKind::Math(_) => "Math",
             NodeKind::Lfo(_) => "LFO",
             NodeKind::Sequencer(_) => "Sequencer",
             NodeKind::Looper(_) => "Looper",
@@ -198,8 +300,11 @@ pub struct Output {
 /// What nodes can read this frame.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct SignalCtx<'a> {
-    /// Seconds since the last frame.
+    /// Seconds since the last frame, times the composition's speed.
     pub dt: f64,
+    /// The same in real time (`None`: `dt`), for smoothing, which must go on
+    /// at speed 0.
+    pub wall_dt: Option<f64>,
     /// Composition beats (clock).
     pub beats: f64,
     /// Composition tempo (BPM).
@@ -342,6 +447,12 @@ impl Signals {
         self.nodes.iter_mut().find(|n| n.id == id)
     }
 
+    /// The FFT tracks and their levels now, before
+    /// [`step`](Self::step) each frame.
+    pub fn set_fft(&mut self, tracks: &Tracks, levels: &TrackLevels) {
+        self.fft = FftLevels::new(tracks, levels);
+    }
+
     /// The node called `name` (case, spaces and `_` ignored).
     pub fn by_name(&self, name: &str) -> Option<&SignalNode> {
         let n = norm(name);
@@ -377,12 +488,14 @@ impl Signals {
                 _ => {}
             }
         }
+        // Last: a signal of an older file with such a name comes first.
+        v.extend(self.fft.0.iter().map(|f| (f.id, f.name.as_str().into(), None)));
         v
     }
 
     /// Every signal with this frame's output, in panel order (a
-    /// sequencer's tracks and a panel's controls right after it). Panels
-    /// themselves have no output and aren't listed.
+    /// sequencer's tracks and a panel's controls right after it), then the
+    /// FFT tracks. Panels themselves have no output and aren't listed.
     pub fn outputs(&self) -> Vec<Output> {
         let mut v = Vec::new();
         for n in &self.nodes {
@@ -415,12 +528,22 @@ impl Signals {
                 }));
             }
         }
+        v.extend(self.fft.0.iter().map(|f| Output {
+            id: f.id,
+            name: f.name.clone(),
+            out: f.out,
+            colour: None,
+            parent: None,
+        }));
         v
     }
 
     /// This frame's output of signal `id` (None for panels: only their
     /// controls are signals).
     pub fn output(&self, id: Id) -> Option<f64> {
+        if fft_track(id).is_some() {
+            return self.fft.0.iter().find(|f| f.id == id).map(|f| f.out);
+        }
         if let Some(n) = self.node(id) {
             return (!matches!(n.kind, NodeKind::Panel(_))).then_some(n.out);
         }
@@ -824,7 +947,7 @@ impl Signals {
         self.nodes.iter_mut().flat_map(|n| -> Vec<&mut RangeParam> {
             match &mut n.kind {
                 NodeKind::Value { value } => vec![value],
-                NodeKind::Expr { .. } => vec![],
+                NodeKind::Expr { .. } | NodeKind::Math(_) => vec![],
                 NodeKind::Lfo(l) => vec![&mut l.length, &mut l.phase, &mut l.width],
                 NodeKind::Sequencer(q) => vec![&mut q.length, &mut q.position],
                 NodeKind::Looper(l) => vec![&mut l.input],
@@ -915,7 +1038,11 @@ impl Signals {
         if self.taken(Some(id), &[name.to_owned()]) {
             return Err(NameError::Taken);
         }
-        if let Some(node) = self.node_mut(id) {
+        if let Some(TrackId::Custom(_)) = fft_track(id) {
+            // Its name lives with the tracks ([`Tracks::custom`]).
+            let f = self.fft.0.iter_mut().find(|f| f.id == id).ok_or(NameError::Empty)?;
+            f.name = name.to_owned();
+        } else if let Some(node) = self.node_mut(id) {
             node.name = name.to_owned();
         } else {
             self.track_mut(id).ok_or(NameError::Empty)?.name = name.to_owned();
@@ -998,11 +1125,26 @@ impl Signals {
                 self.nodes[i].out = if n > 1 { q.cur as f64 / (n - 1) as f64 } else { 0.0 };
                 continue;
             }
+            if let NodeKind::Math(m) = &self.nodes[i].kind {
+                let rt = &self.nodes[i].rt;
+                let results = if rt.error.is_none() {
+                    let read: Vec<f64> = rt.deps.iter().map(|d| self.read(d)).collect();
+                    m.run(&read, &rt.results, ctx.wall_dt.unwrap_or(ctx.dt))
+                } else {
+                    Vec::new()
+                };
+                let n = &mut self.nodes[i];
+                n.out = results.last().copied().unwrap_or(0.0);
+                n.rt.results = results;
+                continue;
+            }
             let out = match &self.nodes[i].kind {
                 NodeKind::Value { value } => value.value,
-                NodeKind::Lfo(_) | NodeKind::Sequencer(_) | NodeKind::Looper(_) | NodeKind::Panel(_) => {
-                    unreachable!("stepped above")
-                }
+                NodeKind::Lfo(_)
+                | NodeKind::Sequencer(_)
+                | NodeKind::Looper(_)
+                | NodeKind::Panel(_)
+                | NodeKind::Math(_) => unreachable!("stepped above"),
                 NodeKind::Expr { .. } => self.eval(&self.nodes[i].rt, &env),
             };
             self.nodes[i].out = out;
@@ -1037,9 +1179,24 @@ impl Signals {
                 }
             }
         }
+        values.extend(self.fft.0.iter().map(|f| (f.id, f.out)));
         values.sort_unstable_by_key(|(i, _)| *i);
         colours.sort_unstable_by_key(|(i, _)| *i);
         SignalFrame { values, colours }
+    }
+
+    /// The latest output of the signal at `d` (none: 0).
+    fn read(&self, d: &Option<Dep>) -> f64 {
+        let Some((j, sub)) = *d else { return 0.0 };
+        if let Sub::Fft(k) = sub {
+            return self.fft.0.get(k).map_or(0.0, |f| f.out);
+        }
+        match (&self.nodes[j].kind, sub) {
+            (_, Sub::Node) => self.nodes[j].out,
+            (NodeKind::Sequencer(q), Sub::Track(t)) => q.tracks.get(t).map_or(0.0, |t| t.out),
+            (NodeKind::Panel(p), Sub::Control(c, k)) => p.controls.get(c).map_or(0.0, |c| c.out(k)),
+            _ => 0.0,
+        }
     }
 
     /// Result of a resolved formula, 0 when it can't run.
@@ -1047,25 +1204,16 @@ impl Signals {
         let (Some((_, Ok(p))), None) = (&rt.compiled, &rt.error) else {
             return 0.0;
         };
-        let read = |d: &Option<Dep>| {
-            let Some((j, sub)) = *d else { return 0.0 };
-            match (&self.nodes[j].kind, sub) {
-                (_, Sub::Node) => self.nodes[j].out,
-                (NodeKind::Sequencer(q), Sub::Track(t)) => q.tracks.get(t).map_or(0.0, |t| t.out),
-                (NodeKind::Panel(p), Sub::Control(c, k)) => p.controls.get(c).map_or(0.0, |c| c.out(k)),
-                _ => 0.0,
-            }
-        };
         // Up to this many referenced values live on the stack.
         let mut buf = [0.0f64; 32];
         let k = rt.deps.len();
         if k <= buf.len() {
             for (b, d) in buf.iter_mut().zip(&rt.deps) {
-                *b = read(d);
+                *b = self.read(d);
             }
             p.eval(env, &buf[..k])
         } else {
-            let vals: Vec<f64> = rt.deps.iter().map(read).collect();
+            let vals: Vec<f64> = rt.deps.iter().map(|d| self.read(d)).collect();
             p.eval(env, &vals)
         }
     }
@@ -1073,13 +1221,19 @@ impl Signals {
     /// Compile changed formulas and find the signals they read.
     fn resolve(&mut self) {
         let mut index: std::collections::HashMap<String, Dep> = Default::default();
+        let mut by_id: std::collections::HashMap<Id, Dep> = Default::default();
+        for (k, f) in self.fft.0.iter().enumerate() {
+            index.insert(norm(&f.name), (0, Sub::Fft(k)));
+            by_id.insert(f.id, (0, Sub::Fft(k)));
+        }
         for (i, n) in self.nodes.iter().enumerate() {
             match &n.kind {
                 // A panel has no value of its own.
                 NodeKind::Panel(p) => {
                     for (c, ctl) in p.controls.iter().enumerate() {
-                        for (k, (_, name)) in ctl.signals().enumerate() {
+                        for (k, (id, name)) in ctl.signals().enumerate() {
                             index.insert(norm(&name), (i, Sub::Control(c, k)));
+                            by_id.insert(id, (i, Sub::Control(c, k)));
                         }
                     }
                     continue;
@@ -1087,11 +1241,13 @@ impl Signals {
                 NodeKind::Sequencer(q) => {
                     for (k, t) in q.tracks.iter().enumerate() {
                         index.insert(norm(&t.name), (i, Sub::Track(k)));
+                        by_id.insert(t.id, (i, Sub::Track(k)));
                     }
                 }
                 _ => {}
             }
             index.insert(norm(&n.name), (i, Sub::Node));
+            by_id.insert(n.id, (i, Sub::Node));
         }
         for n in &mut self.nodes {
             if let NodeKind::Panel(p) = &mut n.kind {
@@ -1104,6 +1260,7 @@ impl Signals {
             }
             match &n.kind {
                 NodeKind::Expr { formula } => n.rt.resolve(formula, &index),
+                NodeKind::Math(m) => n.rt.resolve_math(m, &by_id),
                 _ => n.rt = NodeRuntime::default(),
             }
         }
@@ -1158,17 +1315,19 @@ impl Signals {
                 units.extend((0..p.controls.len()).map(|k| (i, Some(k))));
             }
         }
+        // FFT tracks come before everything: nothing to wait for.
         let unit = |d: &Dep| match d.1 {
-            Sub::Control(c, _) => first[d.0] + 1 + c,
-            _ => first[d.0],
+            Sub::Fft(_) => None,
+            Sub::Control(c, _) => Some(first[d.0] + 1 + c),
+            _ => Some(first[d.0]),
         };
         let deps: Vec<Vec<usize>> = units
             .iter()
             .map(|&(i, k)| match (&self.nodes[i].kind, k) {
                 (NodeKind::Panel(p), Some(k)) => std::iter::once(first[i])
-                    .chain(p.controls[k].rt.deps.iter().flatten().map(unit))
+                    .chain(p.controls[k].rt.deps.iter().flatten().filter_map(unit))
                     .collect(),
-                _ => self.nodes[i].rt.deps.iter().flatten().map(unit).collect(),
+                _ => self.nodes[i].rt.deps.iter().flatten().filter_map(unit).collect(),
             })
             .collect();
         let mut w = Walk {
@@ -1195,6 +1354,54 @@ impl Signals {
         w.out.into_iter().map(|u| units[u]).collect()
     }
 
+    /// The signals math node `id` may read, in panel order: all but itself
+    /// and those that depend on it.
+    pub fn math_choices(&self, id: Id) -> Vec<Id> {
+        let mut t = self.clone();
+        t.resolve();
+        // What depends on `id`, as (node, control).
+        type Unit = (usize, Option<usize>);
+        let unit = |d: &Dep| match d.1 {
+            Sub::Fft(_) => None,
+            Sub::Control(c, _) => Some((d.0, Some(c))),
+            _ => Some((d.0, None)),
+        };
+        let mut reads: Vec<(Unit, Vec<Unit>)> = Vec::new();
+        let mut tainted: Vec<Unit> = Vec::new();
+        for (i, n) in t.nodes.iter().enumerate() {
+            if n.id == id {
+                tainted.push((i, None));
+            }
+            reads.push(((i, None), n.rt.deps.iter().flatten().filter_map(unit).collect()));
+            if let NodeKind::Panel(p) = &n.kind {
+                for (k, c) in p.controls.iter().enumerate() {
+                    let deps = c.rt.deps.iter().flatten().filter_map(unit).collect();
+                    reads.push(((i, Some(k)), deps));
+                }
+            }
+        }
+        while let Some(at) = reads
+            .iter()
+            .position(|(u, d)| !tainted.contains(u) && d.iter().any(|d| tainted.contains(d)))
+        {
+            tainted.push(reads[at].0);
+        }
+        let mut bad: Vec<Id> = Vec::new();
+        for &(i, k) in &tainted {
+            match (&t.nodes[i].kind, k) {
+                (NodeKind::Panel(p), Some(k)) => bad.extend(p.controls[k].signals().map(|(id, _)| id)),
+                _ => bad.push(t.nodes[i].id),
+            }
+        }
+        let all = t.outputs().into_iter().map(|o| o.id);
+        all.filter(|o| !bad.contains(o)).collect()
+    }
+
+    /// Would math node `id` as `m` work? As [`check_formula`](Self::check_formula).
+    pub fn check_math(&self, id: Id, m: &math::Math) -> Result<(), String> {
+        self.check_kind(id, NodeKind::Math(Box::new(m.clone())))
+    }
+
     /// Would control `id` with `formula` work? As
     /// [`check_formula`](Self::check_formula).
     pub fn check_control_formula(&self, id: Id, formula: &str) -> Result<(), String> {
@@ -1216,11 +1423,13 @@ impl Signals {
     /// (bad syntax, an unknown signal, a cycle), checked before an edit is
     /// accepted.
     pub fn check_formula(&self, id: Id, formula: &str) -> Result<(), String> {
+        let formula = formula.to_owned();
+        self.check_kind(id, NodeKind::Expr { formula })
+    }
+
+    fn check_kind(&self, id: Id, kind: NodeKind) -> Result<(), String> {
         let mut t = self.clone();
-        let node = t.node_mut(id).ok_or("no such signal")?;
-        node.kind = NodeKind::Expr {
-            formula: formula.to_owned(),
-        };
+        t.node_mut(id).ok_or("no such signal")?.kind = kind;
         t.resolve();
         t.order();
         match t.node(id).and_then(SignalNode::error) {
@@ -1307,6 +1516,52 @@ mod tests {
         assert!(!s.has_speed(track), "a manual sequencer has none");
     }
 
+    /// The FFT tracks are signals without a node; a parameter follows one
+    /// through its External FFT drive, whichever way it was connected.
+    #[test]
+    fn fft_tracks_are_signals() {
+        let mut c = crate::Composition::new("T", 1, 1);
+        let [low, _, high] = TrackId::BUILT_IN.map(fft_id);
+        assert_eq!(
+            (fft_track(low), fft_track(0), fft_track(1)),
+            (Some(TrackId::Low), None, None)
+        );
+        assert_eq!(c.signals.id_by_name("fft_low"), Some(low));
+        let f = c.signals.add(
+            &mut c.ids,
+            NodeKind::Expr {
+                formula: "fft_low * 2".into(),
+            },
+        );
+        assert_eq!(c.signals.rename(f, "FFT High"), Err(NameError::Taken));
+        let before = c.signals.clone();
+        let mut heard = crate::fft::SILENT;
+        (heard[3], heard[30]) = (0.25, 0.75);
+        let mut levels = TrackLevels::default();
+        levels.step(&Tracks::default(), &heard, 0.0);
+        c.signals.set_fft(&Tracks::default(), &levels);
+        assert_eq!(c.signals, before, "a level isn't an edit");
+        let fr = c.signals.step(&SignalCtx::default());
+        assert_eq!((fr.get(high), fr.get(f)), (Some(0.75), Some(0.5)));
+        assert_eq!(c.signals.output(high), Some(0.75));
+        let saved = serde_json::to_value(&c.signals).unwrap();
+        assert_eq!(saved.as_array().map(Vec::len), Some(1), "only the formula is saved");
+
+        let m = &mut c.layers[0].master;
+        assert!(m.follow_signal(high));
+        assert!(!m.follow_signal(high), "it does already");
+        assert_eq!((m.followed_track(), m.inputs.is_none()), (Some(TrackId::High), true));
+        m.drive.as_mut().unwrap().fft.gain = 2.0;
+        assert!(m.follow_signal(low));
+        assert_eq!(m.drive.as_ref().unwrap().fft.gain, 2.0, "its settings stay");
+        let n = crate::fft::Followers::default();
+        c.drive(&crate::drive::DriveFrame {
+            fft_followers: Some(&n),
+            ..Default::default()
+        });
+        assert_eq!(n.into_list(), [(TrackId::Low, c.layers[0].master.id)]);
+    }
+
     #[test]
     fn add_names_and_step() {
         let mut ids = IdGen::new();
@@ -1316,7 +1571,7 @@ mod tests {
         assert_eq!(s.node(a).unwrap().name, "Value 1");
         assert_eq!(s.node(b).unwrap().name, "Value 2");
         let f = s.step(&SignalCtx::default());
-        assert_eq!(f.len(), 2);
+        assert_eq!(f.len(), 2 + 3, "and the FFT tracks");
         assert_eq!(f.get(a), Some(0.25));
         assert_eq!(f.get(b), Some(0.75));
         assert_eq!(f.get(999), None);
@@ -1700,7 +1955,7 @@ mod tests {
         assert_eq!(c.layers[0].master.value, 0.4, "bound to the track");
         let outs = c.signals.outputs();
         let names: Vec<&str> = outs.iter().map(|o| o.name.as_str()).collect();
-        assert_eq!(names, ["Sequencer 1", "Kick", "Track 2", "Value 1", "Formula 1"]);
+        assert_eq!(names[..5], ["Sequencer 1", "Kick", "Track 2", "Value 1", "Formula 1"]);
         assert_eq!(outs[1].parent, Some(q));
         // Removing a track: formulas reading it report it.
         assert!(c.signals.remove(t2));

@@ -251,9 +251,18 @@ impl LavmfxApp {
                 TlSource::File(p) => stem(p),
                 TlSource::Generator(n) => n.clone(),
                 TlSource::Grid(id) => match timeline::find_grid_clip(&self.comp, *id) {
-                    Some(g) if !g.name.value.is_empty() => format!("grid: {}", g.name.value),
-                    Some(_) => "grid clip".into(),
-                    None => "grid clip (gone)".into(),
+                    Some(g) => {
+                        let place = if self.comp.find_bin_clip(*id).is_some() {
+                            "bin"
+                        } else {
+                            "grid"
+                        };
+                        match g.name.value.as_str() {
+                            "" => format!("{place} clip"),
+                            name => format!("{place}: {name}"),
+                        }
+                    }
+                    None => "clip (gone)".into(),
                 },
             }
         };
@@ -324,20 +333,34 @@ impl LavmfxApp {
     /// Put grid clip (layer, column) of the active deck on track `track` at
     /// `at`; the track it went on and the clip's end.
     fn timeline_add_grid(&mut self, track: usize, at: f64, (li, ci): (usize, usize)) -> Option<(usize, f64)> {
-        let g = self.comp.layers.get(li).and_then(|l| l.clips.get(ci))?;
+        let id = self.comp.layers.get(li).and_then(|l| l.clips.get(ci))?.id;
+        self.timeline_add_clip_by_id(track, at, id)
+    }
+
+    /// Put Media Bin clip `id` on track `track` at `at`.
+    pub(super) fn timeline_add_bin_clip(&mut self, track: usize, at: f64, id: lavmfx_core::Id) {
+        self.status = match self.timeline_add_clip_by_id(track, at, id) {
+            Some(_) => "Media Bin clip added to the timeline".into(),
+            None => "Empty slots can't go on the timeline".into(),
+        };
+    }
+
+    /// Put the grid or bin clip `id` on track `track` at `at`; the track it
+    /// went on and the clip's end.
+    fn timeline_add_clip_by_id(&mut self, track: usize, at: f64, id: lavmfx_core::Id) -> Option<(usize, f64)> {
+        let g = timeline::find_grid_clip(&self.comp, id)?;
         if g.video_path().is_none() && g.source().is_none() {
             return None;
         }
-        let track = self.timeline_track_for_drop(track)?;
-        let g = self.comp.layers.get(li).and_then(|l| l.clips.get(ci))?;
         let secs = g.file_seconds();
         let length = if g.source().is_some() || secs <= 0.0 {
             10.0
         } else {
             secs
         };
+        let track = self.timeline_track_for_drop(track)?;
         let clip = TlClip {
-            source: TlSource::Grid(g.id),
+            source: TlSource::Grid(id),
             start: at,
             length,
             ..TlClip::default()
@@ -632,7 +655,9 @@ impl LavmfxApp {
         }
         // The new-track row: a drop there makes a track.
         let after = rows_top + TRACK_H * ntracks as f32;
-        let dragging = self.clip_drag.is_some() || ui.input(|i| !i.raw.hovered_files.is_empty());
+        let clip_dragged =
+            self.clip_drag.is_some() || egui::DragAndDrop::has_payload_of_type::<super::bin_ui::BinClipDrag>(ui.ctx());
+        let dragging = clip_dragged || ui.input(|i| !i.raw.hovered_files.is_empty());
         if after < outer.max.y {
             let new_row = Rect::from_min_max(
                 pos2(content.min.x, after),
@@ -644,7 +669,7 @@ impl LavmfxApp {
             let hint = if dragging {
                 "Drop here for a new track"
             } else if ntracks == 0 {
-                "+ Track adds a track; drop files or grid clips on it, or here"
+                "+ Track adds a track; drop files, grid clips or Media Bin clips on it, or here"
             } else {
                 ""
             };
@@ -698,8 +723,8 @@ impl LavmfxApp {
         // Dragging.
         self.timeline_drag(ui, grid, tol);
 
-        // Grid clip being dragged over a track: where it would land.
-        if self.clip_drag.is_some()
+        // Grid or bin clip being dragged over a track: where it would land.
+        if clip_dragged
             && let Some(p) = ui.input(|i| i.pointer.latest_pos())
             && let Some((ti, t)) = self.tl_view.drop_at(p, ui.ctx().cumulative_frame_nr())
         {
@@ -1061,18 +1086,22 @@ impl LavmfxApp {
     }
 
     /// Select a timeline clip; one that plays a grid clip of the active deck
-    /// selects that grid clip too, so the Clip panel shows it.
+    /// or a Media Bin clip selects that clip too, so the Clip panel shows it.
     fn timeline_select(&mut self, c: &TlClip) {
         self.tl_view.selected = Some(c.id);
-        if let TlSource::Grid(id) = c.source
-            && let Some(slot) = self
-                .comp
-                .layers
-                .iter()
-                .enumerate()
-                .find_map(|(li, l)| l.clips.iter().position(|g| g.id == id).map(|ci| (li, ci)))
-        {
+        let TlSource::Grid(id) = c.source else { return };
+        let slot = self
+            .comp
+            .layers
+            .iter()
+            .enumerate()
+            .find_map(|(li, l)| l.clips.iter().position(|g| g.id == id).map(|ci| (li, ci)));
+        if let Some(slot) = slot {
             self.select_only(slot);
+        } else if self.comp.find_bin_clip(id).is_some() {
+            self.selected_bin_clip = Some(id);
+            self.selected_clip = None;
+            self.selection.clear();
         }
     }
 

@@ -1,9 +1,12 @@
 //! Audio analysis: the spectrum with its Low / Mid / High tracks and the FFT
-//! input settings, the same ones in the External FFT panel and in
-//! Preferences › Audio.
+//! input settings. The External FFT panel has them all; Preferences › Audio
+//! picks the input and its level.
 
 use eframe::egui::{self, Color32, RichText, pos2, vec2};
-use lavmfx_core::fft::{self, FftBand, Preset, Spectrum, Track, Tracks};
+use std::sync::Arc;
+
+use lavmfx_core::fft::{self, Spectrum, Track, TrackId, Tracks};
+use lavmfx_core::signal::{Signals, fft_id};
 
 use super::{prefs, theme};
 
@@ -14,19 +17,34 @@ pub const GAIN_MAX: f64 = 40.0;
 pub const AXIS_H: f32 = 14.0;
 /// Least room between two of its labels.
 const AXIS_LABEL_GAP: f32 = 26.0;
-/// Width of a track's level meter.
-const METER_W: f32 = 7.0;
 
 /// Spectrum bars in `rect`; bands below `thr` (the global threshold) are dim.
 pub fn spectrum(ui: &egui::Ui, rect: egui::Rect, s: &Spectrum, thr: f64) {
-    spectrum_in(ui, rect, s, thr, theme::cur().accent);
+    ui.painter_at(rect).rect_filled(rect, 2.0, theme::cur().field);
+    columns(&ui.painter_at(rect), rect);
+    bars(ui, rect, s, thr);
 }
 
-/// [`spectrum`] with bars in `color`.
-fn spectrum_in(ui: &egui::Ui, rect: egui::Rect, s: &Spectrum, thr: f64, color: Color32) {
+/// The bands as faint columns, full height, for the bars to rise in. Left out
+/// where they'd be too thin to tell apart (the toolbar's meter).
+pub fn columns(painter: &egui::Painter, rect: egui::Rect) {
+    let w = rect.width() / fft::BANDS as f32;
+    if w < 4.0 {
+        return;
+    }
+    let col = theme::cur().accent.gamma_multiply(0.12);
+    for i in 0..fft::BANDS {
+        let x = rect.left() + i as f32 * w;
+        let column = egui::Rect::from_x_y_ranges(x + 0.5..=x + w - 0.5, rect.top() + 1.0..=rect.bottom() - 1.0);
+        painter.rect_filled(column, 0.0, col);
+    }
+}
+
+/// The bars and threshold line of [`spectrum`], without its background.
+fn bars(ui: &egui::Ui, rect: egui::Rect, s: &Spectrum, thr: f64) {
     let pal = theme::cur();
+    let color = pal.accent;
     let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, 2.0, pal.field);
     let w = rect.width() / s.len() as f32;
     for (i, v) in s.iter().enumerate() {
         let h = v.clamp(0.0, 1.0) * (rect.height() - 2.0);
@@ -99,9 +117,22 @@ pub fn hz(f: f64) -> String {
     }
 }
 
+/// Once a frame, before the panels: the tracks, for parameter rows.
+pub fn publish(ctx: &egui::Context, tracks: Tracks) {
+    ctx.data_mut(|d| d.insert_temp(tracks_key(), Arc::new(tracks)));
+}
+
+/// The tracks last [`publish`]ed.
+pub fn tracks(ctx: &egui::Context) -> Arc<Tracks> {
+    ctx.data(|d| d.get_temp(tracks_key())).unwrap_or_default()
+}
+
+fn tracks_key() -> egui::Id {
+    egui::Id::unique("lavmfx-fft-tracks")
+}
+
 /// "Low · 46 Hz (20 Hz – 243 Hz)".
-pub fn describe(p: Preset, t: &Track) -> String {
-    let name = Preset::ALL.iter().find(|(q, _, _)| *q == p).map_or("", |(_, _, n)| n);
+pub fn describe(name: &str, t: &Track) -> String {
     let (lo, hi) = t.range();
     format!(
         "{name} · {} ({} – {})",
@@ -136,25 +167,24 @@ pub fn hump(painter: &egui::Painter, rect: egui::Rect, t: &Track, fill: Color32,
 
 /// The track a press at `x` (0..1) grabs: of those under it the one with the
 /// nearest middle, else simply the nearest.
-fn grabbed(tracks: &Tracks, x: f64) -> Preset {
-    let far = |p: Preset| {
-        let t = tracks.get(p);
-        (t.weight(x) <= 0.0, (t.centre - x).abs())
-    };
-    let mut all = Preset::ALL.map(|(p, _, _)| p);
-    all.sort_by(|a, b| far(*a).partial_cmp(&far(*b)).unwrap_or(std::cmp::Ordering::Equal));
-    all[0]
+fn grabbed(tracks: &Tracks, x: f64) -> TrackId {
+    let far = |t: &Track| (t.weight(x) <= 0.0, (t.centre - x).abs());
+    tracks
+        .list()
+        .into_iter()
+        .min_by(|a, b| far(a.2).partial_cmp(&far(b.2)).unwrap_or(std::cmp::Ordering::Equal))
+        .map_or(TrackId::Low, |(id, _, _)| id)
 }
 
-/// The spectrum with the Low / Mid / High tracks on it, `height` high: drag a
+/// The spectrum with the tracks on it, `height` high: drag a
 /// track left / right to tune it, up / down to make it wider / narrower
 /// (Shift: fine), double-click or right-click it to reset it.
-pub fn track_editor(ui: &mut egui::Ui, height: f32, s: &Spectrum, thr: f64, tracks: &mut Tracks) {
+pub fn track_editor(ui: &mut egui::Ui, height: f32, s: &Spectrum, thr: f64, tracks: &mut Tracks, bus: &Signals) {
     let pal = theme::cur();
     let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), height), egui::Sense::click_and_drag());
     let x_at = |p: egui::Pos2| f64::from((p.x - rect.left()) / rect.width().max(1.0)).clamp(0.0, 1.0);
     let key = r.id.with("track");
-    let held: Option<Preset> = ui.data(|d| d.get_temp(key));
+    let held: Option<TrackId> = ui.data(|d| d.get_temp(key));
     if r.drag_started()
         && let Some(p) = ui.input(|i| i.pointer.press_origin())
     {
@@ -166,8 +196,9 @@ pub fn track_editor(ui: &mut egui::Ui, height: f32, s: &Spectrum, thr: f64, trac
     } else {
         r.hover_pos().map(|p| grabbed(tracks, x_at(p)))
     };
-    if let Some(p) = hot {
-        let t = tracks.get_mut(p);
+    if let Some(p) = hot
+        && let Some(t) = tracks.get_mut(p)
+    {
         if r.dragged() {
             let fine = if ui.input(|i| i.modifiers.shift) { 0.1 } else { 1.0 };
             let d = r.drag_delta();
@@ -176,47 +207,57 @@ pub fn track_editor(ui: &mut egui::Ui, height: f32, s: &Spectrum, thr: f64, trac
                 f64::from(-d.y / rect.height().max(1.0)) * fine,
             );
         } else if r.double_clicked() || r.secondary_clicked() {
-            *t = *Tracks::default().get(p);
+            // Low, Mid and High: back to their place; one of the user's own:
+            // its first width. Gain, Smooth and Fall have their own boxes.
+            let to = Tracks::default().get(p).copied().unwrap_or(Track {
+                width: Tracks::NEW_WIDTH,
+                ..*t
+            });
+            *t = Track {
+                gain: t.gain,
+                smooth: t.smooth,
+                fall: t.fall,
+                ..to
+            };
         }
         ui.ctx().set_cursor_icon(egui::CursorIcon::Move);
     }
 
-    // Quieter bars: the tracks' own meters stand out on them.
-    spectrum_in(ui, rect, s, thr, pal.field.lerp_to_gamma(pal.accent, 0.5));
     let painter = ui.painter_at(rect);
-    let gated = fft::gate_spectrum(s, thr);
-    for (p, _, name) in Preset::ALL {
-        let t = tracks.get(p);
+    painter.rect_filled(rect, 2.0, pal.field);
+    columns(&painter, rect);
+    for (p, _, t) in tracks.list() {
         let on = hot == Some(p);
         let tone = if on { 0.34 } else { 0.16 };
         let line = if on { pal.text_strong } else { pal.text_weak };
         hump(&painter, rect, t, pal.text_strong.gamma_multiply(tone), line);
-        // What a parameter following it reads, on its middle line.
-        let mut b = FftBand::default();
-        b.set_preset(p);
-        let level = b.level(&gated, tracks) as f32;
-        let x = (rect.left() + t.centre as f32 * rect.width())
-            .clamp(rect.left() + METER_W / 2.0, rect.right() - METER_W / 2.0);
-        let rail = egui::Rect::from_x_y_ranges(x - METER_W / 2.0..=x + METER_W / 2.0, rect.y_range());
-        painter.rect_filled(rail, 0.0, pal.ground);
-        let mut fill = rail.shrink2(vec2(1.0, 0.0));
-        fill.min.y = rail.bottom() - level * rail.height();
-        painter.rect_filled(fill, 0.0, pal.accent);
-        // The name beside it, on the side with room.
-        let left = rect.right() - x < 40.0;
-        let (at, align) = if left {
-            (x - METER_W, egui::Align2::RIGHT_TOP)
-        } else {
-            (x + METER_W, egui::Align2::LEFT_TOP)
-        };
-        let font = egui::FontId::proportional(12.0);
-        painter.text(pos2(at, rect.top() + 4.0), align, name, font, pal.text_strong);
     }
-    if let Some(p) = hot {
+    bars(ui, rect, s, thr);
+    // Each track's level (what a parameter following it reads) as a line
+    // across its middle half, like the output line under a parameter, and
+    // its name on top.
+    let mut names: Vec<egui::Rect> = Vec::new();
+    for (p, name, t) in tracks.list() {
+        let x = |v: f64| rect.left() + v.clamp(0.0, 1.0) as f32 * rect.width();
+        let (a, b) = (x(t.centre - t.width / 4.0), x(t.centre + t.width / 4.0));
+        let y = rect.bottom() - 1.0 - bus.output(fft_id(p)).unwrap_or(0.0) as f32 * (rect.height() - 2.0);
+        painter.line_segment([pos2(a, y), pos2(b, y)], egui::Stroke::new(2.0, pal.text_strong));
+        let g = painter.layout_no_wrap(name.into(), egui::FontId::proportional(12.0), pal.text_strong);
+        let half = g.size().x / 2.0 + 3.0;
+        let mid = x(t.centre).clamp(rect.left() + half, (rect.right() - half).max(rect.left() + half));
+        // Under a name that's there already, when tracks lie close.
+        let mut at = egui::Rect::from_min_size(pos2(mid - g.size().x / 2.0, rect.top() + 4.0), g.size());
+        while names.iter().any(|n| n.expand2(vec2(3.0, -1.0)).intersects(at)) {
+            at = at.translate(vec2(0.0, g.size().y));
+        }
+        names.push(at);
+        painter.galley(at.min, g, pal.text_strong);
+    }
+    if let Some((_, name, t)) = hot.and_then(|p| tracks.list().into_iter().find(|t| t.0 == p)) {
         let text = format!(
             "{}\nDrag left / right: frequency · up / down: width (Shift: fine) · double-click: reset\n\
              Every parameter set to this track follows it",
-            describe(p, tracks.get(p))
+            describe(name, t)
         );
         r.on_hover_ui(|ui| {
             ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
@@ -226,6 +267,168 @@ pub fn track_editor(ui: &mut egui::Ui, height: f32, s: &Spectrum, thr: f64, trac
         });
     }
     ui.ctx().request_repaint();
+}
+
+/// Height of one of the [`track_rows`].
+const ROW_H: f32 = 20.0;
+
+/// Height of the [`track_rows`] of `n` tracks.
+pub fn rows_height(ui: &egui::Ui, n: usize) -> f32 {
+    (n as f32 + 1.0) * (ROW_H + ui.spacing().item_spacing.y)
+}
+
+/// What [`track_rows`] asks for.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum TrackEdit {
+    Add,
+    Remove(TrackId),
+}
+
+/// "+ Track", then a row per track: its ≡ to drag onto parameters, name (the
+/// user's own: double-click renames), level now, gain, smooth, fall, and how many
+/// controls follow it.
+pub fn track_rows(
+    ui: &mut egui::Ui,
+    tracks: &mut Tracks,
+    bus: &Signals,
+    used: impl Fn(TrackId) -> usize,
+) -> Option<TrackEdit> {
+    let pal = theme::pal(ui);
+    let mut edit = None;
+    let room = tracks.custom.len() < Tracks::MAX_CUSTOM;
+    let add = ui.horizontal(|ui| {
+        ui.set_min_height(ROW_H);
+        ui.add_enabled(room, egui::Button::new(RichText::new("+ Track").small()))
+            .on_hover_text("Add a track of your own, e.g. for the kick or the voice: drag it on the spectrum")
+            .on_disabled_hover_text(format!("{} is the most", Tracks::MAX_CUSTOM))
+            .clicked()
+    });
+    if add.inner {
+        edit = Some(TrackEdit::Add);
+    }
+    // The names over the boxes go in once the rows show where those are.
+    let head = add.response.rect;
+    let mut columns = None;
+    let ids: Vec<(TrackId, String)> = tracks.list().iter().map(|t| (t.0, t.1.to_owned())).collect();
+    for (id, name) in ids {
+        let signal = fft_id(id);
+        let users = used(id);
+        ui.horizontal(|ui| {
+            ui.set_min_height(ROW_H);
+            ui.spacing_mut().item_spacing.x = 4.0;
+            let follow = match users {
+                0 => "Nothing follows it yet".to_owned(),
+                1 => "1 control follows it".to_owned(),
+                n => format!("{n} controls follow it"),
+            };
+            super::signals_ui::drag_handle(
+                ui,
+                signal,
+                &bus.name_of(signal).unwrap_or_else(|| name.clone()),
+                &format!("Drag onto any slider, button, clip or parameter: it follows {name}\n{follow}"),
+            );
+            const NAME_W: f32 = 62.0;
+            let custom = match id {
+                TrackId::Custom(n) => tracks.custom.iter_mut().find(|c| c.id == n),
+                _ => None,
+            };
+            if let Some(c) = custom {
+                super::signals_ui::name_field(ui, bus, signal, &mut c.name, "track", NAME_W);
+            } else {
+                let label = egui::Label::new(RichText::new(&name).strong()).selectable(false);
+                super::signals_ui::left_cell(ui, NAME_W, label);
+            }
+            // What's right of the name: level, gain, smooth, fall, users, ×.
+            const GAIN_W: f32 = 48.0;
+            const SMOOTH_W: f32 = 58.0;
+            const FALL_W: f32 = 52.0;
+            let room = ui.available_width() - GAIN_W - SMOOTH_W - FALL_W - 2.0 * 16.0 - 6.0 * 4.0;
+            super::signals_ui::meter(ui, bus.output(signal).unwrap_or(0.0), false, room.max(24.0));
+            if let Some(t) = tracks.get_mut(id) {
+                ui.spacing_mut().interact_size.x = GAIN_W;
+                let gain = egui::DragValue::new(&mut t.gain)
+                    .range(0.0..=fft::GAIN_MAX)
+                    .speed(0.01)
+                    .custom_formatter(|v, _| format!("{v:.2}×"))
+                    .custom_parser(number);
+                let hover = format!(
+                    "Gain of {name}, for everything that follows it (each parameter's own Gain comes on top)\n\
+                     Drag, or click to type · right-click: reset"
+                );
+                let r = ui.add(gain).on_hover_text(hover);
+                let gain_x = r.rect.left();
+                if r.secondary_clicked() {
+                    t.gain = 1.0;
+                }
+                ui.spacing_mut().interact_size.x = SMOOTH_W;
+                // In seconds; stored on the scale of `smooth_time`.
+                let smooth = egui::DragValue::from_get_set(|v: Option<f64>| {
+                    if let Some(v) = v {
+                        t.smooth = (v.max(0.0) / fft::SMOOTH_MAX_S).sqrt();
+                    }
+                    fft::smooth_time(t.smooth)
+                })
+                .range(0.0..=fft::smooth_time(fft::SMOOTH_UI_MAX))
+                .speed(0.001)
+                .custom_formatter(|v, _| if v < 0.0005 { "Off".into() } else { format!("{v:.3} s") })
+                .custom_parser(number);
+                let hover = format!(
+                    "Smooth of {name}: evens out its level, up and down alike, for everything that follows it \
+                     (each parameter's own Smooth comes on top)\nDrag, or click to type · right-click: off"
+                );
+                let r = ui.add(smooth).on_hover_text(hover);
+                let smooth_x = r.rect.left();
+                if r.secondary_clicked() {
+                    t.smooth = 0.0;
+                }
+                ui.spacing_mut().interact_size.x = FALL_W;
+                // In seconds; stored on the scale of `fall_time`.
+                let fall = egui::DragValue::from_get_set(|v: Option<f64>| {
+                    if let Some(v) = v {
+                        t.fall = (v.max(0.0) / fft::FALL_MAX_S).sqrt();
+                    }
+                    fft::fall_time(t.fall)
+                })
+                .range(0.0..=fft::FALL_MAX_S)
+                .speed(0.01)
+                .custom_formatter(|v, _| if v < 0.005 { "Off".into() } else { format!("{v:.2} s") })
+                .custom_parser(number);
+                let hover = format!(
+                    "Fall of {name}: jumps up at once, sinks back slowly (seconds from full to nothing), for everything \
+                     that follows it (each parameter's own Fall comes on top)\nDrag, or click to type · right-click: off"
+                );
+                let r = ui.add(fall).on_hover_text(hover);
+                columns = Some([(gain_x, "Gain"), (smooth_x, "Smooth"), (r.rect.left(), "Fall")]);
+                if r.secondary_clicked() {
+                    t.fall = 0.0;
+                }
+            }
+            let n = if users > 0 { users.to_string() } else { String::new() };
+            ui.add_sized(
+                [16.0, 16.0],
+                egui::Label::new(RichText::new(n).small().color(pal.text_weak)).selectable(false),
+            )
+            .on_hover_text(follow);
+            if let TrackId::Custom(_) = id {
+                use super::widgets::{Icon, icon_button};
+                if icon_button(ui, Icon::Close, false, vec2(16.0, 16.0), true)
+                    .on_hover_text("Remove this track (what follows it keeps this band as its own)")
+                    .clicked()
+                {
+                    edit = Some(TrackEdit::Remove(id));
+                }
+            }
+        });
+    }
+    if let Some(columns) = columns {
+        for (x, text) in columns {
+            let font = egui::TextStyle::Small.resolve(ui.style());
+            let at = pos2(x, head.center().y);
+            ui.painter()
+                .text(at, egui::Align2::LEFT_CENTER, text, font, pal.text_weak);
+        }
+    }
+    edit
 }
 
 /// Leading number of `t` ("2.5×", "-42 dB").
@@ -242,7 +445,6 @@ fn number(t: &str) -> Option<f64> {
 enum Setting {
     Gain,
     Threshold,
-    Smooth,
     Fan,
 }
 
@@ -257,9 +459,6 @@ impl Setting {
             Setting::Threshold => egui::Slider::new(v, 0.0..=0.95)
                 .custom_formatter(move |v, _| off(v, format!("{:.0} dB", fft::DB_FLOOR * (1.0 - v))))
                 .custom_parser(|t| Some(1.0 - number(t)? / fft::DB_FLOOR)),
-            Setting::Smooth => egui::Slider::new(v, 0.0..=1.0)
-                .custom_formatter(move |v, _| off(v, format!("{:.2} s", fft::smooth_time(v))))
-                .custom_parser(|t| Some((number(t)?.max(0.0) / fft::SMOOTH_MAX_S).sqrt())),
             Setting::Fan => egui::Slider::new(v, 0.0..=1.0)
                 .custom_formatter(move |v, _| off(v, format!("{:.0} %", v * 100.0)))
                 .custom_parser(|t| Some(number(t)? / 100.0)),
@@ -268,8 +467,14 @@ impl Setting {
 }
 
 /// The FFT input settings as rows: input device, channel, gain, threshold,
-/// smooth, fan noise. True when Refresh was clicked.
-pub fn settings(ui: &mut egui::Ui, salt: &str, devs: &lavmfx_audio::Devices, a: &mut prefs::Audio) -> bool {
+/// and with `tuning` fan noise. True when Refresh was clicked.
+pub fn settings(
+    ui: &mut egui::Ui,
+    salt: &str,
+    devs: &lavmfx_audio::Devices,
+    a: &mut prefs::Audio,
+    tuning: bool,
+) -> bool {
     let mut refresh = false;
     let width = ui.available_width();
     egui::Grid::new(("fft-settings", salt))
@@ -326,17 +531,11 @@ pub fn settings(ui: &mut egui::Ui, salt: &str, devs: &lavmfx_audio::Devices, a: 
                 &mut a.fft_threshold,
                 0.0,
                 Setting::Threshold,
-                "Quieter sound (ambient noise) is ignored by every FFT-driven parameter; its own Thresh adds to it",
+                "Quieter sound (ambient noise) is ignored by every FFT-driven parameter; the same knob as THRESH in the toolbar",
             );
-            row(
-                ui,
-                "Smooth",
-                &mut a.fft_smooth,
-                0.0,
-                Setting::Smooth,
-                "Evens out every FFT spectrum, up and down alike (a parameter's Fall only slows the way down); \
-                 its own Smooth adds to it",
-            );
+            if !tuning {
+                return;
+            }
             row(
                 ui,
                 "Fan noise",
@@ -357,19 +556,22 @@ mod tests {
     #[test]
     fn a_press_grabs_the_track_under_it() {
         let mut t = Tracks::default();
-        assert_eq!(grabbed(&t, 0.0), Preset::Low);
-        assert_eq!(grabbed(&t, 0.5), Preset::Mid);
-        assert_eq!(grabbed(&t, 1.0), Preset::High);
+        assert_eq!(grabbed(&t, 0.0), TrackId::Low);
+        assert_eq!(grabbed(&t, 0.5), TrackId::Mid);
+        assert_eq!(grabbed(&t, 1.0), TrackId::High);
         // Under a wide track, though the middle of a narrow one is nearer.
         t.mid = Track {
             centre: 0.5,
             width: 0.06,
+            gain: 1.0,
+            smooth: 0.0,
+            fall: 0.0,
         };
         t.high.width = 1.2;
-        assert_eq!(grabbed(&t, 0.6), Preset::High);
+        assert_eq!(grabbed(&t, 0.6), TrackId::High);
         // Under none: the nearest.
         t.high.width = 0.06;
-        assert_eq!(grabbed(&t, 0.6), Preset::Mid);
+        assert_eq!(grabbed(&t, 0.6), TrackId::Mid);
     }
 
     #[test]
@@ -385,7 +587,7 @@ mod tests {
     fn dragging_tunes_a_track() {
         let ctx = egui::Context::default();
         let mut tracks = Tracks::default();
-        let before = tracks;
+        let before = tracks.clone();
         let mut t = 0.0;
         let mut frame = |at: egui::Pos2, press: Option<bool>, tracks: &mut Tracks| {
             t += 1.0 / 60.0;
@@ -402,7 +604,9 @@ mod tests {
                 events,
                 ..Default::default()
             };
-            let mut out = ctx.run_ui(input, |ui| track_editor(ui, 150.0, &fft::SILENT, 0.0, tracks));
+            let mut out = ctx.run_ui(input, |ui| {
+                track_editor(ui, 150.0, &fft::SILENT, 0.0, tracks, &Signals::default())
+            });
             out.textures_delta.clear();
         };
         let (a, b) = (pos2(60.0, 100.0), pos2(140.0, 80.0));

@@ -10,10 +10,8 @@ use super::{LavmfxApp, dock, theme, widgets};
 
 /// Toolbar button height.
 const H: f32 = 26.0;
-/// External FFT panel: height of each input channel's spectrum strip.
-const CHANNEL_STRIP_H: f32 = 18.0;
 /// External FFT panel: height of the settings and the status line.
-const SETTINGS_H: f32 = 190.0;
+const SETTINGS_H: f32 = 166.0;
 
 fn gain_to_knob(g: f64) -> f64 {
     ((g.max(GAIN_MIN) / GAIN_MIN).ln() / (GAIN_MAX / GAIN_MIN).ln()).clamp(0.0, 1.0)
@@ -247,10 +245,7 @@ impl LavmfxApp {
                 if r.on_hover_text(format!("{} (click: External FFT panel)", self.audio.status()))
                     .clicked()
                 {
-                    if !dock::is_open(&self.dock, dock::Tab::ExternalFft) {
-                        dock::toggle_tab(&mut self.dock, dock::Tab::ExternalFft);
-                    }
-                    dock::focus_tab(&mut self.dock, dock::Tab::ExternalFft);
+                    self.show_external_fft();
                 }
                 let a = &mut self.prefs.audio;
                 let mut k = gain_to_knob(a.fft_gain);
@@ -273,13 +268,30 @@ impl LavmfxApp {
         });
     }
 
-    fn audio_input_off(&self) -> bool {
+    /// Bring the External FFT panel to the front, opening it if needed.
+    pub(super) fn show_external_fft(&mut self) {
+        if !dock::is_open(&self.dock, dock::Tab::ExternalFft) {
+            dock::toggle_tab(&mut self.dock, dock::Tab::ExternalFft);
+        }
+        dock::focus_tab(&mut self.dock, dock::Tab::ExternalFft);
+    }
+
+    /// How many controls follow FFT track `t`: parameters, and buttons and
+    /// switches linked to its signal.
+    pub(super) fn fft_users(&self, t: lavmfx_core::fft::TrackId) -> usize {
+        let signal = lavmfx_core::signal::fft_id(t);
+        self.fft_followers.iter().filter(|f| f.0 == t).count()
+            + self.comp.signal_links.iter().filter(|l| l.signal == signal).count()
+    }
+
+    pub(super) fn audio_input_off(&self) -> bool {
         self.prefs.audio.fft_input == 0
     }
 
-    /// External FFT panel: the input settings (as in Preferences › Audio) and
-    /// the spectrum with its Low / Mid / High tracks. Fits a tall, narrow dock
-    /// as well as a wide one.
+    /// External FFT panel: the spectrum to tune the tracks on, a row per
+    /// track to drag onto parameters, and the input settings.
+    /// Fits a tall, narrow dock as well as a wide one. The Signal Editor
+    /// shows it too when an FFT track is selected and the panel isn't in view.
     pub(super) fn external_fft_panel(&mut self, ui: &mut egui::Ui) {
         let devs = self
             .prefs_win
@@ -292,42 +304,26 @@ impl LavmfxApp {
         // tall (docked beside the Effects browser) panel gets a tall one and a
         // low one still shows the tracks.
         let gap = ui.spacing().item_spacing.y;
-        // One small strip per input channel when the input has more than one.
-        let chans = self.audio.external_channels();
-        let chans = if chans > 1 { chans } else { 0 };
-        let strips = if chans > 0 {
-            4.0 + chans as f32 * (CHANNEL_STRIP_H + gap)
-        } else {
-            0.0
-        };
-        let h = (ui.available_height() - fft_ui::AXIS_H - 2.0 * gap - strips - SETTINGS_H).max(90.0);
-        let a = &mut self.prefs.audio;
-        let thr = a.fft_threshold;
-        fft_ui::track_editor(ui, h, &self.fft_external, thr, &mut a.fft_tracks);
+        let mut tracks = self.comp.fft_tracks.clone().unwrap_or_default();
+        let rows = fft_ui::rows_height(ui, tracks.list().len());
+        let h = (ui.available_height() - fft_ui::AXIS_H - rows - 3.0 * gap - SETTINGS_H).max(90.0);
+        let thr = self.prefs.audio.fft_threshold;
+        fft_ui::track_editor(ui, h, &self.fft_external, thr, &mut tracks, &self.comp.signals);
         fft_ui::axis(ui);
-        if chans > 0 {
-            ui.add_space(4.0);
-            for (ch, cs) in self.fft_channels.iter().enumerate().take(chans) {
-                ui.horizontal(|ui| {
-                    ui.add_sized(
-                        vec2(22.0, CHANNEL_STRIP_H),
-                        egui::Label::new(RichText::new(format!("{}", ch + 1)).small().strong()),
-                    )
-                    .on_hover_text(format!(
-                        "Input channel {} (an External FFT drive can follow it: Channel)",
-                        ch + 1
-                    ));
-                    let (r, _) = ui.allocate_exact_size(
-                        vec2(ui.available_width().max(8.0), CHANNEL_STRIP_H),
-                        egui::Sense::hover(),
-                    );
-                    fft_ui::spectrum(ui, r, cs, thr);
-                });
+        let edit = fft_ui::track_rows(ui, &mut tracks, &self.comp.signals, |t| self.fft_users(t));
+        if self.comp.fft_tracks.as_ref() != Some(&tracks) {
+            self.comp.fft_tracks = Some(tracks);
+        }
+        match edit {
+            Some(fft_ui::TrackEdit::Add) => {
+                self.comp.add_fft_track();
             }
+            Some(fft_ui::TrackEdit::Remove(t)) => self.comp.remove_fft_track(t, &self.fft_followers),
+            None => {}
         }
         ui.add_space(4.0);
         let a = &mut self.prefs.audio;
-        if fft_ui::settings(ui, "panel", &devs, a) {
+        if fft_ui::settings(ui, "panel", &devs, a, true) {
             self.prefs_win.audio.devices = None;
             self.prefs_win.audio.retry = true;
         }

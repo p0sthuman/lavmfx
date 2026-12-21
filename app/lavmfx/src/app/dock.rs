@@ -214,6 +214,9 @@ pub struct ViewOptions {
     /// A / V toggles right of each layer header.
     #[serde(default = "yes")]
     pub audio_controls: bool,
+    /// Dashboard sections of the Composition, Group, Layer and Clip panels.
+    #[serde(default = "yes")]
+    pub dashboards: bool,
     /// Toolbar row under the menu (BPM, tap, FFT gain).
     #[serde(default = "yes")]
     pub toolbar: bool,
@@ -238,6 +241,7 @@ impl Default for ViewOptions {
             layer_transition: true,
             crossfader: true,
             audio_controls: true,
+            dashboards: true,
             toolbar: true,
             preview_sources: Default::default(),
             layer_pins: Default::default(),
@@ -916,6 +920,7 @@ impl TabViewer for Viewer<'_> {
 /// Draw the dock filling `ui`.
 pub fn show(app: &mut LavmfxApp, ui: &mut Ui) {
     let mut dock = std::mem::replace(&mut app.dock, DockState::new(Vec::new()));
+    app.fft_panel_shown = is_visible(&dock, Tab::ExternalFft);
     let style = super::theme::dock_style(ui);
     let leaves = dock
         .iter_leaves()

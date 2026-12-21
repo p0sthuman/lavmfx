@@ -739,9 +739,10 @@ mod tests {
         let col = c.signals.id_by_name("colour 1").unwrap();
         assert_eq!(f.colour(col), Some([0.0, 1.0, 0.0, 1.0]));
         assert_eq!(c.signals.colour_track(col), Some(col));
-        // Panels aren't signals; 8 controls give 1+1+1+2+1+8+4+4.
-        assert_eq!(f.len(), 22);
-        assert_eq!(c.signals.outputs().len(), 22);
+        // Panels aren't signals; 8 controls give 1+1+1+2+1+8+4+4, and there
+        // are the 3 FFT tracks.
+        assert_eq!(f.len(), 25);
+        assert_eq!(c.signals.outputs().len(), 25);
         assert_eq!(c.signals.output(p), None);
         // The listed addresses are the ones that work.
         let all = control::param_addresses(&c);
@@ -946,7 +947,7 @@ mod tests {
         let mut seen: Vec<Id> = fresh.outputs().iter().map(|o| o.id).collect();
         seen.sort_unstable();
         seen.dedup();
-        assert_eq!(seen.len(), 22, "every id its own");
+        assert_eq!(seen.len(), 25, "every id its own");
         // Bad files.
         for edit in [
             |f: &mut PanelFile| f.lavmfx_panel = 2,

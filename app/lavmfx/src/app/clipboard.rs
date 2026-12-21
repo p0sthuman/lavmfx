@@ -15,7 +15,17 @@ pub(super) enum SlotAction {
     Cut,
     Paste,
     Eject,
+    MakeStack,
 }
+
+/// The file `clip` would keep as a stack: a plain picture or video clip's.
+pub(super) fn stackable(clip: &lavmfx_core::Clip) -> Option<String> {
+    clip.video_path()
+        .filter(|p| clip.source().is_none() && !lavmfx_media::is_audio_file(std::path::Path::new(p)))
+        .map(str::to_owned)
+}
+
+pub(super) const MAKE_STACK_HOVER: &str = "Turn this clip into a stack: several files played in turn in this slot";
 
 impl LavmfxApp {
     /// Handle clipboard keys. Call only when no text field has focus.
@@ -109,6 +119,15 @@ impl LavmfxApp {
                 self.paste_clips();
             }
             SlotAction::Eject => return Some(slot),
+            SlotAction::MakeStack => {
+                let c = &mut self.comp;
+                if let Some(clip) = c.layers.get_mut(slot.0).and_then(|l| l.clips.get_mut(slot.1))
+                    && let Some(file) = stackable(clip)
+                {
+                    clip.load_stack(&mut c.ids, vec![file]);
+                    self.select_only(slot);
+                }
+            }
         }
         None
     }
@@ -117,10 +136,13 @@ impl LavmfxApp {
 /// Right-click menu of a slot.
 pub(super) fn slot_menu(
     r: &egui::Response,
-    filled: bool,
+    clip: Option<&lavmfx_core::Clip>,
     can_paste: bool,
     target: &super::shortcuts::LearnTarget,
 ) -> Option<SlotAction> {
+    let clip = clip.filter(|c| !c.is_empty());
+    let filled = clip.is_some();
+    let stack = clip.is_some_and(|c| stackable(c).is_some());
     let mut hit = None;
     r.context_menu(|ui| {
         let mut item = |ui: &mut egui::Ui, enabled: bool, label: &str, a: SlotAction| {
@@ -133,6 +155,9 @@ pub(super) fn slot_menu(
         item(ui, filled, "Cut    Ctrl+X", SlotAction::Cut);
         item(ui, can_paste, "Paste    Ctrl+V", SlotAction::Paste);
         ui.separator();
+        if stack {
+            item(ui, true, "Make Stack", SlotAction::MakeStack);
+        }
         item(ui, filled, "Clear    Del", SlotAction::Eject);
         super::signals_ui::unlink_items(ui, target);
     });

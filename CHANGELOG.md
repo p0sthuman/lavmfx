@@ -10,6 +10,10 @@ yourself, and a Media Bin next to the clip grid.
 
 ### Added
 
+- **Math signals**: change any signal step by step without writing a formula:
+  add, multiply, divide, average, smooth, fall and more, with a number or another
+  signal, and the result shown after every step. Right-click a signal ›
+  Calculate with this.
 - **Signals**: values, formulas, LFOs, step sequencers and gesture loopers
   that parameters follow. Drag one onto any slider, button, clip or list. A
   parameter can follow several, each with its own range, curve, smoothing
@@ -28,23 +32,63 @@ yourself, and a Media Bin next to the clip grid.
   them.
 - **Soft takeover** for MIDI, DMX and gamepad faders (Pickup or Fade).
 - **Snap marks** on sliders, and clips or columns picked by a fader.
-- **Low / Mid / High tracks** on the spectrum that parameters follow, and
-  **Smooth** next to Fall.
+- **Low / Mid / High tracks** on the spectrum, saved with the composition.
+  Drag one from the External FFT panel or the Signals list onto a parameter,
+  button or clip; formulas can use them too. Add tracks of your own, each
+  with its gain, **Smooth** and **Fall**. Parameters can also have a band of their own, and Smooth
+  next to Fall.
 - **Color LUT** effect for `.cube` files.
 - **Control Monitor**: incoming and outgoing messages, every mapping, and
   every OSC / REST address.
+- **Timeline**: drag Media Bin clips onto a track, like grid clips.
+- **View › Dashboards** hides the Dashboard sections of all panels.
+- The grid's layer menu has the layer's Autopilot, with On beat.
 - More Preview Monitors, Layer panels and Group panels; panel sections you
   can sort; saved themes.
 - MCP and REST: tools for signals, senders, Media Bins and mixers.
 
 ### Changed
 
-- Sliders and faders are filled up to their value.
+- **Autopilot is one setting per layer**: the Layer panel, the grid's layer
+  menu and the Media Bin all show and change the same one. On beat works for
+  Media Bin clips too.
+- Menus taller than the window scroll.
+- Sliders and faders are filled up to their value, and a slider shows its
+  value on it: longer sliders. Click one to type. Positions and counts have
+  sliders too.
+- **Layer and Group panels**: blend mode and the switches (B, S, V, A, I; hover for
+  their names) are in the section's band, there when it's folded too. Fade Mode is
+  at the end of the Transition row.
+- **Clip panel**: Transport and Beat Snap are part of Video. Speed has /2 and
+  *2 and says how long a pass takes; Duration is only there for still images,
+  generators and clips given another length than their file's.
+- Layer and Group panels: Transition is part of Layer / Group; On beat sits
+  next to the other Autopilot buttons.
+- **Make Stack** moved to a clip's right-click menu and the Clip menu.
 - Effects take one row each, with a handle to drag them, and the Layer and
   Group panels are more compact.
 - Parameter cues keep the effect chain of the composition, group or layer
   whose effects they changed.
 - RESYNC also restarts LFOs and timed sequencers.
+- Preferences › Audio picks the FFT input and its level; the tuning is in the
+  External FFT panel.
+
+### Fixed
+
+- Changing clips no longer freezes the app for a tenth of a second when H.264 /
+  HEVC clips play on an NVIDIA GPU, and the next clip opens faster.
+- The previous / next clip buttons act as the mouse goes down, and quick presses
+  each move one clip on, also while a clip is opening or waits for its Beat Snap.
+- Loop Crossfade works between in / out points.
+- Clicking a slider always opens its value box with the whole value selected, so
+  you can type the new number straight away.
+- Autopilot and auto-eject count a clip's part between its in / out points as
+  one pass, not the whole file.
+- **Fan noise**: changing the FFT channel or input let the noise through for
+  a few seconds. The channel now changes at once.
+- **FFT gain** did only part of its work with Fan noise on.
+- FFT and Beat drives stood still while the composition's Speed was 0, so a
+  smoothed one could never bring Speed up again. They now run in real time.
 
 ## 0.3.6 (pre-release)
 

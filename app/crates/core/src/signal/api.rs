@@ -11,6 +11,15 @@
 //! A value moves between `min` and `max` (0 and 1 unless set). Parameters
 //! read signals as 0..1 of their range; formulas take any number.
 //!
+//! Math signals: `add {"type": "math", "from", "math"}`: `from` is a
+//! signal's name or a number, `math` a list of steps, each working on the
+//! result so far: `{"op", "by"?, "on"?}` with `op` add, subtract, multiply,
+//! divide, average, highest, lowest, power, invert (1 - x), absolute, wrap
+//! (the part after the point), limit (0..1), steps (that many levels), above
+//! (1 from `by` on, else 0), smooth (`by` seconds) or fall (up at once, down
+//! from 1 to 0 in `by` seconds), and `by` a number or a
+//! signal's name. `set` takes the same keys; `math` replaces every step.
+//!
 //! LFO keys: `wave` (sine, triangle, saw up, saw down, square, random,
 //! smooth random, curve), `unit` (beats, seconds), `mode` (loop, bounce,
 //! once), `length`, `phase`, `width` (numbers), `restart: true`,
@@ -79,6 +88,7 @@ use serde_json::{Value as J, json};
 use super::inputs::{Combine, ParamInputs, Transform};
 use super::lfo::{Lfo, LoopMode, Unit, Wave};
 use super::looper::{self, Looper, Quantise};
+use super::math::{self, Operand};
 use super::panel::{Body, Cells, Kind, PanelFile};
 use super::send::{self, MidiMessage, OscArg, Sender, To};
 use super::seq::{Advance, TrackKind};
@@ -130,6 +140,7 @@ fn num(body: &J, key: &str) -> Result<Option<f64>, ApiError> {
 /// Every signal: name, type, its value or formula, this frame's output, the
 /// error that zeroes it (if any) and, for values, the control address.
 pub fn view(s: &Signals) -> J {
+    let fft = s.outputs().into_iter().filter(|o| super::fft_track(o.id).is_some());
     J::Array(
         s.nodes
             .iter()
@@ -146,6 +157,23 @@ pub fn view(s: &Signals) -> J {
                     NodeKind::Expr { formula } => {
                         o["type"] = "formula".into();
                         o["formula"] = formula.clone().into();
+                    }
+                    NodeKind::Math(m) => {
+                        let operand = |v: Operand| match v {
+                            Operand::Number(n) => J::from(n),
+                            Operand::Signal(id) => s.name_of(id).unwrap_or_else(gone).into(),
+                        };
+                        o["type"] = "math".into();
+                        o["from"] = operand(m.from);
+                        let step = |(k, st): (usize, &math::Step)| {
+                            let mut j = json!({ "op": st.op.name().to_lowercase(), "on": st.on });
+                            if st.op.takes_operand() {
+                                j["by"] = operand(st.by);
+                            }
+                            j["result"] = n.math_results().get(k + 1).copied().into();
+                            j
+                        };
+                        o["math"] = m.steps.iter().enumerate().map(step).collect::<Vec<_>>().into();
                     }
                     NodeKind::Sequencer(q) => {
                         o["type"] = "sequencer".into();
@@ -242,6 +270,7 @@ pub fn view(s: &Signals) -> J {
                 }
                 o
             })
+            .chain(fft.map(|o| json!({ "name": o.name, "type": "fft", "out": o.out })))
             .collect(),
     )
 }
@@ -296,6 +325,9 @@ pub fn edit(comp: &mut Composition, sel: &Selection, path: &str, body: &J) -> Re
         "add" => add(comp, sel, body),
         "remove" => {
             let id = find(&comp.signals, need(body, "name")?)?;
+            if super::fft_track(id).is_some() {
+                return Err(bad("the FFT tracks are always there"));
+            }
             comp.signals.remove(id);
             Ok(json!({}))
         }
@@ -371,6 +403,7 @@ fn add(comp: &mut Composition, sel: &Selection, body: &J) -> Result<J, ApiError>
         "formula" => NodeKind::Expr {
             formula: text(body, "formula")?.unwrap_or("0").to_owned(),
         },
+        "math" => NodeKind::Math(Box::default()),
         "lfo" => NodeKind::Lfo(Box::new(Lfo::new(&mut ids))),
         "looper" => NodeKind::Looper(Box::new(Looper::new(&mut ids))),
         "sequencer" => {
@@ -405,7 +438,7 @@ fn add(comp: &mut Composition, sel: &Selection, body: &J) -> Result<J, ApiError>
         }
         t => {
             return Err(bad(format!(
-                "unknown type '{t}' (value, formula, lfo, sequencer, track, looper, panel, control)"
+                "unknown type '{t}' (value, math, formula, lfo, sequencer, track, looper, panel, control)"
             )));
         }
     };
@@ -423,6 +456,7 @@ fn finish_add(
     src: Option<looper::Source>,
 ) -> Result<J, ApiError> {
     value_keys(&mut s, id, body)?;
+    math_keys(&mut s, id, body)?;
     lfo_keys(&mut s, id, body)?;
     seq_keys(&mut s, id, body)?;
     track_keys(&mut s, id, body)?;
@@ -509,6 +543,9 @@ fn looper_keys(
 
 fn set(comp: &mut Composition, sel: &Selection, body: &J) -> Result<J, ApiError> {
     let id = find(&comp.signals, need(body, "name")?)?;
+    if super::fft_track(id).is_some() {
+        return Err(bad("the FFT tracks have no settings here (External FFT panel)"));
+    }
     let src = looper_source(comp, sel, body)?;
     let mut s = comp.signals.clone();
     let mut ids = comp.ids.clone();
@@ -516,6 +553,7 @@ fn set(comp: &mut Composition, sel: &Selection, body: &J) -> Result<J, ApiError>
         return Err(bad("a control keeps its kind; remove it and add another"));
     }
     value_keys(&mut s, id, body)?;
+    math_keys(&mut s, id, body)?;
     if let Some(f) = text(body, "formula")? {
         let Some(NodeKind::Expr { formula }) = s.node_mut(id).map(|n| &mut n.kind) else {
             return Err(bad("'formula' is only for formula signals"));
@@ -573,6 +611,49 @@ fn value_keys(s: &mut Signals, id: crate::Id, body: &J) -> Result<(), ApiError> 
     }
     if let Some(v) = v {
         value.set(v);
+    }
+    Ok(())
+}
+
+/// The math keys of `body` onto node `id` (refused on other kinds).
+fn math_keys(s: &mut Signals, id: crate::Id, body: &J) -> Result<(), ApiError> {
+    let (from, steps) = (body.get("from"), body.get("math"));
+    if from.is_none() && steps.is_none() {
+        return Ok(());
+    }
+    let Some(NodeKind::Math(m)) = s.node(id).map(|n| &n.kind) else {
+        return Err(bad("from, math are only for math signals"));
+    };
+    let mut m = m.clone();
+    let operand = |v: &J| match v {
+        J::String(name) => find(s, name).map(Operand::Signal),
+        v => v
+            .as_f64()
+            .filter(|n| n.is_finite())
+            .map(Operand::Number)
+            .ok_or_else(|| bad("'from' and 'by' must be a number or a signal's name")),
+    };
+    if let Some(v) = from {
+        m.from = operand(v)?;
+    }
+    if let Some(v) = steps {
+        let list = v.as_array().ok_or_else(|| bad("'math' must be a list of steps"))?;
+        if list.len() > math::MAX_STEPS {
+            return Err(bad(format!("at most {} steps", math::MAX_STEPS)));
+        }
+        m.steps.clear();
+        for v in list {
+            let mut st = math::Step::new(by_name(&math::Op::ALL, "op", need(v, "op")?)?);
+            if let Some(by) = v.get("by") {
+                st.by = operand(by)?;
+            }
+            st.on = v.get("on").and_then(J::as_bool).unwrap_or(true);
+            m.steps.push(st);
+        }
+    }
+    s.check_math(id, &m).map_err(bad)?;
+    if let Some(n) = s.node_mut(id) {
+        n.kind = NodeKind::Math(m);
     }
     Ok(())
 }
@@ -993,6 +1074,17 @@ fn bind(comp: &mut Composition, sel: &Selection, body: &J) -> Result<J, ApiError
     if control::with_range(comp, sel, address, |_| ((), false)).is_none() {
         return link(comp, sel, address, signal, body);
     }
+    if super::fft_track(signal).is_some() {
+        if combine.is_some() || transform.is_some() {
+            return Err(bad(
+                "a parameter follows an FFT track by its External FFT animation: no 'combine' or 'transform' (use the \
+                 track in a formula signal for that)",
+            ));
+        }
+        let name = signals.name_of(signal);
+        control::with_range(comp, sel, address, |p| (p.follow_signal(signal), true));
+        return Ok(json!({ "follows": name }));
+    }
     control::with_range(comp, sel, address, |p| {
         let inp = p.inputs.get_or_insert_with(Default::default);
         inp.bind(signal);
@@ -1066,9 +1158,7 @@ pub fn connect(comp: &mut Composition, sel: &Selection, address: &str, signal: c
     if comp.signals.output(signal).is_none() {
         return Err("This gives no signal by itself: drag one of its parts".into());
     }
-    let bound = control::with_range(comp, sel, address, |p| {
-        (p.inputs.get_or_insert_with(Default::default).bind(signal), true)
-    });
+    let bound = control::with_range(comp, sel, address, |p| (p.follow_signal(signal), true));
     if bound.is_none() {
         if matches!(control::read(comp, sel, address), Some(control::Value::Str(_))) {
             return Err("Texts can't follow a signal".into());
@@ -1268,6 +1358,12 @@ fn unbind(comp: &mut Composition, sel: &Selection, body: &J) -> Result<J, ApiErr
         return Ok(json!({ "inputs": inputs }));
     }
     control::with_range(comp, sel, address, |p| {
+        // An FFT track (or everything): its External FFT animation.
+        if p.followed_track()
+            .is_some_and(|t| signal.is_none_or(|s| s == super::fft_id(t)))
+        {
+            p.set_source(crate::drive::Source::Basic);
+        }
         match (signal, p.inputs.as_mut()) {
             (Some(id), Some(inp)) => inp.bindings.retain(|b| b.signal != id),
             (None, Some(inp)) => inp.bindings.clear(),
@@ -1821,6 +1917,67 @@ mod tests {
         let id = control::param_id(&mut c, &s, "/composition/layers/1/bypassed");
         assert_eq!(id, Some(c.layers[0].bypassed.id));
         assert_eq!(control::param_id(&mut c, &s, "/composition/layers/1/clear"), None);
+    }
+
+    #[test]
+    fn fft_tracks_drive_parameters() {
+        let mut c = Composition::new("T", 1, 1);
+        let at = "/composition/layers/1/master";
+        assert_eq!(view(&c.signals)[0]["name"], "FFT Low");
+        let r = ok(&mut c, "bind", json!({ "address": at, "signal": "FFT Mid" }));
+        assert_eq!(r["follows"], "FFT Mid");
+        assert_eq!(c.layers[0].master.followed_track(), Some(crate::fft::TrackId::Mid));
+        ok(&mut c, "unbind", json!({ "address": at, "signal": "FFT Low" }));
+        assert!(c.layers[0].master.is_driven(), "it follows another one");
+        ok(&mut c, "unbind", json!({ "address": at, "signal": "FFT Mid" }));
+        assert!(!c.layers[0].master.is_driven());
+        let low = c.signals.id_by_name("fft low").unwrap();
+        connect(&mut c, &Selection::default(), at, low).unwrap();
+        assert!(c.layers[0].master.is_driven() && !c.layers[0].master.has_inputs());
+        connect(&mut c, &Selection::default(), "/composition/columns/1/connect", low).unwrap();
+        assert_eq!(c.signal_links.len(), 1, "a button is pressed by it");
+        for (path, body) in [
+            ("remove", json!({ "name": "FFT Low" })),
+            ("set", json!({ "name": "FFT Low", "rename": "Bass" })),
+            ("bind", json!({ "address": at, "signal": "FFT Low", "combine": "Add" })),
+        ] {
+            assert_eq!(err(&mut c, path, body).0, 400);
+        }
+    }
+
+    #[test]
+    fn math_signals() {
+        let mut c = Composition::new("T", 1, 1);
+        ok(&mut c, "add", json!({ "type": "value", "name": "A", "value": 0.25 }));
+        let steps = json!([{ "op": "multiply", "by": 2 }, { "op": "Add", "by": "a", "on": false }, { "op": "invert" }]);
+        ok(
+            &mut c,
+            "add",
+            json!({ "type": "math", "name": "M", "from": "a", "math": steps }),
+        );
+        c.signals.step(&SignalCtx::default());
+        let all = view(&c.signals);
+        let m = all.as_array().unwrap().iter().find(|v| v["name"] == "M").unwrap();
+        assert_eq!(
+            (&m["type"], &m["from"], &m["out"]),
+            (&json!("math"), &json!("A"), &json!(0.5))
+        );
+        assert_eq!(
+            m["math"][0],
+            json!({ "op": "multiply", "by": 2.0, "on": true, "result": 0.5 })
+        );
+        assert_eq!(m["math"][1]["by"], "A");
+        ok(&mut c, "set", json!({ "name": "M", "math": [] }));
+        let before = c.signals.clone();
+        for body in [
+            json!({ "name": "M", "from": "M" }),
+            json!({ "name": "M", "math": [{ "op": "add", "by": "nope" }] }),
+            json!({ "name": "M", "math": [{ "op": "cube" }] }),
+            json!({ "name": "A", "math": [] }),
+        ] {
+            err(&mut c, "set", body);
+        }
+        assert_eq!(c.signals, before, "refused: nothing changed");
     }
 
     #[test]
