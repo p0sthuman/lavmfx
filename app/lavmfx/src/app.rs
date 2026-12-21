@@ -29,6 +29,7 @@ mod live;
 mod media_ui;
 mod midi_clock;
 mod mixer_ui;
+mod osc_query;
 pub(crate) mod prefs;
 mod presets;
 pub(crate) mod prof;
@@ -272,6 +273,7 @@ pub struct LavmfxApp {
     gamepad: shortcuts::GamepadState,
     takeover: takeover::TakeoverState,
     senders: senders::SendersState,
+    osc_query: osc_query::OscQueryState,
     mixer: mixer_ui::MixerState,
     lasers: laser::Lasers,
     /// Show cues: armed cue, running fade.
@@ -484,6 +486,7 @@ impl LavmfxApp {
             gamepad: Default::default(),
             takeover: Default::default(),
             senders: Default::default(),
+            osc_query: Default::default(),
             mixer: Default::default(),
             lasers: Default::default(),
             cue_state: Default::default(),
@@ -721,6 +724,9 @@ impl LavmfxApp {
                         // `=senders`: the Senders panel with one of each kind (OSC off, MIDI
                         // to no output, DMX to this computer).
                         Ok("senders") => app.debug_senders(),
+                        // `=osc-query`: the OSC Query panel reading the server at
+                        // `LAVMFX_SCREENSHOT_OSCQ=ip:port`, its first folder made into controls.
+                        Ok("osc-query") => app.debug_osc_query(),
                         // `=mixer`: the Mixer panel with layer 1 → layer 2 part way over.
                         Ok("mixer") => app.debug_mixer(),
                         Ok("smpte") => {
@@ -5929,6 +5935,7 @@ impl eframe::App for LavmfxApp {
         self.publish_takeover(&ctx);
         self.bin_drops.new_frame();
         self.tick_surfaces(ui.ctx());
+        self.tick_osc_query();
         egui::CentralPanel::no_frame().show(ui, |ui| dock::show(self, ui));
         self.signal_drop(&ctx);
         self.loop_parameter_request(&ctx);

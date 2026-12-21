@@ -60,6 +60,11 @@ pub struct Remote {
 }
 
 impl Remote {
+    /// Our own OSC Query announcement, while it's on.
+    pub fn announced(&self) -> Option<&lavmfx_io::mdns::Announce> {
+        self.announce.as_ref()
+    }
+
     /// The OSC output of Preferences › OSC, while it's on.
     pub fn osc_output(&mut self) -> Option<&mut OscOutput> {
         self.osc_out.as_mut()

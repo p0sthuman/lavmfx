@@ -542,7 +542,7 @@ fn web_menu(ui: &mut egui::Ui, port: Option<u16>, address: &str, panel: Id, turn
         ui.close();
     }
     let local = address.starts_with("127.") || address == "localhost";
-    match lan_address().filter(|_| !local) {
+    match lavmfx_io::mdns::lan_address().filter(|_| !local) {
         Some(ip) => {
             let url = page(&ip.to_string());
             ui.label("On a phone or tablet in the same network:");
@@ -576,14 +576,6 @@ fn web_menu(ui: &mut egui::Ui, port: Option<u16>, address: &str, panel: Id, turn
 fn menu_note(ui: &mut egui::Ui, text: &str) {
     ui.set_max_width(300.0);
     ui.add(egui::Label::new(RichText::new(text).small().weak()).wrap());
-}
-
-/// This computer's address on the local network. Connecting a UDP socket
-/// only picks the route; nothing is sent.
-fn lan_address() -> Option<std::net::IpAddr> {
-    let s = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
-    s.connect("10.255.255.255:9").ok()?;
-    s.local_addr().ok().map(|a| a.ip()).filter(|ip| !ip.is_loopback())
 }
 
 fn kind_hover(k: Kind) -> &'static str {

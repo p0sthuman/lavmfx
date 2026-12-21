@@ -225,6 +225,10 @@ Status words used below:
 - **Senders** (View › Panels): send any signal or slider out as OSC, a MIDI
   CC, note or pitch bend, or a DMX channel (Art-Net / sACN, 8 or 16 bit), each
   with its own range. MIDI senders can learn their control. *new*
+- **OSC Query panel** (View › Panels): finds other apps on the network that
+  list their OSC addresses, shows them as a tree with values and ranges, and
+  makes control-panel sliders, buttons, switches and colours that move them.
+  *new; not yet tried with real apps*
 - OSC input and output. **OSC 1.0 address wildcards** (`*`, `?`, `[a-z]`,
   `{a,b}`) let one message reach many targets, as one undo step. *new*
 - **OSC Query**: the parameter tree is served on the webserver port, so OSC

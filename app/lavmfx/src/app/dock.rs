@@ -48,6 +48,8 @@ pub enum Tab {
     ControlMonitor,
     /// Signals and parameters sent out as OSC / MIDI / DMX.
     Senders,
+    /// Other apps' OSC addresses, to make controls for.
+    OscQuery,
     /// Two-channel mixers between layers / groups.
     Mixer,
     /// Media Bin n of the composition (by index: layouts are kept apart from
@@ -110,7 +112,7 @@ impl Tab {
 }
 
 impl Tab {
-    pub const ALL: [Tab; 20] = [
+    pub const ALL: [Tab; 21] = [
         Tab::Clips,
         Tab::Monitor,
         Tab::Preview,
@@ -130,6 +132,7 @@ impl Tab {
         Tab::SignalEditor,
         Tab::ControlMonitor,
         Tab::Senders,
+        Tab::OscQuery,
         Tab::Mixer,
     ];
 
@@ -152,6 +155,7 @@ impl Tab {
             Tab::Signals => "Signals",
             Tab::ControlMonitor => "Control Monitor",
             Tab::Senders => "Senders",
+            Tab::OscQuery => "OSC Query",
             Tab::Mixer => "Mixer",
             Tab::SignalEditor => "Signal Editor",
             Tab::Bin(_) => "Media Bin",
@@ -624,6 +628,11 @@ pub fn open_senders(dock: &mut DockState<Tab>) {
     open_near(dock, Tab::Senders, &[Tab::SignalEditor, Tab::Signals, Tab::Clip]);
 }
 
+/// Bring the OSC Query panel to the front, with the signal panels.
+pub fn open_osc_query(dock: &mut DockState<Tab>) {
+    open_near(dock, Tab::OscQuery, &[Tab::Senders, Tab::Signals, Tab::Clip]);
+}
+
 /// Bring the Mixer panel to the front; one that isn't open joins the Clip
 /// panel (the Layer panel stays in view).
 pub fn open_mixer(dock: &mut DockState<Tab>) {
@@ -825,6 +834,7 @@ impl TabViewer for Viewer<'_> {
             Tab::Signals => self.app.signals_panel(ui),
             Tab::ControlMonitor => self.app.control_monitor_panel(ui),
             Tab::Senders => self.app.senders_panel(ui),
+            Tab::OscQuery => self.app.osc_query_panel(ui),
             Tab::Mixer => self.app.mixer_panel(ui),
             Tab::SignalEditor => self.app.signal_editor_panel(ui),
             Tab::Bin(n) => self.app.bin_panel(ui, usize::from(*n)),
@@ -857,6 +867,7 @@ impl TabViewer for Viewer<'_> {
             Tab::Signals => "tab: signals",
             Tab::ControlMonitor => "tab: control monitor",
             Tab::Senders => "tab: senders",
+            Tab::OscQuery => "tab: osc query",
             Tab::Mixer => "tab: mixer",
             Tab::SignalEditor => "tab: signal editor",
             Tab::Bin(_) => "tab: bin",
@@ -957,6 +968,7 @@ mod tests {
                         | Tab::SignalEditor
                         | Tab::ControlMonitor
                         | Tab::Senders
+                        | Tab::OscQuery
                         | Tab::Mixer
                 ));
                 assert_eq!(

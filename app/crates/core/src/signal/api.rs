@@ -62,7 +62,8 @@
 //! that number. Sender keys: `enabled`, `range` (`[lo, hi]`: what 0 and 1
 //! are sent as; MIDI 0..127, bend 0..16383, DMX 0..255, 16 bit 0..65535, OSC
 //! any); OSC: `osc_address`, `host` (`"ip:port"`, `""` = the app's OSC
-//! output); MIDI: `device` (`""` = every output switched on), `message` (cc,
+//! output), `argument` (float, int, true / false, impulse, colour, colour
+//! text; the colours need a colour signal); MIDI: `device` (`""` = every output switched on), `message` (cc,
 //! note, pitch bend), `channel` (1..16), `number` (0..127); DMX: `protocol`
 //! (art-net, sacn), `ip`, `universe`, `channel` (1..512), `fine` (16 bit).
 
@@ -72,7 +73,7 @@ use super::inputs::{Combine, ParamInputs, Transform};
 use super::lfo::{Lfo, LoopMode, Unit, Wave};
 use super::looper::{self, Looper, Quantise};
 use super::panel::{Body, Cells, Kind, PanelFile};
-use super::send::{self, MidiMessage, Sender, To};
+use super::send::{self, MidiMessage, OscArg, Sender, To};
 use super::seq::{Advance, TrackKind};
 use super::{NodeKind, Signals};
 use crate::chase::Direction;
@@ -991,7 +992,9 @@ pub fn senders_view(comp: &Composition) -> J {
             send::From::Param { label, .. } => j["address"] = json!(label),
         }
         let to = match &s.to {
-            To::Osc { address, host } => json!({ "to": "osc", "osc_address": address, "host": host }),
+            To::Osc { address, host, arg } => {
+                json!({ "to": "osc", "osc_address": address, "host": host, "argument": norm(arg.name()) })
+            }
             To::Midi {
                 device,
                 message,
@@ -1067,7 +1070,10 @@ fn sender_keys(s: &mut Sender, body: &J) -> Result<(), ApiError> {
     }
     let mut to = s.to.clone();
     match &mut to {
-        To::Osc { address, host } => {
+        To::Osc { address, host, arg } => {
+            if let Some(a) = text(body, "argument")? {
+                *arg = by_name(&OscArg::ALL, "argument", a)?;
+            }
             if let Some(a) = text(body, "osc_address")? {
                 *address = a.trim().to_owned();
             }
@@ -1224,8 +1230,9 @@ mod tests {
         ok(
             &mut c,
             "set_sender",
-            json!({ "sender": 2, "to": "osc", "osc_address": "/light", "host": "10.0.0.9:9000" }),
+            json!({ "sender": 2, "to": "osc", "osc_address": "/light", "host": "10.0.0.9:9000", "argument": "int" }),
         );
+        assert_eq!(senders_view(&c)[1]["argument"], "int");
         assert_eq!((c.senders[1].to.name(), c.senders[1].hi), ("OSC", 1.0));
         let before = c.clone();
         for (path, body) in [
