@@ -146,6 +146,8 @@ Status words used below:
   hit, an estimated tempo, and an optional mode where the BPM follows the
   detected tempo. *new*
 - Tap tempo, ×2 and /2, and Ableton Link tempo sync. *stable*
+- **MIDI clock** in and out: follow the tempo, beat and Start of a drum
+  machine, DAW or DJ mixer, or run other gear on LAVMFX's beat. *new*
 - SMPTE timecode input (LTC, MTC and Art-Net timecode from lighting desks). *stable*
 
 ## Projection mapping

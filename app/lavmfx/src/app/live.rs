@@ -589,7 +589,10 @@ impl LavmfxApp {
     pub(super) fn resync(&mut self) {
         match self.link.as_mut().filter(|l| l.enabled()) {
             Some(l) => l.restart_bar(),
-            None => self.clock.resync(),
+            None => {
+                self.resync_midi_clock();
+                self.clock.resync();
+            }
         }
         // LFOs and sequencers start again on the new bar 1 (next frame,
         // once the clock has jumped).
@@ -665,6 +668,7 @@ impl LavmfxApp {
             self.beat_seen = n;
         }
         if self.prefs.audio.follow_tempo
+            && !self.follows_midi_clock()
             && let Some(t) = self.audio.detected_tempo()
         {
             let tempo = &mut self.comp.tempo_controller.tempo;
