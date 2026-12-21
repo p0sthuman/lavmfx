@@ -259,7 +259,7 @@ pub fn apply(ctx: &egui::Context, look: &Appearance) {
         v.selection.bg_fill = p.accent;
         v.selection.stroke = Stroke::new(1.0, p.on_accent);
         v.handle_shape = egui::style::HandleShape::Rect { aspect_ratio: 0.3 };
-        v.slider_trailing_fill = false;
+        v.slider_trailing_fill = true;
         v.striped = false;
 
         let w = &mut v.widgets;

@@ -453,14 +453,19 @@ fn effect_block(
         if let Some(b) = &mut fx.bypassed {
             let r = toggle_box(ui, &mut b.value, "B", "Bypass", cell);
             super::signals_ui::button_target(ui, &r, LearnTarget::Param(b.id));
+        } else {
+            ui.add_space(cell.x + 1.0);
         }
+        // Every row's blend mode is as wide, so the sliders line up. Narrow
+        // panels keep more room for the name.
+        ui.spacing_mut().combo_width = (band.width() * 0.24).clamp(44.0, 96.0);
         if let Some(Param::Choice(c)) = fx.mixer.get_mut(BLEND_KEY) {
-            // Narrow panels keep more room for the name.
-            ui.spacing_mut().combo_width = (band.width() * 0.24).clamp(44.0, 96.0);
             let hover = format!("Blend mode: {}", c.value);
             let pid = c.id;
             let r = ui.scope(|ui| choice_combo_with(ui, ("fx-mix", salt, fx.id), &hover, c, fx_blend_ready));
             learn_target(ui, r.response.rect, LearnTarget::Param(pid));
+        } else {
+            ui.add_space(ui.spacing().combo_width + 1.0);
         }
         ui.add_space(2.0);
         let dim = fx.is_bypassed() || !rendered;
