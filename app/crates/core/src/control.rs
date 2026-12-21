@@ -1534,6 +1534,44 @@ fn num(p: &Map<String, J>, k: &str) -> Option<f64> {
     p.get(k).and_then(J::as_f64)
 }
 
+/// A switch's value as text; numbers are on from 0.5.
+fn switch_text(s: &str) -> Option<bool> {
+    let s = s.trim();
+    match s.to_ascii_lowercase().as_str() {
+        "true" | "on" => Some(true),
+        "false" | "off" => Some(false),
+        _ => s.parse::<f64>().ok().map(|x| x >= 0.5),
+    }
+}
+
+/// An option's index (from 0) as text.
+fn option_index(s: &str, options: usize) -> Option<usize> {
+    s.trim().parse().ok().filter(|&i| i < options)
+}
+
+/// Why the text `s` can't be a value of the parameter at `address`, with
+/// what it takes; `None` when it can, or when no parameter is there.
+pub fn refusal(comp: &mut Composition, sel: &Selection, address: &str, s: &str) -> Option<String> {
+    let p = param_json(comp, sel, address)?;
+    let takes = match p.get("valuetype")?.as_str()? {
+        "ParamRange" | "ParamNumber" if s.trim().parse::<f64>().is_err() => match (&p["min"], &p["max"]) {
+            (J::Null, _) | (_, J::Null) => "a number".to_owned(),
+            (min, max) => format!("a number {min}..{max}"),
+        },
+        "ParamBoolean" if switch_text(s).is_none() => "true or false".to_owned(),
+        "ParamChoice" => {
+            let opts: Vec<&str> = p["options"].as_array()?.iter().filter_map(J::as_str).collect();
+            if opts.iter().any(|o| o.eq_ignore_ascii_case(s.trim())) || option_index(s, opts.len()).is_some() {
+                return None;
+            }
+            format!("one of {}", opts.join(", "))
+        }
+        "ParamColor" if !crate::effects::is_color(s) => "a colour like \"#rrggbb\" or \"#rrggbbaa\"".to_owned(),
+        _ => return None,
+    };
+    Some(format!("'{s}' doesn't fit {address}: it takes {takes}"))
+}
+
 /// Write `v` into the param object; true when its value changed.
 fn write(p: &mut Map<String, J>, v: &Value) -> (bool, bool) {
     let vt = p.get("valuetype").and_then(J::as_str).unwrap_or_default().to_owned();
@@ -1577,7 +1615,10 @@ fn write(p: &mut Map<String, J>, v: &Value) -> (bool, bool) {
             let cur = p.get("value").and_then(J::as_bool).unwrap_or(false);
             let b = match v {
                 Value::Trigger | Value::Step(_) => !cur,
-                Value::Str(s) => matches!(s.trim(), "1" | "true" | "on"),
+                Value::Str(s) => match switch_text(s) {
+                    Some(b) => b,
+                    None => return (false, false),
+                },
                 v => v.pressed(),
             };
             p.insert("value".into(), J::Bool(b));
@@ -1601,7 +1642,10 @@ fn write(p: &mut Map<String, J>, v: &Value) -> (bool, bool) {
                 Value::Bool(b) => *b as i64,
                 Value::Str(s) => match opts.iter().position(|o| o.eq_ignore_ascii_case(s.trim())) {
                     Some(i) => i as i64,
-                    None => return (false, false),
+                    None => match option_index(s, opts.len()) {
+                        Some(i) => i as i64,
+                        None => return (false, false),
+                    },
                 },
             }
             .clamp(0, n - 1);
@@ -2130,6 +2174,40 @@ mod tests {
         );
         assert_eq!(a(&mut c, "/composition/nonsense", Value::Trigger), Outcome::Unknown);
         assert_eq!(a(&mut c, "/other/thing", Value::Trigger), Outcome::Unknown);
+    }
+
+    #[test]
+    fn unusable_texts_are_explained() {
+        let mut c = Composition::new("T", 3, 4);
+        let s = sel();
+        let (fader, mode, switch) = (
+            "/composition/layers/1/video/opacity",
+            "/composition/layers/1/video/mixer/blendmode",
+            "/composition/layers/1/bypassed",
+        );
+        let options = param_json(&mut c, &s, mode).expect("a blend mode")["options"].clone();
+        let second = options[1].as_str().unwrap().to_owned();
+        for (a, text, says) in [
+            (fader, "loud", "a number 0"),
+            (mode, "Nope", second.as_str()),
+            (mode, "9999", second.as_str()),
+            (switch, "maybe", "true or false"),
+        ] {
+            let why = refusal(&mut c, &s, a, text).unwrap_or_default();
+            assert!(why.contains(says), "{a} {text}: {why}");
+            assert_eq!(apply(&mut c, &s, a, &Value::Str(text.into())), Outcome::Ignored);
+        }
+        for (a, text) in [
+            (fader, "0.5"),
+            (mode, "1"),
+            (mode, second.as_str()),
+            (switch, "true"),
+            ("/nothing", "x"),
+        ] {
+            assert_eq!(refusal(&mut c, &s, a, text), None, "{a} {text}");
+        }
+        assert_eq!(apply(&mut c, &s, mode, &Value::Str("1".into())), Outcome::Changed);
+        assert_eq!(param_json(&mut c, &s, mode).unwrap()["value"], second.as_str());
     }
 
     #[test]

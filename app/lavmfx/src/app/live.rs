@@ -497,6 +497,41 @@ impl LavmfxApp {
         }
     }
 
+    /// Why `a` did nothing, for callers that can't see the grid (REST, MCP).
+    pub(super) fn action_refusal(&self, a: &Action) -> Option<String> {
+        let (layer, column) = match *a {
+            Action::ConnectClip { layer, column, .. } => (layer, Some(column)),
+            Action::JumpCue { layer, column, .. } | Action::SetCue { layer, column, .. } => (layer, column),
+            _ => return None,
+        };
+        let Some(l) = self.comp.layers.get(layer) else {
+            return Some(format!("no layer {} (there are {})", layer + 1, self.comp.layers.len()));
+        };
+        if let Some(c) = column.filter(|&c| c >= l.clips.len()) {
+            return Some(format!("no column {} (there are {})", c + 1, l.clips.len()));
+        }
+        if matches!(a, Action::ConnectClip { .. }) {
+            return None;
+        }
+        let Some(col) = self.cue_clip(layer, column) else {
+            return Some(format!("no clip of the grid plays on layer {}", layer + 1));
+        };
+        match a {
+            Action::JumpCue { cue, .. } => {
+                let n = l.clips.get(col).map_or(0, |c| c.cues.len());
+                match cue {
+                    CueTarget::Index(i) if *i >= n => Some(format!("cue {} isn't set: the clip has {n} cues", i + 1)),
+                    _ if n == 0 => Some("the clip has no cues".into()),
+                    _ => None,
+                }
+            }
+            _ if self.playing_offset(layer, col).is_none() => {
+                Some("the clip isn't playing: a cue is set at its playhead".into())
+            }
+            _ => None,
+        }
+    }
+
     /// Set a cue at the playhead of the playing clip (a new one when `cue`
     /// is None or past the last).
     fn set_cue_here(&mut self, layer: usize, column: Option<usize>, cue: Option<usize>) {

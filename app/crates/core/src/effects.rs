@@ -1152,6 +1152,12 @@ pub fn parse_color(s: &str) -> [f32; 4] {
     }
 }
 
+/// Whether [`parse_color`] can read `s` (it makes white of anything else).
+pub fn is_color(s: &str) -> bool {
+    let h = s.strip_prefix('#').unwrap_or(s);
+    matches!(h.len(), 3 | 4 | 6 | 8) && h.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
 /// Floats → `#rrggbbaa`.
 pub fn format_color(c: [f32; 4]) -> String {
     let b = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;

@@ -9,7 +9,7 @@
 //! | GET  | `effects` | | effect names (built-in, ISF, FFGL) |
 //! | GET  | `sources` | | source names (built-in, ISF) |
 //! | POST | `read` | `{"addresses": […]}` | each param's JSON in its own units, or null |
-//! | POST | `control` | `{"address", "value"?, "normalized"?}` | `{"outcome"}` |
+//! | POST | `control` | `{"address", "value"?, "normalized"?}` | `{"outcome"}`: `changed`, `action`, or `ignored` (it had that value already; a button's release); 400 for a value it can't use, 404 for a cue, layer or column that isn't there |
 //! | POST | `effects/add` | `{"target", "effect", "position"?}` | `{"index", "address"}` |
 //! | POST | `effects/remove` | `{"target", "index"}` | 204 |
 //! | POST | `clips/load` | `{"layer", "column", "file" \| "source", "play"?}` | 204 |
@@ -141,9 +141,16 @@ impl LavmfxApp {
                 let Some(v) = control_value(body.get("value"), normalized) else {
                     return bad(r, "value must be a number, string, boolean or null");
                 };
+                if let Value::Str(s) = &v {
+                    let sel = self.control_selection();
+                    if let Some(why) = control::refusal(&mut self.comp, &sel, addr, s) {
+                        return bad(r, why);
+                    }
+                }
                 let out = self.control(addr, v);
                 match out {
                     Outcome::Unknown => not_found(r, format!("unknown address {addr}")),
+                    Outcome::Action(a) if let Some(why) = self.action_refusal(&a) => not_found(r, why),
                     o => r.json(&json!({ "outcome": outcome_name(&o) })),
                 }
             }

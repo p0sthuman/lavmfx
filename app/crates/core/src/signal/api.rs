@@ -824,7 +824,10 @@ fn panel_keys(s: &mut Signals, ids: &mut crate::IdGen, id: crate::Id, body: &J) 
         if !fits {
             return Err(bad(format!("'{key}' is only for {what}")));
         }
-        s.set_control_count(ids, cid, n.round().clamp(2.0, 32.0) as u32)
+        if !(2.0..=32.0).contains(&n) {
+            return Err(bad(format!("'{key}' must be 2..32")));
+        }
+        s.set_control_count(ids, cid, n.round() as u32)
             .map_err(|e| bad(format!("{key}: {e}")))?;
     }
     let (at, size) = (pair(body, "at")?, pair(body, "size")?);
@@ -990,13 +993,12 @@ fn track_keys(s: &mut Signals, id: crate::Id, body: &J) -> Result<(), ApiError> 
     Ok(())
 }
 
-/// A colour from the caller. (`parse_color` makes white of anything it can't read.)
+/// A colour from the caller.
 fn hex_colour(s: &str) -> Result<[f32; 4], ApiError> {
-    let hex = s.strip_prefix('#').unwrap_or(s);
-    if !matches!(hex.len(), 3 | 4 | 6 | 8) || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+    if !crate::effects::is_color(s) {
         return Err(bad(format!("'{s}' is not a colour: use \"#rrggbb\" or \"#rrggbbaa\"")));
     }
-    Ok(crate::effects::parse_color(hex))
+    Ok(crate::effects::parse_color(s))
 }
 
 /// What a parameter's inputs look like over the API.
@@ -1536,6 +1538,8 @@ mod tests {
         for bad in [
             json!({ "sliders": 4 }),
             json!({ "labels": [1] }),
+            json!({ "toggles": 99 }),
+            json!({ "toggles": 1 }),
             json!({ "layers": 1 }),
         ] {
             let mut body = bad;

@@ -529,6 +529,12 @@ def errors(t):
         ("open_composition", {"file": str(t.home / "nothing.lavmfx")}, "no such file"),
         ("edit_bins", {"action": "explode"}, "unknown action"),
         ("set_outputs", {"mode": "fullscreen", "display": 99}, "display must be"),
+        ("set_parameter", {"address": "/composition/layers/1/video/opacity", "value": "loud"}, "a number"),
+        ("set_parameter", {"address": "/composition/layers/1/video/mixer/blendmode", "value": "Nope"}, "one of"),
+        ("edit_signals", {"action": "add", "type": "value", "nme": "typo"}, "no 'nme'"),
+        ("edit_mixers", {"action": "add", "a": {"layer": 1}, "b": {"layer": 1}}, "different"),
+        ("connect_clip", {"layer": 9, "column": 1}, "no layer 9"),
+        ("cue", {"layer": 1, "action": "jump", "cue": 1}, "no clip"),
     ]:
         got = m.refused(tool, **args)
         expect(reason in got, f"{tool}: expected {reason!r} in: {got}")
@@ -715,6 +721,7 @@ def cues(t):
     time.sleep(0.8)
     m("cue", layer=1, action="jump", cue=1)
     t.wait("the playhead is back at the cue", lambda: abs(t.position(1, 1) - at) < 400, 1)
+    expect("isn't set" in m.refused("cue", layer=1, action="jump", cue=5), "jumped to a cue that isn't there")
 
 
 @check("Save, open, unsaved changes")

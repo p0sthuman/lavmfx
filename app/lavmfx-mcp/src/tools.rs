@@ -88,7 +88,8 @@ fn tools() -> Vec<Tool> {
             title: "Set a parameter",
             description: "Set one parameter by control address. Numbers are in the parameter's own units (BPM, \
                 pixels, 0..1 opacity) unless normalized=true (then 0..1 over its min..max). Choices take the option \
-                text or its index; booleans take true/false. Undoable.",
+                text or its index (from 0); booleans take true/false. The outcome 'ignored' means it had that value \
+                already. Undoable.",
             read_only: false,
             schema: || {
                 json!({ "type": "object", "required": ["address", "value"], "properties": {
@@ -464,7 +465,7 @@ fn tools() -> Vec<Tool> {
                 add {type: control, panel, kind? (slider, button, toggle, xy pad, colour, multi slider, multi toggle: each on or off, multi select: one on at most), name?, \
                 control keys?} → {name}: a control on a panel; it is a signal (a pad gives '<name> x' and \
                 '<name> y', a multi-slider '<name> s1'…, a multi toggle / select '<name> t1'…); a panel's own keys are cols, rows (grid cells);\n\
-                control keys: value (slider, toggle), x, y (pad), values (multi-slider; multi toggle / select: true / false), toggles (how many, 2..32), labels (a text per toggle, \"\" = its number), layers (multi select: toggle n selects layer n, the lit one is the selected layer), colour (\"#rrggbb\"), \
+                control keys: value (slider, toggle), x, y (pad), values (multi-slider; multi toggle / select: true / false), toggles (how many, 2..32), labels (a text per toggle, \"\" = its number), layers (multi select: toggle n selects layer n, the lit one is the selected layer; it then shows the layers' names, not its labels), colour (\"#rrggbb\"), \
                 sliders (2..32), horizontal (multi-slider: faders on their side), at [column, row] from 0, size [columns, rows], expression ($VAL is the \
                 hand-set value, other signals by name; \"\" removes it);\n\
                 export {name} → {panel}: a control panel as a file; import {panel} → {name};\n\
@@ -619,7 +620,7 @@ fn tools() -> Vec<Tool> {
                 control address, shown page, voice (Selected: the selected layer; Mono: always the first target \
                 layer; Cycle: the target layers in turn; Poly: a free target layer), trigger (Immediately, \
                 Composition, or a beat length the launch waits for), target layers, auto_eject, preload, \
-                autopilot (Off, Next, Previous, Random: what plays when a clip has played its Loops; the setting of \
+                autopilot (Off, Next, Previous, Random: what plays, from the next bar on, when a clip has played its Loops; the setting of \
                 the layer the bin plays on, so it moves grid clips there too), and \
                 its pages. A page lists its clips by slot (null = an empty slot: removed clips leave one, so \
                 slot numbers stay put for controllers), with name, file and playing. Play a slot with trigger \
@@ -874,6 +875,9 @@ pub fn list() -> J {
 
 /// `tools/call` result: text content, `isError` when the call failed.
 pub fn call(api: &dyn Api, name: &str, args: &J) -> J {
+    if let Err(e) = known_args(name, args) {
+        return json!({ "content": [{ "type": "text", "text": e }], "isError": true });
+    }
     if name == "snapshot" {
         return snapshot(api, args);
     }
@@ -883,6 +887,32 @@ pub fn call(api: &dyn Api, name: &str, args: &J) -> J {
     };
     let text = clip(text);
     json!({ "content": [{ "type": "text", "text": text }], "isError": is_error })
+}
+
+/// Refuse arguments the tool doesn't have: a typo would be dropped silently.
+fn known_args(name: &str, args: &J) -> Result<(), String> {
+    let (Some(tool), Some(args)) = (tools().into_iter().find(|t| t.name == name), args.as_object()) else {
+        return Ok(());
+    };
+    let schema = (tool.schema)();
+    let Some(known) = schema["properties"].as_object() else {
+        return Ok(());
+    };
+    let wrong: Vec<String> = args
+        .keys()
+        .filter(|k| !known.contains_key(*k))
+        .map(|k| format!("'{k}'"))
+        .collect();
+    if wrong.is_empty() {
+        return Ok(());
+    }
+    let known: Vec<&str> = known.keys().map(String::as_str).collect();
+    let takes = if known.is_empty() {
+        "no arguments".to_owned()
+    } else {
+        known.join(", ")
+    };
+    Err(format!("{name} has no {} (it takes {takes})", wrong.join(", ")))
 }
 
 /// `snapshot`: the app's PNG as MCP image content.
@@ -1304,6 +1334,23 @@ fn send(api: &dyn Api, method: &str, path: &str, body: Option<&J>) -> Result<Str
 mod tests {
     use super::*;
     use std::cell::RefCell;
+
+    #[test]
+    fn unknown_arguments_are_refused() {
+        let e = known_args(
+            "edit_signals",
+            &json!({ "action": "add", "type": "value", "nme": "typo" }),
+        )
+        .unwrap_err();
+        assert!(e.contains("no 'nme'") && e.contains("name"), "{e}");
+        assert!(
+            known_args("undo", &json!({ "steps": 2 }))
+                .unwrap_err()
+                .contains("no arguments")
+        );
+        assert_eq!(known_args("undo", &J::Null), Ok(()));
+        assert_eq!(known_args("cue", &json!({ "layer": 1, "action": "next" })), Ok(()));
+    }
 
     #[test]
     fn show_cue_addresses() {

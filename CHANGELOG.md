@@ -99,6 +99,11 @@ yourself, and a Media Bin next to the clip grid.
 - Loop Crossfade works between in / out points.
 - Add files… works for a stack in the Media Bin.
 - Windows: microphones and other sound inputs are no longer listed as capture devices.
+- The buttons in the Timeline's track and lane headers no longer reach below their row.
+- REST / MCP: a value a parameter can't use, a colour that can't be read, a cue,
+  layer or column that isn't there, a wrong number of toggles or sliders and the
+  same layer on both sides of a mixer get an error that says why. A choice can be
+  set by its index. MCP tools refuse arguments they don't have.
 - Clicking a slider always opens its value box with the whole value selected, so
   you can type the new number straight away.
 - Autopilot and auto-eject count a clip's part between its in / out points as
