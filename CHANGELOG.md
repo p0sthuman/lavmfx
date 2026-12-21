@@ -11,7 +11,7 @@ yourself, and a Media Bin next to the clip grid.
 ### Added
 
 - **Math signals**: change any signal step by step without writing a formula:
-  add, multiply, divide, average, smooth and more, with a number or another
+  add, multiply, divide, average, smooth, fall and more, with a number or another
   signal, and the result shown after every step. Right-click a signal ›
   Calculate with this.
 - **Signals**: values, formulas, LFOs, step sequencers and gesture loopers
@@ -35,7 +35,7 @@ yourself, and a Media Bin next to the clip grid.
 - **Low / Mid / High tracks** on the spectrum, saved with the composition.
   Drag one from the External FFT panel or the Signals list onto a parameter,
   button or clip; formulas can use them too. Add tracks of your own, each
-  with its gain and **Smooth**. Parameters can also have a band of their own, and Smooth
+  with its gain, **Smooth** and **Fall**. Parameters can also have a band of their own, and Smooth
   next to Fall.
 - **Color LUT** effect for `.cube` files.
 - **Control Monitor**: incoming and outgoing messages, every mapping, and

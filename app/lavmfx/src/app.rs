@@ -867,7 +867,7 @@ impl LavmfxApp {
                             app.add_math(fft_id(lavmfx_core::fft::TrackId::Low));
                             let id = app.selected_signal.unwrap_or_default();
                             if let Some(NodeKind::Math(m)) = app.comp.signals.node_mut(id).map(|n| &mut n.kind) {
-                                m.steps = [Op::Multiply, Op::Average, Op::Invert, Op::Smooth, Op::Limit]
+                                m.steps = [Op::Multiply, Op::Average, Op::Invert, Op::Smooth, Op::Fall]
                                     .map(Step::new)
                                     .into();
                                 m.steps[0].by = Operand::Number(1.5);
@@ -1085,6 +1085,7 @@ impl LavmfxApp {
                             {
                                 c.name = "Kick".into();
                                 (c.track.centre, c.track.gain, c.track.smooth) = (0.15, 1.2, 0.25);
+                                c.track.fall = 0.2;
                                 app.comp.speed.follow_signal(fft_id(kick));
                             }
                             if let Some(d) = app.comp.master.drive.as_mut() {

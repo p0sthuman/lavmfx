@@ -208,7 +208,7 @@ pub fn track_editor(ui: &mut egui::Ui, height: f32, s: &Spectrum, thr: f64, trac
             );
         } else if r.double_clicked() || r.secondary_clicked() {
             // Low, Mid and High: back to their place; one of the user's own:
-            // its first width. Gain and Smooth have their own sliders.
+            // its first width. Gain, Smooth and Fall have their own boxes.
             let to = Tracks::default().get(p).copied().unwrap_or(Track {
                 width: Tracks::NEW_WIDTH,
                 ..*t
@@ -216,6 +216,7 @@ pub fn track_editor(ui: &mut egui::Ui, height: f32, s: &Spectrum, thr: f64, trac
             *t = Track {
                 gain: t.gain,
                 smooth: t.smooth,
+                fall: t.fall,
                 ..to
             };
         }
@@ -284,7 +285,7 @@ pub enum TrackEdit {
 }
 
 /// "+ Track", then a row per track: its ≡ to drag onto parameters, name (the
-/// user's own: double-click renames), level now, gain, smooth, and how many
+/// user's own: double-click renames), level now, gain, smooth, fall, and how many
 /// controls follow it.
 pub fn track_rows(
     ui: &mut egui::Ui,
@@ -337,10 +338,11 @@ pub fn track_rows(
                 let label = egui::Label::new(RichText::new(&name).strong()).selectable(false);
                 super::signals_ui::left_cell(ui, NAME_W, label);
             }
-            // What's right of the name: level, gain, smooth, users, ×.
+            // What's right of the name: level, gain, smooth, fall, users, ×.
             const GAIN_W: f32 = 48.0;
             const SMOOTH_W: f32 = 58.0;
-            let room = ui.available_width() - GAIN_W - SMOOTH_W - 2.0 * 16.0 - 5.0 * 4.0;
+            const FALL_W: f32 = 52.0;
+            let room = ui.available_width() - GAIN_W - SMOOTH_W - FALL_W - 2.0 * 16.0 - 6.0 * 4.0;
             super::signals_ui::meter(ui, bus.output(signal).unwrap_or(0.0), false, room.max(24.0));
             if let Some(t) = tracks.get_mut(id) {
                 ui.spacing_mut().interact_size.x = GAIN_W;
@@ -375,9 +377,30 @@ pub fn track_rows(
                      (each parameter's own Smooth comes on top)\nDrag, or click to type · right-click: off"
                 );
                 let r = ui.add(smooth).on_hover_text(hover);
-                columns = Some((gain_x, r.rect.left()));
+                let smooth_x = r.rect.left();
                 if r.secondary_clicked() {
                     t.smooth = 0.0;
+                }
+                ui.spacing_mut().interact_size.x = FALL_W;
+                // In seconds; stored on the scale of `fall_time`.
+                let fall = egui::DragValue::from_get_set(|v: Option<f64>| {
+                    if let Some(v) = v {
+                        t.fall = (v.max(0.0) / fft::FALL_MAX_S).sqrt();
+                    }
+                    fft::fall_time(t.fall)
+                })
+                .range(0.0..=fft::FALL_MAX_S)
+                .speed(0.01)
+                .custom_formatter(|v, _| if v < 0.005 { "Off".into() } else { format!("{v:.2} s") })
+                .custom_parser(number);
+                let hover = format!(
+                    "Fall of {name}: jumps up at once, sinks back slowly (seconds from full to nothing), for everything \
+                     that follows it (each parameter's own Fall comes on top)\nDrag, or click to type · right-click: off"
+                );
+                let r = ui.add(fall).on_hover_text(hover);
+                columns = Some([(gain_x, "Gain"), (smooth_x, "Smooth"), (r.rect.left(), "Fall")]);
+                if r.secondary_clicked() {
+                    t.fall = 0.0;
                 }
             }
             let n = if users > 0 { users.to_string() } else { String::new() };
@@ -397,8 +420,8 @@ pub fn track_rows(
             }
         });
     }
-    if let Some((gain, smooth)) = columns {
-        for (x, text) in [(gain, "Gain"), (smooth, "Smooth")] {
+    if let Some(columns) = columns {
+        for (x, text) in columns {
             let font = egui::TextStyle::Small.resolve(ui.style());
             let at = pos2(x, head.center().y);
             ui.painter()
@@ -542,6 +565,7 @@ mod tests {
             width: 0.06,
             gain: 1.0,
             smooth: 0.0,
+            fall: 0.0,
         };
         t.high.width = 1.2;
         assert_eq!(grabbed(&t, 0.6), TrackId::High);

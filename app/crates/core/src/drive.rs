@@ -147,9 +147,16 @@ pub struct Drive {
     /// FFT sources: the spectrum read last frame (for the drive's display).
     #[serde(skip)]
     pub seen: Spectrum,
-    /// FFT sources: the level after the track's Smooth, before its own.
+    /// FFT sources: the level after the track's Smooth.
     #[serde(default, rename = "rt_heard", skip_serializing_if = "crate::control::skip_runtime")]
     heard: f64,
+    /// The same after the track's Fall.
+    #[serde(
+        default,
+        rename = "rt_heard_out",
+        skip_serializing_if = "crate::control::skip_runtime"
+    )]
+    heard_out: f64,
     /// FFT sources: the level after Smooth, before Fall.
     #[serde(default, rename = "rt_level", skip_serializing_if = "crate::control::skip_runtime")]
     level: f64,
@@ -232,6 +239,7 @@ impl Drive {
             phase: 0.0,
             seen: fft::SILENT,
             heard: 0.0,
+            heard_out: 0.0,
             level: 0.0,
             back: false,
             acc: 0.0,
@@ -338,16 +346,17 @@ impl Drive {
                     Source::CompositionFft => i.composition,
                     _ => i.layer,
                 };
-                let (target, smooth) = match i.fft_tracks {
+                let (target, (smooth, fall)) = match i.fft_tracks {
                     Some(t) => (
                         self.fft.level(&self.seen, t),
-                        self.fft.followed(t).map_or(0.0, |t| t.smooth),
+                        self.fft.followed(t).map_or((0.0, 0.0), |t| (t.smooth, t.fall)),
                     ),
-                    None => (self.fft.level(&self.seen, &fft::Tracks::default()), 0.0),
+                    None => (self.fft.level(&self.seen, &fft::Tracks::default()), (0.0, 0.0)),
                 };
                 let dt = i.wall_dt.unwrap_or(i.dt);
                 self.heard = fft::smoothed(self.heard, target, smooth, dt);
-                self.level = fft::smoothed(self.level, self.heard, self.fft.smooth, dt);
+                self.heard_out = fft::fallen(self.heard_out, self.heard, fft::fall_time(fall), dt);
+                self.level = fft::smoothed(self.level, self.heard_out, self.fft.smooth, dt);
                 self.phase = self.fft.follow(self.phase, self.level, dt);
             }
         }
@@ -1204,6 +1213,15 @@ mod tests {
         f.external[20] = 0.0;
         c.drive(&f);
         assert!(c.master.value > 0.5 && c.master.value < 1.0, "{}", c.master.value);
+        // The track's Fall (0.5 = 3 s over the full range).
+        let low = &mut c.fft_tracks.as_mut().unwrap().low;
+        (low.smooth, low.fall) = (0.0, 0.5);
+        f.external[20] = 1.0;
+        c.drive(&f);
+        assert_eq!(c.master.value, 1.0, "up at once");
+        f.external[20] = 0.0;
+        c.drive(&f);
+        assert!((c.master.value - (1.0 - 0.1 / 3.0)).abs() < 1e-9, "{}", c.master.value);
         c.master.drive.as_mut().unwrap().fft.set_band(0.5, 0.7);
         c.drive(&f);
         assert_eq!(c.master.value, 0.0);

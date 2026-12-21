@@ -16,7 +16,8 @@
 //! result so far: `{"op", "by"?, "on"?}` with `op` add, subtract, multiply,
 //! divide, average, highest, lowest, power, invert (1 - x), absolute, wrap
 //! (the part after the point), limit (0..1), steps (that many levels), above
-//! (1 from `by` on, else 0) or smooth (`by` seconds), and `by` a number or a
+//! (1 from `by` on, else 0), smooth (`by` seconds) or fall (up at once, down
+//! from 1 to 0 in `by` seconds), and `by` a number or a
 //! signal's name. `set` takes the same keys; `math` replaces every step.
 //!
 //! LFO keys: `wave` (sine, triangle, saw up, saw down, square, random,

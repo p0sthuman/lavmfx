@@ -485,7 +485,7 @@ fn tools() -> Vec<Tool> {
                 math keys: from (a signal's name or a number) and math, the list of steps {op, by?, on?} worked through in \
                 order (replaces all): op add, subtract, multiply, divide, average, highest, lowest, power, invert (1 - x), \
                 absolute, wrap (the part after the point), limit (0..1), steps (that many levels), above (1 from 'by' up, \
-                else 0), smooth ('by' seconds); by: a number or a signal's name. Easier for people to edit than a formula;\n\
+                else 0), smooth ('by' seconds), fall (up at once, down from 1 to 0 in 'by' seconds); by: a number or a signal's name. Easier for people to edit than a formula;\n\
                 LFO keys: wave (sine, triangle, saw up, saw down, square, random, smooth random, curve), \
                 unit (beats: on the clock's grid; seconds), mode (loop, bounce, once: plays after a restart), \
                 length (0.01..64 beats or seconds), phase (0..1 offset), width (0..1: triangle peak, square on \

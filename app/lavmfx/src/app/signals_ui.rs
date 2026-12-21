@@ -13,7 +13,7 @@ use std::time::Instant;
 
 use eframe::egui::{self, RichText, vec2};
 use lavmfx_core::Id;
-use lavmfx_core::fft::TrackId;
+use lavmfx_core::fft::{self, TrackId};
 use lavmfx_core::signal::inputs::{Combine, ParamInputs, Transform};
 use lavmfx_core::signal::lfo::{self, Lfo, LoopMode, Unit, Wave};
 use lavmfx_core::signal::links::{LinkMode, SignalLink};
@@ -3009,6 +3009,10 @@ fn op_text(op: Op) -> (&'static str, &'static str) {
         Op::Steps => ("Steps", "Snaps to this many levels between 0 and 1"),
         Op::Above => ("Above", "On (1) from this level up, off (0) below it"),
         Op::Smooth => ("Smooth", "Evens it out over this many seconds, up and down alike"),
+        Op::Fall => (
+            "Fall",
+            "Jumps up at once, sinks back slowly: this many seconds from 1 to 0",
+        ),
     }
 }
 
@@ -3034,6 +3038,7 @@ fn op_menu(ui: &mut egui::Ui, now: Option<Op>) -> Option<Op> {
 }
 
 /// Widths of the math editor's columns.
+const MATH_TICK_W: f32 = 22.0;
 const MATH_OP_W: f32 = 96.0;
 const MATH_BY_W: f32 = 132.0;
 const MATH_OUT_W: f32 = 48.0;
@@ -3077,6 +3082,7 @@ fn operand_field(ui: &mut egui::Ui, bus: &Signals, choices: &[Id], o: &mut Opera
                 let field = egui::DragValue::new(n).max_decimals(3);
                 let field = match op {
                     Some(Op::Smooth) => field.range(0.0..=10.0).speed(0.005).suffix(" s"),
+                    Some(Op::Fall) => field.range(0.0..=fft::FALL_MAX_S).speed(0.01).suffix(" s"),
                     Some(Op::Steps) => field.range(2.0..=64.0).speed(0.1).max_decimals(0),
                     _ => field.range(-1000.0..=1000.0).speed(0.01),
                 };
@@ -3156,7 +3162,7 @@ fn math_body(ui: &mut egui::Ui, bus: &Signals, id: Id, m: &mut Math, results: &[
     ui.push_id(("math", id), |ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
         ui.horizontal(|ui| {
-            ui.allocate_exact_size(vec2(18.0, 16.0), egui::Sense::hover());
+            ui.allocate_exact_size(vec2(MATH_TICK_W, 16.0), egui::Sense::hover());
             let start = egui::Label::new(RichText::new("Start with").strong()).selectable(false);
             left_cell(ui, MATH_OP_W, start);
             operand_field(ui, bus, choices, &mut m.from, None);
@@ -3166,10 +3172,9 @@ fn math_body(ui: &mut egui::Ui, bus: &Signals, id: Id, m: &mut Math, results: &[
         for (k, s) in m.steps.iter_mut().enumerate() {
             ui.push_id(k, |ui| {
                 ui.horizontal(|ui| {
-                    let tick = vec2(18.0, 16.0);
+                    let tick = vec2(MATH_TICK_W, 16.0);
                     ui.allocate_ui_with_layout(tick, egui::Layout::left_to_right(egui::Align::Center), |ui| {
                         ui.set_min_width(tick.x);
-                        ui.spacing_mut().icon_spacing = 0.0;
                         ui.checkbox(&mut s.on, "")
                             .on_hover_text("Off: this step is passed over");
                     });

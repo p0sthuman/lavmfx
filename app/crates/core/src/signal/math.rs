@@ -29,10 +29,11 @@ pub enum Op {
     Steps,
     Above,
     Smooth,
+    Fall,
 }
 
 impl Op {
-    pub const ALL: [(Op, &'static str); 15] = [
+    pub const ALL: [(Op, &'static str); 16] = [
         (Op::Add, "Add"),
         (Op::Subtract, "Subtract"),
         (Op::Multiply, "Multiply"),
@@ -48,6 +49,7 @@ impl Op {
         (Op::Steps, "Steps"),
         (Op::Above, "Above"),
         (Op::Smooth, "Smooth"),
+        (Op::Fall, "Fall"),
     ];
 
     pub fn name(self) -> &'static str {
@@ -67,11 +69,13 @@ impl Op {
             Op::Average | Op::Above => 0.5,
             Op::Steps => 4.0,
             Op::Smooth => 0.1,
+            Op::Fall => 1.0,
             _ => 0.0,
         }
     }
 
-    /// The result, without [`Op::Smooth`], which needs time ([`Math::run`]).
+    /// The result, without [`Op::Smooth`] and [`Op::Fall`], which need time
+    /// ([`Math::run`]).
     fn apply(self, x: f64, n: f64) -> f64 {
         match self {
             Op::Add => x + n,
@@ -91,7 +95,7 @@ impl Op {
                 if n >= 1.0 { (x * n).round() / n } else { x }
             }
             Op::Above => f64::from(u8::from(x >= n)),
-            Op::Smooth => x,
+            Op::Smooth | Op::Fall => x,
         }
     }
 }
@@ -179,7 +183,7 @@ impl Math {
 
     /// The start value and the result after each step. `read` holds the
     /// values of [`reads`](Self::reads), `before` the last frame's results
-    /// (what Smooth goes on from), `dt` the seconds since.
+    /// (what Smooth and Fall go on from), `dt` the seconds since.
     pub(super) fn run(&self, read: &[f64], before: &[f64], dt: f64) -> Vec<f64> {
         let value = |k: usize, o: Operand| match o {
             Operand::Number(n) => n,
@@ -196,6 +200,7 @@ impl Math {
                 let n = value(k + 1, s.by);
                 x = match (s.op, before) {
                     (Op::Smooth, Some(b)) if n > 1e-6 => b[k + 1] + (x - b[k + 1]) * (1.0 - (-dt.max(0.0) / n).exp()),
+                    (Op::Fall, Some(b)) => crate::fft::fallen(b[k + 1], x, n, dt),
                     _ => s.op.apply(x, n),
                 };
                 x = sane(x);
@@ -219,7 +224,7 @@ impl Math {
                 Op::Subtract => format!(" − {n}"),
                 Op::Multiply => format!(" × {n}"),
                 Op::Divide => format!(" ÷ {n}"),
-                Op::Smooth => format!(" · smooth {n} s"),
+                Op::Smooth | Op::Fall => format!(" · {} {n} s", s.op.name().to_lowercase()),
                 op if op.takes_operand() => format!(" · {} {n}", op.name().to_lowercase()),
                 op => format!(" · {}", op.name().to_lowercase()),
             };
@@ -276,6 +281,7 @@ mod tests {
             (Op::Above, 0.5, 0.5, 1.0),
             (Op::Above, 0.4, 0.5, 0.0),
             (Op::Smooth, 0.4, 0.5, 0.4),
+            (Op::Fall, 0.4, 0.5, 0.4),
         ] {
             assert!((of(op, x, n) - want).abs() < 1e-12, "{op:?} {x} {n}: {}", of(op, x, n));
         }
@@ -342,7 +348,7 @@ mod tests {
     }
 
     #[test]
-    fn smooth_takes_real_time() {
+    fn smooth_and_fall_take_real_time() {
         let mut ids = IdGen::new();
         let mut s = Signals::default();
         let v = s.add_value(&mut ids, 0.0);
@@ -361,6 +367,13 @@ mod tests {
             s.step(&ctx);
         }
         assert!(s.output(m).unwrap() > 0.999);
+        // Fall: up at once, down over its time.
+        math(&mut s, m).steps = vec![step(Op::Fall, Operand::Number(1.0))];
+        assert_eq!(s.step(&ctx).get(m), Some(1.0));
+        s.set_value(v, 0.0);
+        assert!((s.step(&ctx).get(m).unwrap() - 0.9).abs() < 1e-9);
+        s.set_value(v, 1.0);
+        assert_eq!(s.step(&ctx).get(m), Some(1.0));
         // Off: at once.
         math(&mut s, m).steps[0].by = Operand::Number(0.0);
         s.set_value(v, 0.0);
