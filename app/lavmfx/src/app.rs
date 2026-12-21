@@ -640,6 +640,23 @@ impl LavmfxApp {
                             dock::focus_tab(&mut app.dock, dock::Tab::ExternalFft);
                         }
                         Ok("layer") => dock::focus_tab(&mut app.dock, dock::Tab::Layer),
+                        // `=panels`: the Layer, Group, Composition and Clip panels as four tall
+                        // columns, with layers 1 and 2 grouped; `=panels-fx`: Effects on top in the Layer panel.
+                        Ok(v @ ("panels" | "panels-fx")) => {
+                            if v == "panels-fx" {
+                                let order = ["Effects", "Dashboard", "Layer", "Audio", "Transition"];
+                                let order = order.map(str::to_owned).to_vec();
+                                app.comp.view_state.orders.insert("Layer".into(), order);
+                                app.restore_view = true;
+                            }
+                            app.selected_group = Some(app.comp.new_group(&[0, 1], "Group 1"));
+                            app.dock = dock::columns(&[
+                                dock::Tab::Layer,
+                                dock::Tab::Group,
+                                dock::Tab::Composition,
+                                dock::Tab::Clip,
+                            ]);
+                        }
                         // `=previews`: a second preview monitor showing layer 1.
                         Ok("previews") => {
                             dock::open_new_preview(&mut app.dock);
@@ -1004,6 +1021,11 @@ impl LavmfxApp {
                 {
                     for name in list.split(',') {
                         app.comp.add_effect(FxTarget::Layer(0), name.trim(), None);
+                    }
+                    // All but the last folded.
+                    if let Some(fx) = app.comp.effects_mut(FxTarget::Layer(0)) {
+                        let last = fx.len().saturating_sub(1);
+                        fx.iter_mut().take(last).for_each(|e| e.collapsed = true);
                     }
                 }
                 // Debug: `LAVMFX_SCREENSHOT_TOPFX="Radar"` adds effects to the top layer
