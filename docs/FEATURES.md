@@ -251,8 +251,9 @@ Status words used below:
   Group or Composition panel to another place (a line shows where it
   lands), or right-click it to move it up, down, to the top or bottom, or
   to reset the order. The order is saved with the composition. *new*
-- Themes: accent, background, panel and text colours, light or dark, and a
-  UI scale. *stable*
+- Themes: accent, background, panel and text colours, and a UI scale.
+  Preferences › Appearance has a Dark and a Light theme, and saves, loads
+  and deletes your own. *new*
 - Long labels end in "…" and show their full text on hover.
 - **A saved composition reopens as you left it**: folded and open panel
   sections (effects, Transform groups, Transport, Video, Audio…), the
