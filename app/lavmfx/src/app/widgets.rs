@@ -1374,13 +1374,12 @@ pub fn param_row(ui: &mut egui::Ui, label: &str, p: &mut lavmfx_core::RangeParam
             // The name gets what the cogwheel (14 px + spacing) leaves, so a long
             // name is cut ("Modulatio…", full name on hover) instead of pushing the
             // row out of the panel.
-            let name = ui.add(
+            ui.add(
                 egui::Label::new(label)
                     .truncate()
                     .selectable(false)
                     .sense(egui::Sense::click()),
-            );
-            name
+            )
         })
         .inner;
         let name = if opts.hover.is_empty() {
