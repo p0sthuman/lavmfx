@@ -57,18 +57,6 @@ impl Voice {
         }
     }
 
-    /// One line saying what happens when a clip launches.
-    pub fn explain(self) -> &'static str {
-        match self {
-            Voice::Selected => "Every clip plays on whichever layer is selected.",
-            Voice::Mono => "Every clip plays on the first ticked layer; a new clip replaces the last.",
-            Voice::Cycle => "Each new clip goes to the next ticked layer (1, 2, 3, 1…), so the last few overlap.",
-            Voice::Poly => {
-                "Each new clip goes to a ticked layer that's idle; when all are busy, it replaces the oldest."
-            }
-        }
-    }
-
     /// By name, case ignored.
     pub fn from_name(s: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|v| v.name().eq_ignore_ascii_case(s.trim()))
@@ -615,6 +603,31 @@ impl MediaBin {
         self.cycle = 0;
     }
 
+    /// Play on one layer: `fixed`: always on `layer`; else on the selected
+    /// layer (the panel selects `layer`, as a click in the clip grid does).
+    pub fn use_layer(&mut self, layer: Id, fixed: bool) {
+        if fixed {
+            self.set_targets(&[layer]);
+            self.voice = Voice::Mono;
+        } else {
+            self.targets.clear();
+            self.voice = Voice::Selected;
+        }
+    }
+
+    /// The one layer it plays on and whether it's fixed there; `None` while
+    /// launches spread over several (set over OSC, REST or an older version).
+    pub fn one_layer(&self, layers: &[Id], selected: Option<Id>) -> Option<(Option<Id>, bool)> {
+        let mut live = self.targets.iter().copied().filter(|t| layers.contains(t));
+        let first = live.next();
+        match self.voice {
+            Voice::Selected => Some((selected, false)),
+            _ if first.is_none() => Some((selected, false)),
+            Voice::Cycle | Voice::Poly if live.next().is_some() => None,
+            _ => Some((first, true)),
+        }
+    }
+
     /// Add or remove one target layer.
     pub fn toggle_target(&mut self, layer: Id) {
         match self.targets.iter().position(|t| *t == layer) {
@@ -1076,6 +1089,30 @@ mod tests {
         assert_eq!(b.quantise, "1 Bar");
         assert_eq!(Voice::from_name(" poly"), Some(Voice::Poly));
         assert_eq!(Voice::from_name("stereo"), None);
+    }
+
+    #[test]
+    fn a_bin_plays_on_one_layer() {
+        let mut c = comp();
+        let mut b = MediaBin::new(&mut c.ids, "B");
+        let layers = [1, 2, 3];
+        let idle = |_| None;
+        assert_eq!(
+            b.one_layer(&layers, Some(2)),
+            Some((Some(2), false)),
+            "the selected one"
+        );
+        b.use_layer(3, true);
+        assert_eq!(b.one_layer(&layers, Some(2)), Some((Some(3), true)));
+        assert_eq!(b.pick_layer(&layers, Some(2), idle), Some(3));
+        // Its layer deleted: the selected one, as launches do.
+        assert_eq!(b.one_layer(&[1, 2], Some(2)), Some((Some(2), false)));
+        b.set_targets(&[1, 3]);
+        b.voice = Voice::Cycle;
+        assert_eq!(b.one_layer(&layers, Some(2)), None, "spread over two");
+        b.use_layer(1, false);
+        assert_eq!(b.one_layer(&layers, Some(1)), Some((Some(1), false)));
+        assert_eq!(b.pick_layer(&layers, Some(1), idle), Some(1));
     }
 
     #[test]

@@ -133,7 +133,7 @@ Status words used below:
   Once, Overdub, Replace and Stop work over OSC / MIDI. *new*
 - **Control panels** (View › Panels › Control Panel): build your own panels
   of sliders, buttons (on while held), toggles, XY pads, colours and
-  multi-sliders on a grid. Edit moves and resizes the controls; with Edit off
+  multi-sliders (standing or lying) on a grid. Edit moves and resizes the controls; with Edit off
   you play them. Every control is a signal: drag it onto a parameter, use it
   in a formula, or give it a formula of its own. Several panels, more than
   one view at once, duplicate, and export / import as a JSON file. OSC, MIDI,
@@ -148,6 +148,10 @@ Status words used below:
   that takes a drop is outlined while you drag; right-click unlinks. *new*
 - **BPM Rate** drive: the value follows the tempo between a minimum and a
   maximum BPM. *new*
+- **Low / Mid / High tracks** on the spectrum (External FFT panel, Preferences ›
+  Audio): drag one left / right for its frequency, up / down for its width;
+  every parameter set to L, M or H follows it. **Smooth** evens out the level
+  both ways, Fall slows only the way down. *new*
 - FFT from an audio input, from clips, from a layer or from the composition,
   with gain and fan-noise reduction. *stable*
 - **Per-channel FFT**: each input channel is analysed on its own, and a

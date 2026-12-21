@@ -13,7 +13,7 @@ use std::path::PathBuf;
 
 use eframe::egui::{self, Rect, RichText, Sense, pos2, vec2};
 use lavmfx_core::Id;
-use lavmfx_core::bin::{BinAutoPilot, SortKey, Voice};
+use lavmfx_core::bin::{BinAutoPilot, SortKey};
 use lavmfx_core::defaults::CLIP_BEAT_SNAP;
 
 use super::shortcuts::{LearnTarget, learn_target};
@@ -154,9 +154,9 @@ enum Act {
     ShowBin(usize),
     FollowFolder(Id),
     StopFolder(Id),
-    Voice(Voice),
+    /// Play on this layer: select it, or (true) fix the bin to it.
+    Layer(Id, bool),
     Quantise(&'static str),
-    ToggleTarget(Id),
     AutoEject(bool),
     Preload(bool),
     AutoPilot(BinAutoPilot),
@@ -403,20 +403,26 @@ impl LavmfxApp {
 
     fn bin_top_bar(&mut self, ui: &mut egui::Ui, n: usize, view: &mut BinView, acts: &mut Vec<Act>) {
         let bin = &self.comp.bins[n];
+        let selected = self.launch_layer().and_then(|i| self.comp.layers.get(i)).map(|l| l.id);
         let layers: Vec<(Id, String)> = self.comp.layers.iter().map(|l| (l.id, l.name.value.clone())).collect();
         ui.horizontal_wrapped(|ui| {
-            // Target layers.
-            let names: Vec<String> = bin
-                .targets
-                .iter()
-                .filter_map(|t| layers.iter().position(|(id, _)| id == t).map(|i| (i + 1).to_string()))
-                .collect();
-            let label = if bin.voice == Voice::Selected {
-                "Layer: selected".to_string()
-            } else if names.is_empty() {
-                "Layers: none".to_string()
-            } else {
-                format!("Layers: {}", names.join(", "))
+            // The layer it plays on: the selected one, as in the clip grid,
+            // unless the bin is fixed to one.
+            let ids: Vec<Id> = layers.iter().map(|l| l.0).collect();
+            let one = bin.one_layer(&ids, selected);
+            let name_of = |id: Option<Id>| {
+                let l = layers.iter().find(|l| Some(l.0) == id);
+                l.map_or("no layer: select one", |l| l.1.as_str())
+            };
+            let label = match one {
+                Some((id, true)) => format!("Plays on {} (fixed)", name_of(id)),
+                Some((id, false)) => format!("Plays on {}", name_of(id)),
+                None => {
+                    let on = (bin.targets.iter())
+                        .filter_map(|t| ids.iter().position(|id| id == t).map(|i| (i + 1).to_string()));
+                    let on: Vec<String> = on.collect();
+                    format!("Plays on layers {} ({})", on.join(", "), bin.voice.label())
+                }
             };
             let addr = bin_address(n);
             let link = |ui: &egui::Ui, r: &egui::Response, seg: &str, mode| {
@@ -427,50 +433,33 @@ impl LavmfxApp {
             use lavmfx_core::signal::links::LinkMode::{Follow, Press};
             let r = ui
                 .menu_button(label, |ui| {
-                    ui.label(RichText::new("Plays on").weak());
-                    for (k, (id, name)) in layers.iter().enumerate().rev() {
-                        let mut on = bin.targets.contains(id);
-                        let r = ui.checkbox(&mut on, name);
-                        link(ui, &r, &format!("layers/{}", k + 1), Follow);
-                        if r.clicked() {
-                            acts.push(Act::ToggleTarget(*id));
+                    let (current, fixed) = one.unwrap_or((None, false));
+                    // Top layer first, as in the grid.
+                    for (id, name) in layers.iter().rev() {
+                        if ui.selectable_label(current == Some(*id), name).clicked() {
+                            acts.push(Act::Layer(*id, fixed));
+                            ui.close();
                         }
                     }
-                    if bin.voice == Voice::Selected {
-                        ui.label(
-                            RichText::new("Plays: Selected layer uses the selected layer, not these")
-                                .small()
-                                .weak(),
+                    ui.separator();
+                    let mut on = fixed;
+                    let r = ui
+                        .add_enabled(current.is_some(), egui::Checkbox::new(&mut on, "Keep this bin on it"))
+                        .on_hover_text(
+                            "On: this bin always plays on this layer, whatever is selected (another bin can \
+                             have another one). Off: it plays on the selected layer",
                         );
+                    if let (true, Some(id)) = (r.changed(), current) {
+                        acts.push(Act::Layer(id, on));
                     }
                 })
                 .response
                 .on_hover_text(
-                    "The layers this bin plays on. One layer: the first ticked; Take turns / Free layer \
-                     first: spread over all ticked; Selected layer: the selected one, ticks aside. \
-                     MIDI / OSC / a signal pick one layer (…/layer)",
+                    "The layer this bin plays on: the selected layer. Picking one here selects it, as a click \
+                     on it in the clip grid does. MIDI / OSC / a signal fix the bin to a layer (…/layer 1, 2…; \
+                     0: the selected one)",
                 );
             link(ui, &r, "layer", Follow);
-            let r = egui::ComboBox::from_id_salt(("bin-voice", n))
-                .selected_text(format!("Plays: {}", bin.voice.label()))
-                .width(150.0)
-                .show_ui(ui, |ui| {
-                    ui.set_min_width(260.0);
-                    for v in Voice::ALL {
-                        if ui.selectable_label(bin.voice == v, v.label()).clicked() {
-                            acts.push(Act::Voice(v));
-                        }
-                        ui.add(egui::Label::new(RichText::new(v.explain()).small().weak()).wrap());
-                        ui.add_space(2.0);
-                    }
-                })
-                .response
-                .on_hover_text(format!(
-                    "Where launched clips play. {} \
-                     (MIDI / OSC: …/voice selected, mono, cycle, poly)",
-                    bin.voice.explain()
-                ));
-            link(ui, &r, "voice", Follow);
             let comp_snap = self.comp.clipbeatsnap.value.clone();
             let r = egui::ComboBox::from_id_salt(("bin-quantise", n))
                 .selected_text(format!("Trigger: {}", trigger_name(&bin.quantise, &comp_snap)))
@@ -1165,11 +1154,13 @@ impl LavmfxApp {
                 Act::MovePage(from, to) => {
                     b.move_page(from, to);
                 }
-                Act::Voice(v) => b.voice = v,
+                Act::Layer(l, fixed) => {
+                    b.use_layer(l, fixed);
+                    self.selected_layer = self.comp.layers.iter().position(|x| x.id == l);
+                }
                 Act::Quantise(o) => {
                     b.set_quantise(o);
                 }
-                Act::ToggleTarget(l) => b.toggle_target(l),
                 Act::AutoEject(on) => b.auto_eject = on,
                 Act::AutoPilot(a) => b.autopilot = a,
                 Act::Preload(on) => b.preload = on,
