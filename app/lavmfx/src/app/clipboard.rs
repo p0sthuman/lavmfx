@@ -16,6 +16,7 @@ pub(super) enum SlotAction {
     Paste,
     Eject,
     MakeStack,
+    ResetDuration,
 }
 
 /// The file `clip` would keep as a stack: a plain picture or video clip's.
@@ -27,7 +28,39 @@ pub(super) fn stackable(clip: &lavmfx_core::Clip) -> Option<String> {
 
 pub(super) const MAKE_STACK_HOVER: &str = "Turn this clip into a stack: several files played in turn in this slot";
 
+pub(super) const RESET_DURATION_HOVER: &str = "Set Duration back to the file's own length, so the clip plays at its normal \
+     speed. Speed, BPM Sync, pictures and generators stay as they are.";
+
+/// Whether `clip` plays a video or audio file: its Duration has a file length
+/// to go back to (a picture's is free).
+pub(super) fn timed_file(clip: &lavmfx_core::Clip) -> bool {
+    clip.source().is_none()
+        && clip
+            .video_path()
+            .is_some_and(|p| !lavmfx_media::is_image_file(std::path::Path::new(p)))
+}
+
 impl LavmfxApp {
+    /// Reset the Duration of the clips `pick` takes, and say how many changed.
+    pub(super) fn reset_durations(&mut self, pick: impl Fn(&lavmfx_core::Clip) -> bool) {
+        let n = self.comp.reset_durations(|c| timed_file(c) && pick(c));
+        self.status = match n {
+            0 => "Every Duration is the file's length already".into(),
+            1 => "Duration reset on 1 clip (Ctrl+Z: back)".into(),
+            n => format!("Duration reset on {n} clips (Ctrl+Z: back)"),
+        };
+    }
+
+    /// The same for the clips selected in the grid.
+    pub(super) fn reset_selected_durations(&mut self) {
+        let ids: std::collections::HashSet<_> = self
+            .selection
+            .iter()
+            .filter_map(|&(l, c)| Some(self.comp.layers.get(l)?.clips.get(c)?.id))
+            .collect();
+        self.reset_durations(|c| ids.contains(&c.id));
+    }
+
     /// Handle clipboard keys. Call only when no text field has focus.
     pub(super) fn clipboard_shortcuts(&mut self, ctx: &egui::Context) {
         let (copy, cut, paste) = ctx.input(|i| {
@@ -119,6 +152,7 @@ impl LavmfxApp {
                 self.paste_clips();
             }
             SlotAction::Eject => return Some(slot),
+            SlotAction::ResetDuration => self.reset_selected_durations(),
             SlotAction::MakeStack => {
                 let c = &mut self.comp;
                 if let Some(clip) = c.layers.get_mut(slot.0).and_then(|l| l.clips.get_mut(slot.1))
@@ -143,6 +177,7 @@ pub(super) fn slot_menu(
     let clip = clip.filter(|c| !c.is_empty());
     let filled = clip.is_some();
     let stack = clip.is_some_and(|c| stackable(c).is_some());
+    let timed = clip.is_some_and(timed_file);
     let mut hit = None;
     r.context_menu(|ui| {
         let mut item = |ui: &mut egui::Ui, enabled: bool, label: &str, a: SlotAction| {
@@ -157,6 +192,9 @@ pub(super) fn slot_menu(
         ui.separator();
         if stack {
             item(ui, true, "Make Stack", SlotAction::MakeStack);
+        }
+        if timed {
+            item(ui, true, "Reset Duration", SlotAction::ResetDuration);
         }
         item(ui, filled, "Clear    Del", SlotAction::Eject);
         super::signals_ui::unlink_items(ui, target);

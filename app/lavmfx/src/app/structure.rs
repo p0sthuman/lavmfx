@@ -17,6 +17,8 @@ pub(super) enum GridAction {
     InsertLayer(usize),
     RemoveLayer(usize),
     ClearLayer(usize),
+    /// Set the layer's clips' Duration back to their files' length.
+    ResetDurations(usize),
     /// Insert an empty column at this index.
     InsertColumn(usize),
     RemoveColumn(usize),
@@ -118,6 +120,7 @@ pub(super) fn layer_menu(ui: &mut egui::Ui, li: Option<usize>, ctx: &LayerMenuCt
         });
     });
     ui.separator();
+    item(ui, li.is_some(), "Reset Clip Durations", GridAction::ResetDurations(l));
     item(ui, li.is_some(), "Clear Clips", GridAction::ClearLayer(l));
     item(ui, li.is_some() && layers > 1, "Remove", GridAction::RemoveLayer(l));
     hit.or(group_hit)
@@ -207,6 +210,15 @@ impl LavmfxApp {
                 }
             }
             GridAction::RemoveLayer(li) => self.remove_layer(li),
+            GridAction::ResetDurations(li) => {
+                let ids: std::collections::HashSet<_> = self
+                    .comp
+                    .layers
+                    .get(li)
+                    .map(|l| l.clips.iter().map(|c| c.id).collect())
+                    .unwrap_or_default();
+                self.reset_durations(|c| ids.contains(&c.id));
+            }
             GridAction::ClearLayer(li) => {
                 self.stop_layer_now(li);
                 self.comp.clear_layer_clips(li);
@@ -493,6 +505,14 @@ impl LavmfxApp {
             if let Some(slot) = slot {
                 self.slot_menu_action(slot, super::clipboard::SlotAction::MakeStack, ui.ctx());
             }
+            ui.close();
+        }
+        if ui
+            .add_enabled(any, egui::Button::new("Reset Duration"))
+            .on_hover_text(super::clipboard::RESET_DURATION_HOVER)
+            .clicked()
+        {
+            self.reset_selected_durations();
             ui.close();
         }
         if ui

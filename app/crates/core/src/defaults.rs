@@ -594,6 +594,25 @@ impl Clip {
             .map_or(0.0, |f| f.duration_ms / 1000.0)
     }
 
+    /// Set a Timeline clip's Duration back to its file's length, so it plays
+    /// at its own speed. True if that changed it. Leaves Speed, BPM Sync and
+    /// timecode clips, generators and clips of unknown length alone.
+    pub fn reset_duration(&mut self) -> bool {
+        let file_s = self.file_seconds();
+        if self.source().is_some() || file_s <= 0.0 || self.transporttype.index != 0 {
+            return false;
+        }
+        let Some(Transport::Timeline(t)) = &mut self.transport else {
+            return false;
+        };
+        let d = &mut t.controls.duration;
+        if (d.value - file_s).abs() < 1e-3 {
+            return false;
+        }
+        d.set(file_s);
+        true
+    }
+
     /// Switch transport type (index into [`TRANSPORT_TYPES`]: Timeline,
     /// BPM Sync, SMPTE 1, SMPTE 2; Denon / Pioneer aren't supported).
     /// Direction, play modes and "away" carry over; speed resets to 1. A new

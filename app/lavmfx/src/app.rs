@@ -3489,10 +3489,7 @@ impl LavmfxApp {
         let has_video = clip.video.is_some();
         // /2 and *2 on Speed, and no Duration of their own: only a still image
         // or a generator needs one.
-        let timed_file = clip.source().is_none()
-            && clip
-                .video_path()
-                .is_some_and(|p| !lavmfx_media::is_image_file(Path::new(p)));
+        let timed_file = clipboard::timed_file(clip);
         let live = self.playing.get(li).and_then(Option::as_ref).is_some_and(|p| {
             // A bin clip plays as a staged copy under its own id.
             p.slot.clip == clip_id && (p.slot.deck == deck || self.clip_panel_bin.is_some())
@@ -4075,6 +4072,17 @@ impl LavmfxApp {
                     .clicked()
                 {
                     self.open_media_manager();
+                    ui.close();
+                }
+                if ui
+                    .button("Reset All Clip Durations")
+                    .on_hover_text(format!(
+                        "Every clip on every deck and in every Media Bin. {}",
+                        clipboard::RESET_DURATION_HOVER
+                    ))
+                    .clicked()
+                {
+                    self.reset_durations(|_| true);
                     ui.close();
                 }
             });
@@ -4824,8 +4832,9 @@ impl LavmfxApp {
                     "clipbeatsnap",
                     &mut self.comp.clipbeatsnap,
                     |_| true,
-                    "Clip Beat Snap: launched clips and columns wait for the next boundary of this length \
-                 (None: they start at once). Clips set to \"Composition Determined\" (the default) and \
+                    "Clip Beat Snap: launched clips and columns wait for the music. With 1 Bar they start on the \
+                 next bar, with 4 Bars on the next line of 4 bars (up to 8 s at 120 BPM), with None at \
+                 once. Clips set to \"Composition Determined\" (the default) and \
                  Media Bins on Trigger: Composition follow it.",
                 );
                 let deck = self.comp.active_deck();

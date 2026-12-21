@@ -136,6 +136,8 @@ enum Act {
     Duplicate(Vec<Id>),
     /// Turn a file clip into a stack holding its file.
     MakeStack(Id),
+    /// Set the clips' Duration back to their files' length.
+    ResetDuration(Vec<Id>),
     /// Show the clips' files in the file manager.
     Reveal(Vec<Id>),
     ToPage(Vec<Id>, usize),
@@ -902,6 +904,15 @@ impl LavmfxApp {
                                 acts.push(Act::MakeStack(id));
                                 ui.close();
                             }
+                            if clip.is_some_and(super::clipboard::timed_file)
+                                && ui
+                                    .button("Reset Duration")
+                                    .on_hover_text(super::clipboard::RESET_DURATION_HOVER)
+                                    .clicked()
+                            {
+                                acts.push(Act::ResetDuration(many.clone()));
+                                ui.close();
+                            }
                             if ui.button("Show in file manager").clicked() {
                                 acts.push(Act::Reveal(many.clone()));
                                 ui.close();
@@ -1112,6 +1123,10 @@ impl LavmfxApp {
                         self.selected_clip = None;
                         self.selection.clear();
                     }
+                    continue;
+                }
+                Act::ResetDuration(ids) => {
+                    self.reset_durations(|c| ids.contains(&c.id));
                     continue;
                 }
                 Act::Reveal(ids) => {

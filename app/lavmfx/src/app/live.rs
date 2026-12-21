@@ -272,6 +272,18 @@ pub(super) fn snap_beats(name: &str) -> f64 {
     }
 }
 
+/// Says that a launch waits, how long and why, so it isn't taken for lag.
+fn waiting_text(what: &str, beats: f64, snap: f64, bpm: f64) -> String {
+    let secs = beats * 60.0 / bpm.max(1.0);
+    let every = match snap {
+        s if s > 4.0 => format!("{} bars", s / 4.0),
+        4.0 => "bar".into(),
+        1.0 => "beat".into(),
+        s => format!("{s} beats"),
+    };
+    format!("{what} starts in {secs:.1} s (Beat Snap: every {every})")
+}
+
 /// First beat on the `snap` grid at or after `beats` (a press just after a
 /// boundary still counts as on it).
 pub fn next_snap(beats: f64, snap: f64) -> f64 {
@@ -667,6 +679,11 @@ impl LavmfxApp {
         });
         self.launch_queue.push((at, l));
         self.launch_deck = Some(self.comp.active_deck());
+        let what = match l {
+            Launch::Clip { layer, .. } => format!("Layer {}: the next clip", layer + 1),
+            Launch::Column(c) => format!("Column {}", c + 1),
+        };
+        self.status = waiting_text(&what, at - now, snap, self.clock.bpm);
         true
     }
 
@@ -1091,6 +1108,15 @@ mod tests {
         assert_eq!(next_snap(7.9, 1.0), 8.0);
         assert_eq!(snap_beats("1/2 Bar"), 2.0);
         assert_eq!(snap_beats("None"), 0.0);
+    }
+
+    #[test]
+    fn a_waiting_launch_says_how_long_and_why() {
+        let t = |beats, snap| waiting_text("Column 2", beats, snap, 120.0);
+        assert_eq!(t(5.0, 16.0), "Column 2 starts in 2.5 s (Beat Snap: every 4 bars)");
+        assert_eq!(t(1.0, 4.0), "Column 2 starts in 0.5 s (Beat Snap: every bar)");
+        assert_eq!(t(1.0, 2.0), "Column 2 starts in 0.5 s (Beat Snap: every 2 beats)");
+        assert_eq!(t(0.5, 1.0), "Column 2 starts in 0.2 s (Beat Snap: every beat)");
     }
 
     #[test]

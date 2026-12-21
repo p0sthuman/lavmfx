@@ -38,6 +38,9 @@ yourself, and a Media Bin next to the clip grid.
   with its gain, **Smooth** and **Fall**. Parameters can also have a band of their own, and Smooth
   next to Fall.
 - **Color LUT** effect for `.cube` files.
+- **Reset Duration**: clips given another length than their file's play at normal
+  speed again, all at once. Composition menu › Reset All Clip Durations, a layer's
+  menu for its clips, or a clip's right-click menu for the selected ones.
 - **Control Monitor**: incoming and outgoing messages, every mapping, and
   every OSC / REST address.
 - **Timeline**: drag Media Bin clips onto a track, like grid clips.
@@ -49,6 +52,8 @@ yourself, and a Media Bin next to the clip grid.
 
 ### Changed
 
+- A clip or column waiting for its **Beat Snap** says so in the status bar, and for
+  how long.
 - **Autopilot is one setting per layer**: the Layer panel, the grid's layer
   menu and the Media Bin all show and change the same one. On beat works for
   Media Bin clips too.
