@@ -98,6 +98,7 @@ yourself, and a Media Bin next to the clip grid.
   layer a Media Bin clip plays on, as for grid clips.
 - Loop Crossfade works between in / out points.
 - Add files… works for a stack in the Media Bin.
+- Windows: microphones and other sound inputs are no longer listed as capture devices.
 - Clicking a slider always opens its value box with the whole value selected, so
   you can type the new number straight away.
 - Autopilot and auto-eject count a clip's part between its in / out points as
