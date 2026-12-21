@@ -5008,7 +5008,21 @@ impl LavmfxApp {
             });
         }
         srt.item(ui, "Group", |ui| {
-            section(ui, "Group", |ui| {
+            // A copy, as the section's rows need the rest of it.
+            let mut blend = g.blend_mode_mut(ids).cloned();
+            let (mut bypassed, mut solo, mut folded) = (g.bypassed.value, g.solo.value, g.folded);
+            let mut states = [
+                (&mut bypassed, "B", "Bypass: hide all layers of the group"),
+                (&mut solo, "S", "Solo: show only soloed layers / groups"),
+                (&mut folded, "F", "Folded: hide the group's layers in the grid"),
+            ];
+            let combo = blend.as_mut().map(|b| widgets::RowCombo {
+                name: "Blend Mode",
+                id: egui::Id::unique(("group-blend", gi)),
+                param: b,
+                ready: blend_ready,
+            });
+            widgets::section_with_states(ui, "Group", combo, &mut states, |ui| {
                 param_row(
                     ui,
                     "Master",
@@ -5037,20 +5051,9 @@ impl LavmfxApp {
                 {
                     param_row(ui, "Opacity", o, leftover_opacity());
                 }
-                if let Some(b) = g.blend_mode_mut(ids) {
-                    choice_row(ui, "Blend Mode", ("group-blend", gi), b, |m| shader_blend(m).is_some());
-                }
                 if view_cf {
                     choice_row(ui, "Crossfader", ("group-cf", gi), &mut g.crossfadergroup, |_| true);
                 }
-                widgets::state_buttons(
-                    ui,
-                    &mut [
-                        (&mut g.bypassed.value, "Bypass", "Hide all layers of the group"),
-                        (&mut g.solo.value, "Solo", "Show only soloed layers/groups"),
-                        (&mut g.folded, "Folded", "Hide the group's layers in the grid"),
-                    ],
-                );
                 if let Some(t) = &mut transition {
                     param_row(
                         ui,
@@ -5059,14 +5062,23 @@ impl LavmfxApp {
                         RowOpts {
                             wheel: Some(Wheel::Log { smallest: 0.05 }),
                             hover: "Transition time of every layer in the group",
+                            combo: Some(widgets::RowCombo {
+                                name: "Fade Mode",
+                                id: egui::Id::unique(("group-trans", gi)),
+                                param: &mut t.blend_mode,
+                                ready: blend_ready,
+                            }),
                             ..Default::default()
                         },
                     );
-                    choice_row(ui, "Fade Mode", ("group-trans", gi), &mut t.blend_mode, |m| {
-                        shader_blend(m).is_some()
-                    });
                 }
-            })
+            });
+            (g.bypassed.value, g.solo.value, g.folded) = (bypassed, solo, folded);
+            if let (Some(b), Some(to)) = (blend, g.blend_mode_mut(ids))
+                && *to != b
+            {
+                *to = b;
+            }
         });
         if let Some(a) = g.audio.as_mut().filter(|_| view_audio) {
             srt.item(ui, "Audio", |ui| {
@@ -5199,7 +5211,31 @@ impl LavmfxApp {
             });
         }
         srt.item(ui, "Layer", |ui| {
-            section(ui, "Layer", |ui| {
+            // A copy, as the section's rows need the rest of it.
+            let mut blend = layer.blend_mode_mut(ids).cloned();
+            let (mut video, mut audio) = (!layer.video_off, !layer.audio_off);
+            let (mut bypassed, mut solo) = (layer.bypassed.value, layer.solo.value);
+            let mut ignore_column = layer.ignorecolumntrigger.value;
+            let mut states = vec![
+                (&mut bypassed, "B", "Bypass: hide this layer"),
+                (&mut solo, "S", "Solo: show only soloed layers"),
+                (&mut video, "V", "Video: show this layer's video"),
+            ];
+            if view_audio {
+                states.push((&mut audio, "A", "Audio: play this layer's audio"));
+            }
+            states.push((
+                &mut ignore_column,
+                "I",
+                "Ignore column: column launches skip this layer",
+            ));
+            let combo = blend.as_mut().map(|b| widgets::RowCombo {
+                name: "Blend Mode",
+                id: egui::Id::unique(("layer-blend", li)),
+                param: b,
+                ready: blend_ready,
+            });
+            widgets::section_with_states(ui, "Layer", combo, &mut states, |ui| {
                 param_row(
                     ui,
                     "Master",
@@ -5237,28 +5273,9 @@ impl LavmfxApp {
                 {
                     param_row(ui, "Opacity", o, leftover_opacity());
                 }
-                if let Some(b) = layer.blend_mode_mut(ids) {
-                    choice_row(ui, "Blend Mode", ("layer-blend", li), b, |m| shader_blend(m).is_some());
-                }
                 if view_cf {
                     choice_row(ui, "Crossfader", ("layer-cf", li), &mut layer.crossfadergroup, |_| true);
                 }
-                let (mut video, mut audio) = (!layer.video_off, !layer.audio_off);
-                let mut states = vec![
-                    (&mut layer.bypassed.value, "Bypass", "Hide this layer"),
-                    (&mut layer.solo.value, "Solo", "Show only soloed layers"),
-                    (&mut video, "Video", "Show this layer's video (V)"),
-                ];
-                if view_audio {
-                    states.push((&mut audio, "Audio", "Play this layer's audio (A)"));
-                }
-                states.push((
-                    &mut layer.ignorecolumntrigger.value,
-                    "Ignore column",
-                    "Column launches skip this layer",
-                ));
-                widgets::state_buttons(ui, &mut states);
-                (layer.video_off, layer.audio_off) = (!video, !audio);
                 param_row(
                     ui,
                     "Transition",
@@ -5266,17 +5283,24 @@ impl LavmfxApp {
                     RowOpts {
                         wheel: Some(Wheel::Log { smallest: 0.05 }),
                         hover: "Fade time when a new clip starts or the layer is cleared (0 = cut)",
+                        combo: Some(widgets::RowCombo {
+                            name: "Fade Mode",
+                            id: egui::Id::unique(("layer-trans", li)),
+                            param: &mut layer.transition.blend_mode,
+                            ready: blend_ready,
+                        }),
                         ..Default::default()
                     },
                 );
-                choice_row(
-                    ui,
-                    "Fade Mode",
-                    ("layer-trans", li),
-                    &mut layer.transition.blend_mode,
-                    |m| shader_blend(m).is_some(),
-                );
-            })
+            });
+            (layer.video_off, layer.audio_off) = (!video, !audio);
+            (layer.bypassed.value, layer.solo.value) = (bypassed, solo);
+            layer.ignorecolumntrigger.value = ignore_column;
+            if let (Some(b), Some(to)) = (blend, layer.blend_mode_mut(ids))
+                && *to != b
+            {
+                *to = b;
+            }
         });
         if let Some(a) = layer.audio.as_mut().filter(|_| view_audio) {
             srt.item(ui, "Audio", |ui| {
@@ -7445,6 +7469,11 @@ fn source_section_title(s: &lavmfx_core::sources::ClipSource) -> Option<String> 
             .into(),
         ClipSource::Effect => return None,
     })
+}
+
+/// Blend modes that render as themselves (the others as Alpha).
+fn blend_ready(m: &str) -> bool {
+    shader_blend(m).is_some()
 }
 
 /// An animation or a signal sets this parameter.

@@ -56,6 +56,9 @@ yourself, and a Media Bin next to the clip grid.
 - Sliders and faders are filled up to their value, and a slider shows its
   value on it: longer sliders. Click one to type. Positions and counts have
   sliders too.
+- **Layer and Group panels**: blend mode and the switches (B, S, V, A, I; hover for
+  their names) are in the section's band, there when it's folded too. Fade Mode is
+  at the end of the Transition row.
 - **Clip panel**: Transport and Beat Snap are part of Video. Speed has /2 and
   *2 and says how long a pass takes; Duration is only there for still images,
   generators and clips given another length than their file's.

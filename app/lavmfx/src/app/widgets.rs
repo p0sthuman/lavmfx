@@ -156,16 +156,36 @@ pub fn toggle_box(ui: &mut egui::Ui, value: &mut bool, label: &str, hover: &str,
     r
 }
 
-/// On / off switches as one line of buttons (wraps in a narrow panel):
-/// value, name, hover text.
-pub fn state_buttons(ui: &mut egui::Ui, states: &mut [(&mut bool, &str, &str)]) {
-    ui.horizontal_wrapped(|ui| {
+/// A [`section`] with a blend mode and on / off switches in its band, there
+/// when it's folded too. Switches: value, letter, hover text (its full name).
+pub fn section_with_states(
+    ui: &mut egui::Ui,
+    title: &str,
+    blend: Option<RowCombo>,
+    states: &mut [(&mut bool, &str, &str)],
+    body: impl FnOnce(&mut egui::Ui),
+) {
+    const SWITCH_W: f32 = 24.0;
+    let s = section_header(ui, title, title, true, false);
+    {
+        // Right of the part of the band that folds.
+        let room = s.header.width() - LABEL_W - 24.0;
+        let ui = &mut band_right(ui, s.header, room.max(0.0));
         ui.spacing_mut().item_spacing.x = 2.0;
-        for (value, label, hover) in states.iter_mut() {
-            toggle_box(ui, value, label, hover, vec2(0.0, 20.0));
+        for (value, letter, hover) in states.iter_mut().rev() {
+            toggle_box(ui, value, letter, hover, vec2(SWITCH_W, 18.0));
         }
-    });
-    row_separator(ui);
+        if let Some(c) = blend {
+            ui.add_space(6.0);
+            let w = ui.available_width().min(ui.spacing().combo_width);
+            c.show(ui, w.max(30.0));
+        }
+    }
+    if s.open {
+        ui.add_space(2.0);
+        body(ui);
+        ui.add_space(2.0);
+    }
 }
 
 /// Icons drawn as shapes (the default fonts lack ◀ ⏸ ▶ ✕).
@@ -1423,6 +1443,28 @@ pub struct RowOpts<'a> {
     pub halves: bool,
     /// Said after the value on the slider.
     pub note: &'a str,
+    /// A list at the right end of the row.
+    pub combo: Option<RowCombo<'a>>,
+}
+
+/// A list without a name in front; its name is in the hover text.
+pub struct RowCombo<'a> {
+    pub name: &'a str,
+    pub id: egui::Id,
+    pub param: &'a mut lavmfx_core::ChoiceParam,
+    /// Whether an option works yet (see [`choice_combo_with`]).
+    pub ready: fn(&str) -> bool,
+}
+
+impl RowCombo<'_> {
+    fn show(self, ui: &mut egui::Ui, width: f32) {
+        let hover = format!("{}: {}", self.name, self.param.value);
+        let r = ui.scope(|ui| {
+            ui.spacing_mut().combo_width = width;
+            choice_combo_with(ui, self.id, &hover, self.param, self.ready);
+        });
+        super::shortcuts::learn_target(ui, r.response.rect, super::shortcuts::LearnTarget::Param(self.param.id));
+    }
 }
 
 #[derive(Debug, Default, Clone, Copy)]
@@ -1753,7 +1795,10 @@ pub fn param_row(ui: &mut egui::Ui, label: &str, p: &mut lavmfx_core::RangeParam
 
         let buttons = [opts.bypass.is_some(), opts.remove].iter().filter(|b| **b).count() as f32;
         let halves = if opts.halves { 2.0 * (HALF_W + 3.0) } else { 0.0 };
-        let w = (ui.available_width() - buttons * (BUTTON_W + 3.0) - halves - 4.0).max(30.0);
+        // A narrow panel cuts the list's text first.
+        let combo_w = (ui.available_width() * 0.35).clamp(50.0, ui.spacing().combo_width);
+        let combo = if opts.combo.is_some() { combo_w + 3.0 } else { 0.0 };
+        let w = (ui.available_width() - buttons * (BUTTON_W + 3.0) - halves - combo - 4.0).max(30.0);
         ui.spacing_mut().slider_width = w;
         let mut x = p.value.clamp(lo, hi);
         let wheel = opts.wheel.unwrap_or(Wheel::Linear);
@@ -1818,9 +1863,20 @@ pub fn param_row(ui: &mut egui::Ui, label: &str, p: &mut lavmfx_core::RangeParam
         if opts.remove && small_button(ui, "X").on_hover_text("Remove").clicked() {
             res.remove = true;
         }
+        // The list is a parameter of its own: the row's shortcut and drop
+        // area ends where it starts.
+        opts.combo.map(|c| {
+            let left = ui.cursor().left();
+            c.show(ui, combo_w);
+            left
+        })
     });
-    super::shortcuts::learn_target(ui, row.response.rect, super::shortcuts::LearnTarget::Param(p.id));
-    super::signals_ui::row_drop(ui, row.response.rect, p);
+    let mut rect = row.response.rect;
+    if let Some(left) = row.inner {
+        rect.set_right(left);
+    }
+    super::shortcuts::learn_target(ui, rect, super::shortcuts::LearnTarget::Param(p.id));
+    super::signals_ui::row_drop(ui, rect, p);
     if p.is_driven() {
         drive_controls(ui, p);
     }
