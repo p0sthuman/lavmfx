@@ -46,6 +46,8 @@ pub enum Tab {
     SignalEditor,
     /// Incoming OSC / MIDI / DMX, every mapping, every control address.
     ControlMonitor,
+    /// Signals and parameters sent out as OSC / MIDI / DMX.
+    Senders,
     /// Media Bin n of the composition (by index: layouts are kept apart from
     /// compositions). Not in [`Tab::ALL`]: View › Panels lists the bins.
     Bin(u8),
@@ -106,7 +108,7 @@ impl Tab {
 }
 
 impl Tab {
-    pub const ALL: [Tab; 18] = [
+    pub const ALL: [Tab; 19] = [
         Tab::Clips,
         Tab::Monitor,
         Tab::Preview,
@@ -125,6 +127,7 @@ impl Tab {
         Tab::Signals,
         Tab::SignalEditor,
         Tab::ControlMonitor,
+        Tab::Senders,
     ];
 
     pub fn title(self) -> &'static str {
@@ -145,6 +148,7 @@ impl Tab {
             Tab::Timeline => "Timeline",
             Tab::Signals => "Signals",
             Tab::ControlMonitor => "Control Monitor",
+            Tab::Senders => "Senders",
             Tab::SignalEditor => "Signal Editor",
             Tab::Bin(_) => "Media Bin",
             Tab::Surface(n) => match n {
@@ -610,6 +614,20 @@ pub fn open_signal_editor(dock: &mut DockState<Tab>) {
     focus_tab(dock, tab);
 }
 
+/// Bring the Senders panel to the front; one that isn't open joins the
+/// Signal Editor, the Signals list or the Clip panel.
+pub fn open_senders(dock: &mut DockState<Tab>) {
+    let tab = Tab::Senders;
+    if !is_open(dock, tab) {
+        let near = [Tab::SignalEditor, Tab::Signals, Tab::Clip];
+        match near.iter().find_map(|t| dock.find_tab(t)) {
+            Some(p) => dock[p.surface][p.node].append_tab(tab),
+            None => toggle_tab(dock, tab),
+        }
+    }
+    focus_tab(dock, tab);
+}
+
 /// Close `tab` if open, else add it to the focused (or first) panel group.
 pub fn toggle_tab(dock: &mut DockState<Tab>, tab: Tab) {
     if let Some(path) = dock.find_tab(&tab) {
@@ -792,6 +810,7 @@ impl TabViewer for Viewer<'_> {
             Tab::Timeline => self.app.timeline_panel(ui),
             Tab::Signals => self.app.signals_panel(ui),
             Tab::ControlMonitor => self.app.control_monitor_panel(ui),
+            Tab::Senders => self.app.senders_panel(ui),
             Tab::SignalEditor => self.app.signal_editor_panel(ui),
             Tab::Bin(n) => self.app.bin_panel(ui, usize::from(*n)),
             Tab::Surface(n) => self.app.surface_panel(ui, *n),
@@ -822,6 +841,7 @@ impl TabViewer for Viewer<'_> {
             Tab::Timeline => "tab: timeline",
             Tab::Signals => "tab: signals",
             Tab::ControlMonitor => "tab: control monitor",
+            Tab::Senders => "tab: senders",
             Tab::SignalEditor => "tab: signal editor",
             Tab::Bin(_) => "tab: bin",
             Tab::Surface(_) => "tab: control panel",
@@ -920,6 +940,7 @@ mod tests {
                         | Tab::Signals
                         | Tab::SignalEditor
                         | Tab::ControlMonitor
+                        | Tab::Senders
                 ));
                 assert_eq!(
                     d.iter_all_tabs().filter(|(_, x)| **x == t).count(),

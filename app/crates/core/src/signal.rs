@@ -40,6 +40,7 @@ pub mod lfo;
 pub mod links;
 pub mod looper;
 pub mod panel;
+pub mod send;
 pub mod seq;
 pub mod web;
 

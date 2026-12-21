@@ -54,6 +54,17 @@
 //! `size` (`[columns, rows]`), `expression` (`$VAL` is the hand-set value,
 //! other signals by name; `""` removes it). `export {"name"}` answers
 //! `{"panel"}`, the panel as a file; `import {"panel"}` adds one.
+//!
+//! Senders ([`super::send`]) send a signal or a range parameter out:
+//! `send {"signal" | "address", "to": "osc" | "midi" | "dmx", sender keys?}`
+//! answers `{"sender"}`, its number in the list ([`senders_view`]);
+//! `set_sender {"sender", "to"?, sender keys?}` and `unsend {"sender"}` take
+//! that number. Sender keys: `enabled`, `range` (`[lo, hi]`: what 0 and 1
+//! are sent as; MIDI 0..127, bend 0..16383, DMX 0..255, 16 bit 0..65535, OSC
+//! any); OSC: `osc_address`, `host` (`"ip:port"`, `""` = the app's OSC
+//! output); MIDI: `device` (`""` = every output switched on), `message` (cc,
+//! note, pitch bend), `channel` (1..16), `number` (0..127); DMX: `protocol`
+//! (art-net, sacn), `ip`, `universe`, `channel` (1..512), `fine` (16 bit).
 
 use serde_json::{Value as J, json};
 
@@ -61,10 +72,12 @@ use super::inputs::{Combine, ParamInputs, Transform};
 use super::lfo::{Lfo, LoopMode, Unit, Wave};
 use super::looper::{self, Looper, Quantise};
 use super::panel::{Body, Cells, Kind, PanelFile};
+use super::send::{self, MidiMessage, Sender, To};
 use super::seq::{Advance, TrackKind};
 use super::{NodeKind, Signals};
 use crate::chase::Direction;
 use crate::control::{self, Selection, norm};
+use crate::dmx::{Protocol, UNIVERSE};
 use crate::drive::Curve;
 use crate::model::Composition;
 
@@ -285,6 +298,47 @@ pub fn edit(comp: &mut Composition, sel: &Selection, path: &str, body: &J) -> Re
             Ok(json!({ "name": comp.signals.name_of(id) }))
         }
         "unbind" => unbind(comp, sel, body),
+        "send" => {
+            let from = match (text(body, "signal")?, text(body, "address")?) {
+                (Some(n), None) => {
+                    let id = find(&comp.signals, n)?;
+                    if comp.signals.output(id).is_none() {
+                        return Err(bad(format!("'{n}' gives no signal by itself: name one of its parts")));
+                    }
+                    send::From::Signal { id }
+                }
+                (None, Some(a)) => {
+                    let id = control::with_range(comp, sel, a, |p| (p.id, false))
+                        .ok_or_else(|| missing(format!("no range parameter at '{a}'")))?;
+                    send::From::Param { id, label: a.into() }
+                }
+                _ => return Err(bad("give 'signal' or 'address' (a range parameter)")),
+            };
+            let kind = need(body, "to")?;
+            let mut s = Sender::new(0, from, new_to(kind)?);
+            sender_keys(&mut s, body)?;
+            s.id = comp.ids.alloc();
+            comp.senders.push(s);
+            Ok(json!({ "sender": comp.senders.len() }))
+        }
+        "set_sender" => {
+            let i = sender_index(comp, body)?;
+            let mut s = comp.senders[i].clone();
+            if let Some(kind) = text(body, "to")? {
+                let to = new_to(kind)?;
+                if to.name() != s.to.name() {
+                    s.set_to(to);
+                }
+            }
+            sender_keys(&mut s, body)?;
+            comp.senders[i] = s;
+            Ok(json!({ "sender": i + 1 }))
+        }
+        "unsend" => {
+            let i = sender_index(comp, body)?;
+            comp.senders.remove(i);
+            Ok(json!({}))
+        }
         _ => Err(missing(format!("unknown signals edit '{path}'"))),
     }
 }
@@ -926,6 +980,171 @@ pub fn connect(comp: &mut Composition, sel: &Selection, address: &str, signal: c
     Ok(())
 }
 
+/// Every sender, numbered from 1 as `set_sender` and `unsend` take them.
+pub fn senders_view(comp: &Composition) -> J {
+    let one = |(i, s): (usize, &Sender)| {
+        let mut j = json!({ "sender": i + 1, "enabled": s.enabled, "range": [s.lo, s.hi] });
+        match &s.from {
+            send::From::Signal { id } => j["signal"] = json!(comp.signals.name_of(*id).unwrap_or_else(gone)),
+            send::From::Param { label, .. } => j["address"] = json!(label),
+        }
+        let to = match &s.to {
+            To::Osc { address, host } => json!({ "to": "osc", "osc_address": address, "host": host }),
+            To::Midi {
+                device,
+                message,
+                channel,
+                number,
+            } => {
+                let m = MidiMessage::ALL
+                    .iter()
+                    .find(|(m, _)| m == message)
+                    .map_or("", |(_, n)| n);
+                json!({ "to": "midi", "device": device, "message": norm(m), "channel": channel + 1, "number": number })
+            }
+            To::Dmx {
+                protocol,
+                ip,
+                universe,
+                channel,
+                fine,
+            } => {
+                let p = if *protocol == Protocol::Sacn { "sacn" } else { "art-net" };
+                json!({ "to": "dmx", "protocol": p, "ip": ip, "universe": universe, "channel": channel, "fine": fine })
+            }
+        };
+        if let (J::Object(j), J::Object(to)) = (&mut j, to) {
+            j.extend(to);
+        }
+        j
+    };
+    J::Array(comp.senders.iter().enumerate().map(one).collect())
+}
+
+fn new_to(kind: &str) -> Result<To, ApiError> {
+    match norm(kind).as_str() {
+        "osc" => Ok(To::osc(String::new())),
+        "midi" => Ok(To::midi()),
+        "dmx" => Ok(To::dmx()),
+        k => Err(bad(format!("unknown 'to' '{k}' (osc, midi, dmx)"))),
+    }
+}
+
+fn sender_index(comp: &Composition, body: &J) -> Result<usize, ApiError> {
+    let n = num(body, "sender")?.ok_or_else(|| bad("'sender' is needed"))?;
+    let i = n as usize;
+    if n.fract() != 0.0 || n < 1.0 || i > comp.senders.len() {
+        return Err(missing(format!("no sender {n}")));
+    }
+    Ok(i - 1)
+}
+
+/// A whole number of `lo..=hi` under `key`.
+fn whole(body: &J, key: &str, lo: u16, hi: u16) -> Result<Option<u16>, ApiError> {
+    match num(body, key)? {
+        None => Ok(None),
+        Some(x) if x.fract() == 0.0 && (f64::from(lo)..=f64::from(hi)).contains(&x) => Ok(Some(x as u16)),
+        Some(_) => Err(bad(format!("'{key}' must be a whole number {lo}..{hi}"))),
+    }
+}
+
+fn flag(body: &J, key: &str) -> Result<Option<bool>, ApiError> {
+    match body.get(key) {
+        None | Some(J::Null) => Ok(None),
+        Some(v) => v
+            .as_bool()
+            .map(Some)
+            .ok_or_else(|| bad(format!("'{key}' must be true or false"))),
+    }
+}
+
+/// The sender keys of `body` onto `s`.
+fn sender_keys(s: &mut Sender, body: &J) -> Result<(), ApiError> {
+    if let Some(on) = flag(body, "enabled")? {
+        s.enabled = on;
+    }
+    let mut to = s.to.clone();
+    match &mut to {
+        To::Osc { address, host } => {
+            if let Some(a) = text(body, "osc_address")? {
+                *address = a.trim().to_owned();
+            }
+            if !address.starts_with('/') {
+                return Err(bad("'osc_address' is needed and starts with /"));
+            }
+            if let Some(h) = text(body, "host")? {
+                if !h.trim().is_empty() && send::parse_host(h).is_none() {
+                    return Err(bad("'host' must be ip:port, like 192.168.1.20:9000"));
+                }
+                *host = h.trim().to_owned();
+            }
+        }
+        To::Midi {
+            device,
+            message,
+            channel,
+            number,
+        } => {
+            if let Some(d) = text(body, "device")? {
+                *device = d.to_owned();
+            }
+            if let Some(m) = text(body, "message")? {
+                *message = by_name(&MidiMessage::ALL, "message", m)?;
+            }
+            if let Some(c) = whole(body, "channel", 1, 16)? {
+                *channel = c as u8 - 1;
+            }
+            if let Some(n) = whole(body, "number", 0, 127)? {
+                *number = n as u8;
+            }
+        }
+        To::Dmx {
+            protocol,
+            ip,
+            universe,
+            channel,
+            fine,
+        } => {
+            if let Some(p) = text(body, "protocol")? {
+                *protocol = match norm(p).as_str() {
+                    "artnet" | "art-net" => Protocol::ArtNet,
+                    "sacn" => Protocol::Sacn,
+                    _ => return Err(bad(format!("unknown protocol '{p}' (art-net, sacn)"))),
+                };
+            }
+            if let Some(a) = text(body, "ip")? {
+                let a = a.trim();
+                if a.parse::<std::net::Ipv4Addr>().is_err() && !(a.is_empty() && *protocol == Protocol::Sacn) {
+                    return Err(bad("'ip' must be an IPv4 address (sACN: \"\" = multicast)"));
+                }
+                *ip = a.to_owned();
+            }
+            if let Some(u) = whole(body, "universe", 0, 63999)? {
+                *universe = u;
+            }
+            if let Some(c) = whole(body, "channel", 1, UNIVERSE as u16)? {
+                *channel = c;
+            }
+            if let Some(f) = flag(body, "fine")? {
+                *fine = f;
+            }
+        }
+    }
+    s.set_to(to);
+    if let Some(r) = body.get("range").filter(|r| !r.is_null()) {
+        let r: [f64; 2] = serde_json::from_value(r.clone()).map_err(|_| bad("'range' must be [lo, hi]"))?;
+        let ok = |v: f64| v.is_finite() && s.to.max().is_none_or(|m| (0.0..=m).contains(&v));
+        if !r.iter().all(|v| ok(*v)) {
+            return Err(bad(format!(
+                "'range' must stay within 0..{}",
+                s.to.max().unwrap_or_default()
+            )));
+        }
+        [s.lo, s.hi] = r;
+    }
+    Ok(())
+}
+
 fn unbind(comp: &mut Composition, sel: &Selection, body: &J) -> Result<J, ApiError> {
     let address = need(body, "address")?;
     let signal = text(body, "signal")?.map(|n| find(&comp.signals, n)).transpose()?;
@@ -970,6 +1189,65 @@ mod tests {
 
     fn err(c: &mut Composition, path: &str, body: J) -> ApiError {
         edit(c, &Selection::default(), path, &body).unwrap_err()
+    }
+
+    #[test]
+    fn senders() {
+        let mut c = Composition::new("T", 2, 1);
+        ok(&mut c, "add", json!({ "type": "value", "name": "Fader" }));
+        let r = ok(
+            &mut c,
+            "send",
+            json!({ "signal": "fader", "to": "midi", "message": "note", "channel": 10, "number": 36, "range": [0, 100] }),
+        );
+        assert_eq!(r["sender"], 1);
+        ok(
+            &mut c,
+            "send",
+            json!({ "address": "/composition/layers/1/master", "to": "dmx", "ip": "10.0.0.9", "channel": 7 }),
+        );
+        let v = senders_view(&c);
+        assert_eq!(
+            (&v[0]["signal"], &v[0]["message"], &v[0]["channel"]),
+            (&json!("Fader"), &json!("note"), &json!(10))
+        );
+        assert_eq!(v[1]["address"], "/composition/layers/1/master");
+        assert_eq!(v[1]["range"], json!([0.0, 255.0]));
+        // Saved with the composition.
+        let j = serde_json::to_string(&c).unwrap();
+        assert_eq!(serde_json::from_str::<Composition>(&j).unwrap().senders, c.senders);
+        // 16 bit scales the range along; another kind starts fresh.
+        ok(&mut c, "set_sender", json!({ "sender": 2, "fine": true }));
+        assert_eq!(c.senders[1].hi, 65535.0);
+        ok(
+            &mut c,
+            "set_sender",
+            json!({ "sender": 2, "to": "osc", "osc_address": "/light", "host": "10.0.0.9:9000" }),
+        );
+        assert_eq!((c.senders[1].to.name(), c.senders[1].hi), ("OSC", 1.0));
+        let before = c.clone();
+        for (path, body) in [
+            ("send", json!({ "to": "osc", "osc_address": "/a" })),
+            ("send", json!({ "signal": "fader", "to": "osc" })),
+            (
+                "send",
+                json!({ "signal": "fader", "to": "osc", "osc_address": "/a", "host": "example.com:1" }),
+            ),
+            ("send", json!({ "signal": "fader", "to": "midi", "channel": 17 })),
+            ("send", json!({ "signal": "fader", "to": "midi", "range": [0, 200] })),
+            ("send", json!({ "signal": "fader", "to": "dmx", "ip": "" })),
+            (
+                "send",
+                json!({ "address": "/composition/layers/1/bypassed", "to": "midi" }),
+            ),
+            ("set_sender", json!({ "sender": 3 })),
+            ("unsend", json!({ "sender": 0 })),
+        ] {
+            err(&mut c, path, body);
+        }
+        assert_eq!(c, before, "refused edits change nothing");
+        ok(&mut c, "unsend", json!({ "sender": 1 }));
+        assert_eq!(c.senders.len(), 1);
     }
 
     #[test]

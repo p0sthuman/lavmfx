@@ -338,8 +338,35 @@ pub struct MidiState {
     /// Last feedback value per shortcut index.
     sent: HashMap<usize, u8>,
     last_feedback: Option<Instant>,
+    /// Outputs the lamps and motor faders of mapped controls are sent to
+    /// (ticked in Preferences; senders may have opened others).
+    feedback: Vec<String>,
     /// Last message, for the Preferences page ("Last: CC7 ch1 = 64").
     pub last: String,
+}
+
+impl MidiState {
+    /// Send to the output `device`, or to every one of `ticked` when empty.
+    pub fn send(&mut self, device: &str, ticked: &[String], msg: &MidiMsg) -> Result<(), String> {
+        let out = self.outputs.as_mut();
+        let open = out.as_ref().map(|o| o.names()).unwrap_or_default();
+        let to: Vec<&str> = if device.is_empty() {
+            open.iter().filter(|n| ticked.contains(n)).map(String::as_str).collect()
+        } else {
+            open.iter().filter(|n| *n == device).map(String::as_str).collect()
+        };
+        let Some(out) = out.filter(|_| !to.is_empty()) else {
+            return Err(if device.is_empty() {
+                "No MIDI output is ticked in Preferences › MIDI: pick a device here".into()
+            } else {
+                format!("{device} isn't connected")
+            });
+        };
+        for d in to {
+            out.send(Some(d), msg);
+        }
+        Ok(())
+    }
 }
 
 impl LavmfxApp {
@@ -372,12 +399,13 @@ impl LavmfxApp {
             .filter(|n| !self.prefs.midi_devices.disabled_inputs.contains(n))
             .cloned()
             .collect();
+        let sent_to = super::senders::midi_devices(&self.comp.senders);
         let want_out: Vec<String> = self
             .midi
             .ports
             .1
             .iter()
-            .filter(|n| self.prefs.midi_devices.outputs.contains(n))
+            .filter(|n| self.prefs.midi_devices.outputs.contains(n) || sent_to.contains(n))
             .cloned()
             .collect();
         let want = (want_in, want_out);
@@ -387,6 +415,7 @@ impl LavmfxApp {
                 .ok();
             self.midi.outputs = MidiOutputs::open(&want.1).map_err(|e| log::warn!("MIDI: {e}")).ok();
             self.midi.sent.clear();
+            self.midi.feedback.clear();
             log::info!("MIDI in: {:?}, out: {:?}", want.0, want.1);
             self.midi.opened = Some(want);
         }
@@ -408,6 +437,9 @@ impl LavmfxApp {
                 (m.msg.value * 127.0).round()
             );
             self.ctl_mon.note("MIDI", self.midi.last.clone());
+            if self.sender_learn(&m) {
+                continue;
+            }
             if self
                 .learn
                 .as_ref()
@@ -474,7 +506,14 @@ impl LavmfxApp {
     /// Mapped controls get their value back (LEDs, motor faders): params as
     /// CC value / note velocity, clip `connect` as 127 while playing.
     fn midi_feedback(&mut self) {
-        if self.midi.outputs.is_none() || self.midi.last_feedback.is_some_and(|t| t.elapsed().as_millis() < 33) {
+        if self.midi.feedback != self.prefs.midi_devices.outputs {
+            self.midi.feedback = self.prefs.midi_devices.outputs.clone();
+            self.midi.sent.clear();
+        }
+        if self.midi.outputs.is_none()
+            || self.midi.feedback.is_empty()
+            || self.midi.last_feedback.is_some_and(|t| t.elapsed().as_millis() < 33)
+        {
             return;
         }
         self.midi.last_feedback = Some(Instant::now());
@@ -509,8 +548,25 @@ impl LavmfxApp {
                             .is_some_and(|p| p.slot.deck == deck && p.slot.col + 1 == c);
                         if on { 1.0 } else { 0.0 }
                     }
+                    // A column while it's the one launched last.
+                    ["", "composition", "columns", c] => {
+                        let on = c
+                            .parse::<usize>()
+                            .is_ok_and(|c| self.launched_column == Some((deck, c.wrapping_sub(1))));
+                        if on { 1.0 } else { 0.0 }
+                    }
                     _ => continue,
                 }
+            } else if let Some(rest) = s.address.strip_suffix("/select") {
+                // The shown deck, the selected layer.
+                let parts: Vec<&str> = rest.split('/').collect();
+                let now = match parts.as_slice() {
+                    ["", "composition", "decks", n] => n.parse().ok().zip(Some(deck)),
+                    ["", "composition", "layers", n] => n.parse().ok().zip(self.selected_layer),
+                    _ => continue,
+                };
+                let on = now.is_some_and(|(n, cur): (usize, usize)| n == cur + 1);
+                if on { 1.0 } else { 0.0 }
             } else {
                 match control::read(&mut self.comp, &sel, &s.address) {
                     Some(Value::Float(f)) => f,
@@ -534,11 +590,14 @@ impl LavmfxApp {
             }
         }
         let Some(o) = self.midi.outputs.as_mut() else { return };
-        let names = o.names();
+        let mut names = o.names();
+        names.retain(|n| self.midi.feedback.contains(n));
         for (i, dev, msg, b) in out {
             // Same-named output if open (most controllers), else all.
             let to = dev.filter(|d| names.contains(d));
-            o.send(to.as_deref(), &msg);
+            for n in names.iter().filter(|n| to.as_ref().is_none_or(|d| d == *n)) {
+                o.send(Some(n), &msg);
+            }
             self.midi.sent.insert(i, b);
         }
     }
@@ -745,6 +804,8 @@ impl LavmfxApp {
     }
 
     pub(super) fn save_shortcuts(&mut self) {
+        // The feedback values are kept by index: send them all again.
+        self.midi.sent.clear();
         if let Err(e) = self.shortcuts.save() {
             self.status = format!("Can't save shortcuts: {e}");
         }

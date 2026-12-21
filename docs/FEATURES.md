@@ -205,13 +205,16 @@ Status words used below:
   where the fader stands, it can wait to be picked up (Pickup) or move along
   until the two meet (Fade) instead of jumping. For all mappings, or one by
   one in the learn windows. *new*
+- **Senders** (View › Panels): send any signal or slider out as OSC, a MIDI
+  CC, note or pitch bend, or a DMX channel (Art-Net / sACN, 8 or 16 bit), each
+  with its own range. MIDI senders can learn their control. *new*
 - OSC input and output. **OSC 1.0 address wildcards** (`*`, `?`, `[a-z]`,
   `{a,b}`) let one message reach many targets, as one undo step. *new*
 - **OSC Query**: the parameter tree is served on the webserver port, so OSC
   Query clients can list and move parameters. It can optionally be announced
   on the network over mDNS (off by default). *new*
 - **Control Monitor** (View › Panels): incoming OSC, MIDI, DMX and game
-  controller messages as they arrive; every key, MIDI, DMX and pad shortcut
+  controller messages as they arrive, and what senders send; every key, MIDI, DMX and pad shortcut
   and every signal link in one list, each with a remove button; and every
   OSC / REST address, searchable, click to copy. *new*
 - A REST API with the JSON shape VJ controllers already use. *stable*

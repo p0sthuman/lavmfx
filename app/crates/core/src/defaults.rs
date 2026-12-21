@@ -246,6 +246,7 @@ impl Composition {
             cuelist: Default::default(),
             signals: Default::default(),
             signal_links: Vec::new(),
+            senders: Vec::new(),
             timeline: Default::default(),
             bins: Vec::new(),
             dmx: Vec::new(),

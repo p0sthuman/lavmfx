@@ -31,7 +31,8 @@
 //! | POST | `timeline/render` | | `{"rendering": true}`; progress in `GET timeline` › `rendering` |
 //! | POST | `timeline/<edit>` | see `lavmfx_core::timeline_api` | `{"track"}`, `{"id"}`, … |
 //! | GET  | `signals` | | the signal bus: name, type, value / formula, output, error, address |
-//! | POST | `signals/<edit>` | see `lavmfx_core::signal::api` (add, remove, set, bind, unbind) | `{"name"}`, `{"inputs"}` |
+//! | POST | `signals/<edit>` | see `lavmfx_core::signal::api` (add, remove, set, bind, unbind, export, import, send, set_sender, unsend) | `{"name"}`, `{"inputs"}`, `{"sender"}` |
+//! | GET  | `senders` | | what's sent out: signal or parameter, destination, range |
 //! | GET  | `bins` | | the Media Bins: settings, pages, clips per slot (`null` = an empty slot), playing |
 //! | POST | `bins/add_files` | `{"bin", "page"?, "files"}` | `{"page", "slots", "skipped"}`; files that can't be read are skipped |
 //! | POST | `bins/<edit>` | see `lavmfx_core::bin_api` (new, remove, set, add_page, remove_page, copy_clip, remove_clips, close_gaps) | `{"bin"}`, `{"page"}`, … |
@@ -317,6 +318,7 @@ impl LavmfxApp {
                 }
             }
             ("GET", "signals") => r.json(&lavmfx_core::signal::api::view(&self.comp.signals)),
+            ("GET", "senders") => r.json(&lavmfx_core::signal::api::senders_view(&self.comp)),
             ("POST", p) if p.starts_with("signals/") => {
                 let sel = self.control_selection();
                 match lavmfx_core::signal::api::edit(&mut self.comp, &sel, &p["signals/".len()..], &body) {

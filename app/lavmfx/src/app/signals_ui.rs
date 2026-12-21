@@ -527,6 +527,14 @@ pub fn inputs_menu(ui: &mut egui::Ui, p: &mut lavmfx_core::RangeParam) {
         ui.ctx().data_mut(|d| d.insert_temp(loop_request_id(), LoopRequest(id)));
         ui.close();
     }
+    if ui
+        .button("    Send out…")
+        .on_hover_text("Send this parameter to another app, a controller or lights (OSC, MIDI, DMX)")
+        .clicked()
+    {
+        super::senders::request(ui.ctx(), p.id);
+        ui.close();
+    }
     if list.is_empty() {
         ui.label(
             RichText::new("No signals yet: add some in View › Panels › Signals")
@@ -1203,6 +1211,8 @@ impl LavmfxApp {
         };
         let mut track_edit = None;
         let mut open_panel = false;
+        let mut send_out = false;
+        let sends = snapshot.output(id).is_some();
         let Some(node) = self.comp.signals.node_mut(id) else {
             return;
         };
@@ -1211,12 +1221,21 @@ impl LavmfxApp {
             ui.spacing_mut().item_spacing.x = 4.0;
             // The control address: in the hovers and the right-click menus
             // (Control Monitor › Addresses lists them all).
-            let with_address = |r: egui::Response, what: String| {
+            let mut with_address = |r: egui::Response, what: String| {
                 let Some(a) = &address else {
                     return r.on_hover_text(what);
                 };
                 let r = r.on_hover_text(format!("{what}\nOSC / REST: {a} (right-click: copy)"));
                 r.context_menu(|ui| {
+                    if sends
+                        && ui
+                            .button("Send out…")
+                            .on_hover_text("As OSC, MIDI or DMX (Senders)")
+                            .clicked()
+                    {
+                        send_out = true;
+                        ui.close();
+                    }
                     if ui.button("Copy OSC address").on_hover_text(a).clicked() {
                         ui.ctx().copy_text(a.clone());
                         ui.close();
@@ -1286,6 +1305,9 @@ impl LavmfxApp {
         }
         if let Some(e) = node.error() {
             ui.add(egui::Label::new(RichText::new(e).small().color(pal.danger)).wrap());
+        }
+        if send_out {
+            self.add_sender(lavmfx_core::signal::send::From::Signal { id });
         }
         if open_panel {
             self.show_surface(id, false);

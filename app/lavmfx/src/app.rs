@@ -33,6 +33,7 @@ pub(crate) mod prof;
 mod remote;
 mod schedule;
 mod screens_ui;
+mod senders;
 mod shortcuts;
 mod signals_ui;
 mod smpte;
@@ -263,6 +264,7 @@ pub struct LavmfxApp {
     dmx_in: shortcuts::DmxInState,
     gamepad: shortcuts::GamepadState,
     takeover: takeover::TakeoverState,
+    senders: senders::SendersState,
     lasers: laser::Lasers,
     /// Show cues: armed cue, running fade.
     cue_state: cues_ui::CueState,
@@ -459,6 +461,7 @@ impl LavmfxApp {
             dmx_in: Default::default(),
             gamepad: Default::default(),
             takeover: Default::default(),
+            senders: Default::default(),
             lasers: Default::default(),
             cue_state: Default::default(),
             tl_run: Default::default(),
@@ -690,6 +693,9 @@ impl LavmfxApp {
                             app.selected_layer = Some(0);
                             app.debug_takeover();
                         }
+                        // `=senders`: the Senders panel with one of each kind (OSC off, MIDI
+                        // to no output, DMX to this computer).
+                        Ok("senders") => app.debug_senders(),
                         // `=layers`: the Layer panel plus a second one pinned to layer 2.
                         Ok("layers") => {
                             dock::focus_tab(&mut app.dock, dock::Tab::Layer);
@@ -5695,7 +5701,9 @@ impl eframe::App for LavmfxApp {
             params: &self.tapped,
         });
         self.tick_signal_links();
-        let taps = lavmfx_core::signal::Taps::new(self.comp.signals.param_sources());
+        let mut wanted = self.comp.signals.param_sources();
+        wanted.extend(self.sent_params());
+        let taps = lavmfx_core::signal::Taps::new(wanted);
         self.comp.drive(&lavmfx_core::drive::DriveFrame {
             dt: self.last_dt,
             beats: self.clock.beats(),
@@ -5711,6 +5719,8 @@ impl eframe::App for LavmfxApp {
         });
         self.tapped = taps.into_values();
         prof::mark("drive");
+        self.tick_senders();
+        prof::mark("senders");
         self.tick_playback();
         self.tick_cue_seek();
         self.tick_autopilot();
@@ -5809,6 +5819,7 @@ impl eframe::App for LavmfxApp {
         egui::CentralPanel::no_frame().show(ui, |ui| dock::show(self, ui));
         self.signal_drop(&ctx);
         self.loop_parameter_request(&ctx);
+        self.send_request(&ctx);
         self.signal_link_edits(&ctx);
         self.colour_seq_request(&ctx);
         prof::mark("dock panels");
