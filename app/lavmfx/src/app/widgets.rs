@@ -364,6 +364,38 @@ pub enum Wheel {
     Log { smallest: f64 },
 }
 
+impl Wheel {
+    /// Where `v` sits along a `min..max` slider, 0..1 (log like the wheel steps).
+    fn to_t(self, v: f64, min: f64, max: f64) -> f64 {
+        match self {
+            Wheel::Linear => ((v - min) / (max - min).max(1e-12)).clamp(0.0, 1.0),
+            Wheel::Log { smallest } => {
+                let lo = min.max(smallest);
+                if v < lo {
+                    0.0
+                } else {
+                    ((v / lo).ln() / (max / lo).ln()).clamp(0.0, 1.0)
+                }
+            }
+        }
+    }
+
+    /// The value at `t` (0..1) along a `min..max` slider.
+    fn value_at(self, t: f64, min: f64, max: f64) -> f64 {
+        match self {
+            Wheel::Linear => min + t * (max - min),
+            Wheel::Log { smallest } => {
+                let lo = min.max(smallest);
+                if t <= 0.0 {
+                    min
+                } else {
+                    lo * (t * (max / lo).ln()).exp()
+                }
+            }
+        }
+    }
+}
+
 /// Fraction of the range one wheel notch moves; Shift = fine.
 const WHEEL_STEP: f64 = 0.04;
 const WHEEL_FINE: f64 = 0.004;
@@ -449,29 +481,8 @@ fn slider_impl(
 ) -> egui::Response {
     let (min, max) = (*range.start(), *range.end());
     let (rect, mut r) = ui.allocate_exact_size(size, egui::Sense::click_and_drag());
-    // Value <-> 0..1 along the slider (log ranges like the wheel steps).
-    let to_t = |v: f64| match wheel {
-        Wheel::Linear => ((v - min) / (max - min).max(1e-12)).clamp(0.0, 1.0),
-        Wheel::Log { smallest } => {
-            let lo = min.max(smallest);
-            if v < lo {
-                0.0
-            } else {
-                ((v / lo).ln() / (max / lo).ln()).clamp(0.0, 1.0)
-            }
-        }
-    };
-    let from_t = |t: f64| match wheel {
-        Wheel::Linear => min + t * (max - min),
-        Wheel::Log { smallest } => {
-            let lo = min.max(smallest);
-            if t <= 0.0 {
-                min
-            } else {
-                lo * (t * (max / lo).ln()).exp()
-            }
-        }
-    };
+    let to_t = |v: f64| wheel.to_t(v, min, max);
+    let from_t = |t: f64| wheel.value_at(t, min, max);
     wheel_zone(ui, rect);
     // Drag = relative (no jump to the pointer; Shift = fine), like the drive's
     // range handles. Sub-pixel progress is kept in temp memory.
@@ -1438,14 +1449,8 @@ pub fn param_row(ui: &mut egui::Ui, label: &str, p: &mut lavmfx_core::RangeParam
         } else {
             ui.spacing_mut().slider_width = w;
             let mut v = p.value.clamp(lo, hi);
-            let r = wheel_slider_line(
-                ui,
-                &mut v,
-                lo..=hi,
-                opts.wheel.unwrap_or(Wheel::Linear),
-                false,
-                opts.line,
-            );
+            let wheel = opts.wheel.unwrap_or(Wheel::Linear);
+            let r = wheel_slider_line(ui, &mut v, lo..=hi, wheel, false, opts.line);
             if r.changed() && !driven {
                 p.set(v);
             }
@@ -1454,9 +1459,10 @@ pub fn param_row(ui: &mut egui::Ui, label: &str, p: &mut lavmfx_core::RangeParam
             if driven {
                 let units = p.clone();
                 if let Some(d) = p.drive.as_mut() {
-                    range_handles(ui, r.rect, (lo, hi), d, &units);
+                    range_handles(ui, r.rect, (lo, hi), wheel, d, &units);
                 }
             }
+            super::signals_ui::range_handles(ui, r.rect, (lo, hi), wheel, p);
         }
         if reset
             && !driven
@@ -1579,89 +1585,170 @@ fn drive_menu(ui: &mut egui::Ui, p: &mut lavmfx_core::RangeParam) {
     });
 }
 
+/// Which end of a range a [`range_handle`] moves.
+#[derive(Clone, Copy, PartialEq)]
+pub enum End {
+    Low,
+    High,
+}
+
+/// The slider a [`range_handle`] sits on.
+pub struct HandleRail<'a> {
+    pub rect: egui::Rect,
+    /// Values at the slider's ends.
+    pub span: (f64, f64),
+    pub wheel: Wheel,
+    /// Above the value line (signal inputs) or below it (animation), so a
+    /// parameter with both can show both pairs.
+    pub top: bool,
+    /// The parameter, for its units.
+    pub units: &'a lavmfx_core::RangeParam,
+}
+
+impl HandleRail<'_> {
+    fn x_of(&self, v: f64) -> f32 {
+        let t = self.wheel.to_t(v, self.span.0, self.span.1) as f32;
+        self.rect.left() + t * self.rect.width()
+    }
+}
+
+/// A small triangle on a slider's edge for one end of a range: drag it, or
+/// click it to type a value within `limits`. Returns the new value when it
+/// moved. `label` is the popup's label and the hover text.
+pub fn range_handle(
+    ui: &mut egui::Ui,
+    rail: &HandleRail,
+    id: egui::Id,
+    end: End,
+    value: f64,
+    limits: (f64, f64),
+    label: (&str, &str),
+) -> Option<f64> {
+    let (rect, (lo, hi)) = (rail.rect, rail.span);
+    let x = rail.x_of(value);
+    // `dir` points from the slider's edge to its middle.
+    let (y, dir) = if rail.top {
+        (rect.top(), 1.0)
+    } else {
+        (rect.bottom(), -1.0)
+    };
+    let hit = egui::Rect::from_center_size(egui::pos2(x, y + 3.0 * dir), vec2(10.0, 9.0));
+    let r = ui.interact(hit, id, egui::Sense::click_and_drag());
+    let mut v = value;
+    // A drag is only recognised after a few pixels: count those too, so the
+    // handle stays under the pointer.
+    let dx = if r.drag_started() {
+        r.total_drag_delta().unwrap_or_default().x
+    } else {
+        r.drag_delta().x
+    };
+    if r.dragged() && dx != 0.0 {
+        let t = rail.wheel.to_t(v, lo, hi) + (dx / rect.width().max(1.0)) as f64;
+        v = rail.wheel.value_at(t.clamp(0.0, 1.0), lo, hi).clamp(lo, hi);
+    }
+    // The caller may store the value rounded differently (a fraction of the
+    // range): the box keeps the typed number, or it would drop the text.
+    let typed = id.with("typed");
+    let eps = (rail.units.max - rail.units.min).abs() * 1e-9;
+    let mut shown = ui
+        .data(|d| d.get_temp::<f64>(typed))
+        .filter(|t| (t - v).abs() <= eps)
+        .unwrap_or(v);
+    if handle_value_popup(&r, id, label.0, &mut shown, limits, rail.units) {
+        ui.data_mut(|d| d.insert_temp(typed, shown));
+        v = shown;
+    }
+    let col = if r.hovered() || r.dragged() {
+        super::theme::cur().text_strong
+    } else {
+        super::theme::cur().accent
+    };
+    // Low points down, high points up, so the two can be told apart.
+    let s = 4.0;
+    let inner = y + 6.0 * dir;
+    let (upper, lower) = (y.min(inner), y.max(inner));
+    let (base, tip) = match end {
+        End::Low => (upper, lower),
+        End::High => (lower, upper),
+    };
+    let pts = vec![egui::pos2(x - s, base), egui::pos2(x + s, base), egui::pos2(x, tip)];
+    ui.painter()
+        .add(egui::Shape::convex_polygon(pts, col, egui::Stroke::NONE));
+    r.on_hover_text(label.1);
+    (v != value).then_some(v)
+}
+
 /// Draggable from/to triangles under a driven param's slider.
 fn range_handles(
     ui: &mut egui::Ui,
     rect: egui::Rect,
-    (lo, hi): (f64, f64),
+    span: (f64, f64),
+    wheel: Wheel,
     d: &mut lavmfx_core::drive::Drive,
     units: &lavmfx_core::RangeParam,
 ) {
-    let pid = units.id;
-    let span = (hi - lo).max(1e-9);
-    let x_of = |v: f64| rect.left() + ((v - lo) / span).clamp(0.0, 1.0) as f32 * rect.width();
-    let y = rect.bottom();
-    for (which, up) in [(0, false), (1, true)] {
-        let v = if which == 0 { d.from } else { d.to };
-        let x = x_of(v);
-        let hit = egui::Rect::from_center_size(egui::pos2(x, y - 3.0), vec2(10.0, 9.0));
-        let id = ui.make_persistent_id(("drive-handle", pid, which));
-        let r = ui.interact(hit, id, egui::Sense::click_and_drag());
-        if r.dragged() {
-            let nv = (v + r.drag_delta().x as f64 / rect.width() as f64 * span).clamp(lo, hi);
-            if which == 0 {
-                d.from = nv;
-            } else {
-                d.to = nv;
-            }
+    let rail = HandleRail {
+        rect,
+        span,
+        wheel,
+        top: false,
+        units,
+    };
+    let limits = (units.min, units.max);
+    for (which, end, label) in [
+        (0, End::Low, ("From", "Range start (phase 0)")),
+        (1, End::High, ("To", "Range end (phase 1)")),
+    ] {
+        let id = ui.make_persistent_id(("drive-handle", units.id, which));
+        let target = if end == End::Low { &mut d.from } else { &mut d.to };
+        if let Some(v) = range_handle(ui, &rail, id, end, *target, limits, label) {
+            *target = v;
         }
-        // Click (no drag): type the value.
-        let target = if which == 0 { &mut d.from } else { &mut d.to };
-        handle_value_popup(&r, id, which == 0, target, units);
-        let col = if r.hovered() || r.dragged() {
-            super::theme::cur().text_strong
-        } else {
-            super::theme::cur().accent
-        };
-        // "from" points right (▶ base on the left), "to" points left.
-        let s = 4.0;
-        let pts = if up {
-            vec![egui::pos2(x, y - 6.0), egui::pos2(x - s, y), egui::pos2(x + s, y)]
-        } else {
-            vec![egui::pos2(x - s, y - 6.0), egui::pos2(x + s, y - 6.0), egui::pos2(x, y)]
-        };
-        ui.painter()
-            .add(egui::Shape::convex_polygon(pts, col, egui::Stroke::NONE));
-        r.on_hover_text(if which == 0 {
-            "Range start (phase 0)"
-        } else {
-            "Range end (phase 1)"
-        });
     }
     // Phase marker.
-    let x = x_of(d.value());
+    let x = rail.x_of(d.value());
     ui.painter().line_segment(
         [egui::pos2(x, rect.top() + 2.0), egui::pos2(x, rect.bottom() - 2.0)],
         (1.5, super::theme::cur().accent),
     );
 }
 
+/// A number box showing and reading `v` in `p`'s units ("50 %", "-90 °").
+pub fn unit_value<'a>(v: &'a mut f64, p: &lavmfx_core::RangeParam) -> egui::DragValue<'a> {
+    let (shown, parse) = (p.clone(), p.clone());
+    egui::DragValue::new(v)
+        .range(p.min..=p.max)
+        .speed(((p.max - p.min) / 300.0).clamp(1e-4, 1.0))
+        .custom_formatter(move |x, _| {
+            let mut q = shown.clone();
+            q.value = x;
+            fmt_value(&q)
+        })
+        .custom_parser(move |t| parse_value(&parse, t))
+}
+
 /// Popup with a value field for a range handle, opened by clicking it.
-/// Enter, Esc or a click outside closes it.
-fn handle_value_popup(r: &egui::Response, id: egui::Id, from: bool, v: &mut f64, units: &lavmfx_core::RangeParam) {
-    let open_cmd = r.clicked().then_some(egui::SetOpenCommand::Bool(true));
+/// Enter, Esc or a click outside closes it. True when the value changed.
+fn handle_value_popup(
+    r: &egui::Response,
+    id: egui::Id,
+    label: &str,
+    v: &mut f64,
+    limits: (f64, f64),
+    units: &lavmfx_core::RangeParam,
+) -> bool {
+    let mut changed = false;
     let first = r.clicked();
+    let open_cmd = first.then_some(egui::SetOpenCommand::Bool(true));
     egui::Popup::from_response(r)
         .id(id.with("value"))
         .open_memory(open_cmd)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .show(|ui| {
             ui.horizontal(|ui| {
-                ui.label(if from { "From" } else { "To" });
-                let shown = units.clone();
-                let parse = units.clone();
-                let f = ui.add_sized(
-                    [80.0, 18.0],
-                    egui::DragValue::new(v)
-                        .range(units.min..=units.max)
-                        .speed(((units.max - units.min) / 300.0).clamp(1e-4, 1.0))
-                        .custom_formatter(move |x, _| {
-                            let mut q = shown.clone();
-                            q.value = x;
-                            fmt_value(&q)
-                        })
-                        .custom_parser(move |t| parse_value(&parse, t)),
-                );
+                ui.label(label);
+                let f = ui.add_sized([80.0, 18.0], unit_value(v, units).range(limits.0..=limits.1));
+                changed = f.changed();
                 if first {
                     // Straight into typing.
                     f.request_focus();
@@ -1671,6 +1758,7 @@ fn handle_value_popup(r: &egui::Response, id: egui::Id, from: bool, v: &mut f64,
                 }
             });
         });
+    changed
 }
 
 /// Settings of the active source, under the param row.

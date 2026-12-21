@@ -94,8 +94,9 @@ Status words used below:
   parameters follow. Drag a signal onto any parameter row to bind it. A
   parameter can follow several signals: the one that moved last wins (your
   own slider, MIDI or OSC move counts too), or they add, multiply, or take
-  the max / min. Each input has invert, range, steps, smoothing, a dead
-  band, a curve and a formula. Saved with the composition. *new*
+  the max / min. Each input has a min and max in the parameter's own units
+  (on its row, or as two handles on the slider), invert, steps, smoothing,
+  a dead band, a curve and a formula. Saved with the composition. *new*
 - **LFO signals**: sine, triangle, saw, square, random, smooth random or a
   drawn curve, over beats (on the clock's grid) or seconds; loop, bounce or
   once with a Restart button; length, phase and width are parameters (OSC,

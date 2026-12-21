@@ -215,7 +215,8 @@ pub struct Transform {
     /// Quantise 0..1 to this many levels (0 or 1 = off).
     #[serde(default)]
     pub steps: u32,
-    /// Part of the parameter's range the signal's 0..1 covers.
+    /// Part of the parameter's range the signal's 0..1 covers. A range other
+    /// than the full one is also a limit: signals outside 0..1 stop at it.
     #[serde(default)]
     pub lo: f64,
     #[serde(default = "one")]
@@ -261,6 +262,12 @@ impl PartialEq for Compiled {
     }
 }
 
+/// `v` as 0..1 of `min..max`; `None` when the range is empty.
+fn fraction(v: f64, min: f64, max: f64) -> Option<f64> {
+    let u = (v - min) / (max - min);
+    u.is_finite().then(|| u.clamp(0.0, 1.0))
+}
+
 impl Transform {
     /// Can `formula` be used here? Binding formulas work in parameter units
     /// and can't read other signals (make a Formula signal for that).
@@ -271,6 +278,39 @@ impl Transform {
                 "'{r}': an input's formula can't read signals (use $VAL, $MIN, $MAX), make a Formula signal for that"
             )),
             None => Ok(()),
+        }
+    }
+
+    /// Covers something else than the parameter's full range.
+    pub fn has_range(&self) -> bool {
+        (self.lo, self.hi) != (0.0, 1.0)
+    }
+
+    /// Where the signal's 0 and 1 land, in the units of a `min..max` parameter.
+    pub fn range_in(&self, min: f64, max: f64) -> (f64, f64) {
+        let at = |u: f64| min + u * (max - min);
+        (at(self.lo), at(self.hi))
+    }
+
+    /// Put the signal's 0 at `v` (parameter units, kept inside `min..max`).
+    /// Moving it past the upper end takes that along.
+    pub fn set_low(&mut self, v: f64, min: f64, max: f64) {
+        if let Some(u) = fraction(v, min, max) {
+            // A range saved upside down stays that way.
+            if self.lo <= self.hi {
+                self.hi = self.hi.max(u);
+            }
+            self.lo = u;
+        }
+    }
+
+    /// Put the signal's 1 at `v`, like [`Self::set_low`].
+    pub fn set_high(&mut self, v: f64, min: f64, max: f64) {
+        if let Some(u) = fraction(v, min, max) {
+            if self.lo <= self.hi {
+                self.lo = self.lo.min(u);
+            }
+            self.hi = u;
         }
     }
 
@@ -286,6 +326,9 @@ impl Transform {
         if self.steps >= 2 {
             let n = (self.steps - 1) as f64;
             u = (u.clamp(0.0, 1.0) * n).round() / n;
+        }
+        if self.has_range() {
+            u = u.clamp(0.0, 1.0);
         }
         let u = self.lo + u * (self.hi - self.lo);
         let mut v = min + u * (max - min);
@@ -534,6 +577,51 @@ mod tests {
         assert_eq!(r.frame(0.016), 100.0, "40 + 50 + 10, clamped");
         r.set(a, 0.0);
         assert_eq!(r.frame(0.016), 50.0, "not 100 + 10: the base is still 40");
+    }
+
+    #[test]
+    fn range_in_parameter_units() {
+        // Like Scale: 0..1000.
+        let mut t = Transform::default();
+        assert_eq!(t.range_in(0.0, 1000.0), (0.0, 1000.0));
+        t.set_low(50.0, 0.0, 1000.0);
+        t.set_high(200.0, 0.0, 1000.0);
+        assert_eq!((t.lo, t.hi), (0.05, 0.2));
+        assert_eq!(t.range_in(0.0, 1000.0), (50.0, 200.0));
+        // One end pushes the other, and both stay inside the parameter.
+        t.set_low(500.0, 0.0, 1000.0);
+        assert_eq!(t.range_in(0.0, 1000.0), (500.0, 500.0));
+        t.set_high(-20.0, 0.0, 1000.0);
+        assert_eq!((t.lo, t.hi), (0.0, 0.0));
+        // A parameter that starts below 0.
+        t.set_high(45.0, -180.0, 180.0);
+        assert_eq!(t.range_in(-180.0, 180.0), (-180.0, 45.0));
+        // Saved upside down: an end moves alone.
+        let mut down = Transform {
+            lo: 0.8,
+            hi: 0.2,
+            ..Transform::default()
+        };
+        down.set_low(90.0, 0.0, 100.0);
+        assert_eq!((down.lo, down.hi), (0.9, 0.2));
+        // An empty parameter range changes nothing.
+        let before = down.clone();
+        down.set_high(5.0, 5.0, 5.0);
+        assert_eq!(down, before);
+    }
+
+    #[test]
+    fn a_set_range_is_a_limit() {
+        let mut r = Rig::new();
+        let id = r.bus.add(
+            &mut r.ids,
+            crate::signal::NodeKind::Expr {
+                formula: "$BEATS * 0 + 3".into(),
+            },
+        );
+        r.inputs().bind(id);
+        r.inputs().bindings[0].transform.set_high(20.0, 0.0, 100.0);
+        assert_eq!(r.frame(0.016), 20.0, "a formula's 3 stops at the max");
     }
 
     #[test]

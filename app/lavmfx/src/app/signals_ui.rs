@@ -11,13 +11,14 @@ use std::sync::Arc;
 
 use eframe::egui::{self, RichText, vec2};
 use lavmfx_core::Id;
-use lavmfx_core::signal::inputs::{Combine, Transform};
+use lavmfx_core::signal::inputs::{Combine, ParamInputs, Transform};
 use lavmfx_core::signal::lfo::{self, Lfo, LoopMode, Unit, Wave};
 use lavmfx_core::signal::links::{LinkMode, SignalLink};
 use lavmfx_core::signal::looper::{self, Looper, Quantise, Source as LoopSource, State as LoopState};
 use lavmfx_core::signal::seq::{self, Advance, Sequencer, TrackKind};
 use lavmfx_core::signal::{NodeKind, Signals};
 
+use super::widgets::End;
 use super::{LavmfxApp, theme, widgets};
 
 /// A signal being dragged from the Signals panel.
@@ -490,16 +491,101 @@ pub fn inputs_hover(p: &lavmfx_core::RangeParam) -> Option<String> {
     ))
 }
 
-/// One line per bound signal under a parameter row: name, meter, on / off,
-/// transform settings, remove.
+/// Which input the slider's range handles belong to, per parameter (runtime).
+fn range_of_id(p: Id) -> egui::Id {
+    egui::Id::unique(("lavmfx-signal-range", p))
+}
+
+/// Binding index whose range the slider shows: the one picked by its name or
+/// its Min / Max, else the first enabled one. Not the one that moved last:
+/// the handles would jump between inputs under the pointer.
+fn range_binding(ctx: &egui::Context, param: Id, inp: &ParamInputs) -> Option<usize> {
+    let picked = ctx.data(|d| d.get_temp::<Id>(range_of_id(param)));
+    let find = |id: Id| inp.bindings.iter().position(|b| b.enabled && b.signal == id);
+    picked
+        .and_then(find)
+        .or_else(|| inp.bindings.iter().position(|b| b.enabled))
+}
+
+/// Min / Max handles on a parameter's slider for the signal that moves it
+/// (`rect` = the slider, `span` = the values at its ends).
+pub fn range_handles(
+    ui: &mut egui::Ui,
+    rect: egui::Rect,
+    span: (f64, f64),
+    wheel: widgets::Wheel,
+    p: &mut lavmfx_core::RangeParam,
+) {
+    let Some(k) = p.inputs.as_ref().and_then(|i| range_binding(ui.ctx(), p.id, i)) else {
+        return;
+    };
+    let units = p.clone();
+    let (min, max) = (p.min, p.max);
+    let Some(b) = p.inputs.as_mut().and_then(|i| i.bindings.get_mut(k)) else {
+        return;
+    };
+    let name = registry(ui.ctx())
+        .iter()
+        .find(|s| s.id == b.signal)
+        .map_or("(deleted)".to_owned(), |s| s.name.clone());
+    let rail = widgets::HandleRail {
+        rect,
+        span,
+        wheel,
+        top: true,
+        units: &units,
+    };
+    for end in [End::Low, End::High] {
+        let id = ui.make_persistent_id(("signal-range", p.id, end == End::Low));
+        let (value, limits) = end_value(&b.transform, end, min, max);
+        let (label, hover) = match end {
+            End::Low => ("Min", format!("{name}: lowest value (drag, or click to type)")),
+            End::High => ("Max", format!("{name}: highest value (drag, or click to type)")),
+        };
+        if let Some(v) = widgets::range_handle(ui, &rail, id, end, value, limits, (label, &hover)) {
+            set_end(&mut b.transform, end, v, min, max);
+        }
+    }
+}
+
+/// One end of an input's range in the parameter's units, and the limits for
+/// typing it: the parameter's own and the other end (none of those for a
+/// range saved upside down).
+fn end_value(t: &Transform, end: End, min: f64, max: f64) -> (f64, (f64, f64)) {
+    let (lo, hi) = t.range_in(min, max);
+    let ordered = t.lo <= t.hi;
+    match end {
+        End::Low if ordered => (lo, (min, hi.clamp(min, max))),
+        End::High if ordered => (hi, (lo.clamp(min, max), max)),
+        End::Low => (lo, (min, max)),
+        End::High => (hi, (min, max)),
+    }
+}
+
+fn set_end(t: &mut Transform, end: End, v: f64, min: f64, max: f64) {
+    match end {
+        End::Low => t.set_low(v, min, max),
+        End::High => t.set_high(v, min, max),
+    }
+}
+
+/// Width of a Min / Max box on an input's row.
+const END_W: f32 = 46.0;
+
+/// One line per bound signal under a parameter row: name, min / max in the
+/// parameter's units, meter, on / off, transform settings, remove.
 pub fn inputs_rows(ui: &mut egui::Ui, p: &mut lavmfx_core::RangeParam) {
-    let Some(inp) = p.inputs.as_mut() else { return };
-    if inp.bindings.is_empty() {
+    if p.inputs.as_ref().is_none_or(|i| i.bindings.is_empty()) {
         return;
     }
+    let units = p.clone();
+    let Some(inp) = p.inputs.as_mut() else { return };
     let list = registry(ui.ctx());
     let pal = theme::pal(ui);
     let (min, max) = (p.min, p.max);
+    // Several inputs: the underlined name is the one with the slider's handles.
+    let shown = range_binding(ui.ctx(), p.id, inp).filter(|_| inp.bindings.len() > 1);
+    let mut pick = None;
     let pid = p.id;
     let active = inp.active();
     let combine = inp.combine;
@@ -519,17 +605,62 @@ pub fn inputs_rows(ui: &mut egui::Ui, p: &mut lavmfx_core::RangeParam) {
                 pal.text
             };
             ui.label(RichText::new("←").small().color(col));
-            ui.add_sized(
-                [90.0, 16.0],
-                egui::Label::new(RichText::new(&name).small().color(col)).truncate(),
-            )
-            .on_hover_text(if leads {
+            // The name and the meter share what the rest of the row leaves.
+            let speed = info.is_some_and(|s| s.speed);
+            let rest = 2.0 * END_W + if speed { 112.0 } else { 72.0 };
+            let free = (ui.available_width() - rest).max(0.0);
+            let meter_w = (free - 60.0).clamp(0.0, 48.0);
+            let name_w = (free - meter_w).clamp(36.0, 90.0);
+            let mut text = RichText::new(&name).small().color(col);
+            if shown == Some(k) {
+                text = text.underline();
+            }
+            let mut hover = if leads {
                 format!("{name}: sets the value now (it moved last)")
             } else {
                 name.clone()
-            });
-            // Meter: this input's output within the parameter's range.
-            let (rect, _) = ui.allocate_exact_size(vec2(48.0, 6.0), egui::Sense::hover());
+            };
+            if shown.is_some() {
+                hover += "\nClick: show its Min / Max handles on the slider";
+            }
+            let r = ui
+                .add_sized(
+                    [name_w, 16.0],
+                    egui::Label::new(text).truncate().sense(egui::Sense::click()),
+                )
+                .on_hover_text(hover);
+            if r.clicked() {
+                pick = Some(b.signal);
+            }
+            for (end, hover) in [
+                (End::Low, "Min: the lowest value this signal sets"),
+                (End::High, "Max: the highest value this signal sets"),
+            ] {
+                let (value, limits) = end_value(&b.transform, end, min, max);
+                // Clamped first: the box would count its own clamping as an edit.
+                let mut v = value.clamp(limits.0, limits.1);
+                // Typed values count when done, so the output doesn't jump
+                // through half-typed numbers.
+                let field = widgets::unit_value(&mut v, &units)
+                    .range(limits.0..=limits.1)
+                    .update_while_editing(false);
+                let r = ui
+                    .scope(|ui| {
+                        ui.style_mut().drag_value_text_style = egui::TextStyle::Small;
+                        ui.spacing_mut().button_padding = vec2(1.0, 0.0);
+                        ui.spacing_mut().interact_size.y = 16.0;
+                        ui.add_sized([END_W, 16.0], field)
+                    })
+                    .inner
+                    .on_hover_text(hover);
+                if r.changed() {
+                    set_end(&mut b.transform, end, v, min, max);
+                    pick = Some(b.signal);
+                }
+            }
+            // Meter: this input's output within the parameter's range (left
+            // out when the panel is narrow).
+            let (rect, _) = ui.allocate_exact_size(vec2(meter_w, 6.0), egui::Sense::hover());
             ui.painter().rect_filled(rect, 2.0, pal.field);
             if let Some(v) = b.last_out() {
                 let f = if max > min {
@@ -545,13 +676,12 @@ pub fn inputs_rows(ui: &mut egui::Ui, p: &mut lavmfx_core::RangeParam) {
             if ui.checkbox(&mut on, "").on_hover_text("Input on / off").changed() {
                 b.enabled = on;
             }
-            let shaped = b.transform != Transform::default();
+            // Accent: shaped by more than the Min / Max shown on the row.
+            let mut plain = Transform::default();
+            (plain.lo, plain.hi) = (b.transform.lo, b.transform.hi);
+            let dots = if b.transform == plain { pal.text } else { pal.accent };
             let r = ui
-                .add(
-                    egui::Button::new(RichText::new("…").small())
-                        .selected(shaped)
-                        .frame(false),
-                )
+                .add(egui::Button::new(RichText::new("…").small().color(dots)).frame(false))
                 .on_hover_text("How the signal maps onto the parameter (invert, range, steps, smoothing, formula)");
             egui::Popup::menu(&r)
                 .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
@@ -565,6 +695,9 @@ pub fn inputs_rows(ui: &mut egui::Ui, p: &mut lavmfx_core::RangeParam) {
                 remove = Some(k);
             }
         });
+    }
+    if let Some(signal) = pick {
+        ui.data_mut(|d| d.insert_temp(range_of_id(pid), signal));
     }
     if let Some(k) = remove {
         inp.bindings.remove(k);
@@ -2177,7 +2310,106 @@ fn formula_field(ui: &mut egui::Ui, bus: &Signals, id: Id, formula: &mut String,
 #[cfg(test)]
 mod tests {
     use super::*;
-    use lavmfx_core::signal::inputs::ParamInputs;
+
+    /// Drags on a 200 px slider (x 50..250, y 40..60) of a bound 0..1000 parameter.
+    struct Slider {
+        ctx: egui::Context,
+        p: lavmfx_core::RangeParam,
+        wheel: widgets::Wheel,
+        frames: u32,
+    }
+
+    impl Slider {
+        fn new(signals: &[Id]) -> Self {
+            let mut p = lavmfx_core::RangeParam::new(1, 0.0, 1000.0, 100.0);
+            for s in signals {
+                p.inputs.get_or_insert_with(Default::default).bind(*s);
+            }
+            Self {
+                ctx: egui::Context::default(),
+                p,
+                wheel: widgets::Wheel::Linear,
+                frames: 0,
+            }
+        }
+
+        fn frame(&mut self, events: Vec<egui::Event>) {
+            self.frames += 1;
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(300.0, 200.0))),
+                time: Some(f64::from(self.frames) / 60.0),
+                events,
+                ..Default::default()
+            };
+            let (p, wheel) = (&mut self.p, self.wheel);
+            let mut out = self.ctx.run_ui(input, |ui| {
+                let rect = egui::Rect::from_min_size(egui::pos2(50.0, 40.0), vec2(200.0, 20.0));
+                range_handles(ui, rect, (0.0, 1000.0), wheel, p);
+            });
+            out.textures_delta.clear();
+        }
+
+        fn drag(&mut self, from: f32, to: f32) {
+            let at = |x: f32| egui::pos2(x, 42.0);
+            let button = |x: f32, pressed| egui::Event::PointerButton {
+                pos: at(x),
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            };
+            self.frame(vec![egui::Event::PointerMoved(at(from))]);
+            self.frame(vec![button(from, true)]);
+            for k in 1..=10 {
+                let x = from + (to - from) * k as f32 / 10.0;
+                self.frame(vec![egui::Event::PointerMoved(at(x))]);
+            }
+            self.frame(vec![button(to, false)]);
+            self.frame(vec![]);
+        }
+
+        fn range(&self, k: usize) -> (f64, f64) {
+            let t = &self.p.inputs.as_ref().unwrap().bindings[k].transform;
+            let (lo, hi) = t.range_in(0.0, 1000.0);
+            (lo.round(), hi.round())
+        }
+    }
+
+    #[test]
+    fn handles_drag_the_signals_range() {
+        let mut s = Slider::new(&[5]);
+        s.drag(250.0, 90.0);
+        assert_eq!(s.range(0), (0.0, 200.0), "Max from the right end");
+        s.drag(50.0, 60.0);
+        assert_eq!(s.range(0), (50.0, 200.0), "Min from the left end");
+        assert_eq!(s.p.value, 100.0, "the value itself is left alone");
+        // Both on one spot: the one on top still moves, taking the other along.
+        s.drag(60.0, 90.0);
+        assert_eq!(s.range(0), (200.0, 200.0));
+        s.drag(90.0, 70.0);
+        assert_eq!(s.range(0), (100.0, 100.0));
+        // A log slider: half way isn't half the value.
+        let mut s = Slider::new(&[5]);
+        s.wheel = widgets::Wheel::Log { smallest: 0.1 };
+        s.drag(250.0, 150.0);
+        assert_eq!(s.range(0), (0.0, 10.0));
+    }
+
+    #[test]
+    fn handles_belong_to_one_input() {
+        let mut s = Slider::new(&[5, 6]);
+        s.drag(250.0, 150.0);
+        assert_eq!((s.range(0), s.range(1)), ((0.0, 500.0), (0.0, 1000.0)));
+        s.ctx.data_mut(|d| d.insert_temp::<Id>(range_of_id(1), 6));
+        s.drag(250.0, 200.0);
+        assert_eq!((s.range(0), s.range(1)), ((0.0, 500.0), (0.0, 750.0)), "the picked one");
+        s.p.inputs.as_mut().unwrap().bindings[1].enabled = false;
+        s.drag(150.0, 100.0);
+        assert_eq!(s.range(0), (0.0, 250.0), "a switched-off pick falls back");
+        // Nothing bound: nothing to drag.
+        let mut none = Slider::new(&[]);
+        none.drag(250.0, 90.0);
+        assert!(none.p.inputs.is_none());
+    }
 
     #[test]
     fn hover_counts_enabled_inputs() {
