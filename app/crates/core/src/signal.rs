@@ -140,7 +140,8 @@ impl SignalNode {
 #[serde(tag = "type")]
 pub enum NodeKind {
     /// A value set by hand, or by OSC / MIDI / cues through its parameter
-    /// (0..1, `/composition/signals/<name>/value`).
+    /// (`/composition/signals/<name>/value`). It moves between the
+    /// parameter's `min` and `max`: 0 and 1 unless the user set others.
     Value { value: RangeParam },
     /// A formula over other signals ([`expr`]).
     Expr { formula: String },
@@ -781,7 +782,7 @@ impl Signals {
         }
     }
 
-    /// Set value node `id` (clamped to 0..1); `false` if it isn't one.
+    /// Set value node `id` (clamped to its min..max); `false` if it isn't one.
     pub fn set_value(&mut self, id: Id, v: f64) -> bool {
         match self.node_mut(id).map(|n| &mut n.kind) {
             Some(NodeKind::Value { value }) => {

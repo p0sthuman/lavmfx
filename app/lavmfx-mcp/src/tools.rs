@@ -427,7 +427,7 @@ fn tools() -> Vec<Tool> {
             name: "get_signals",
             title: "Signals",
             description: "The signal bus: named values, formulas, LFOs, step sequencers, gesture loopers and control panels that \
-                parameters can follow. Each has a name, type (value, formula, lfo, sequencer, looper or panel), its value (0..1) or formula, \
+                parameters can follow. Each has a name, type (value, formula, lfo, sequencer, looper or panel), its value (with min, max) or formula, \
                 this frame's output 'out', an 'error' when a formula can't run (it outputs 0), and for values, \
                 LFOs and sequencers the control address (set_parameter works on a value's address, an LFO's \
                 <address>/length, /phase, /width and a sequencer's <address>/length, /position; trigger \
@@ -458,7 +458,7 @@ fn tools() -> Vec<Tool> {
             name: "edit_signals",
             title: "Edit signals and bind them to parameters",
             description: "Edit the signal bus (undoable). Signals are named by name (case, spaces and _ ignored).\n\
-                add {type: value | formula | lfo | sequencer | looper | panel, name?, value? (0..1), formula?, LFO keys?, \
+                add {type: value | formula | lfo | sequencer | looper | panel, name?, value?, min?, max? (value signals: 0 and 1 unless set; parameters read 0..1, formulas any number), formula?, LFO keys?, \
                 sequencer keys?, looper keys?} → {name} (a sequencer starts with one number track);\n\
                 add {type: track, sequencer, kind? (number, bool, index, colour), name?, track keys?} → {name};\n\
                 add {type: control, panel, kind? (slider, button, toggle, xy pad, colour, multi slider), name?, \
@@ -468,7 +468,7 @@ fn tools() -> Vec<Tool> {
                 sliders (2..32), horizontal (multi-slider: faders on their side), at [column, row] from 0, size [columns, rows], expression ($VAL is the \
                 hand-set value, other signals by name; \"\" removes it);\n\
                 export {name} → {panel}: a control panel as a file; import {panel} → {name};\n\
-                remove {name} (a track or control too); set {name, value? | formula?, rename?, LFO, sequencer, track, control or \
+                remove {name} (a track or control too); set {name, value?, min?, max? | formula?, rename?, LFO, sequencer, track, control or \
                 looper keys?};\n\
                 looper keys: source (\"input\": its own fader; a signal name; a parameter address starting with \
                 /), bars (take length, 0..64; 0 = until the next press), quantise (off, beat, bar: starts and \
@@ -536,7 +536,9 @@ fn tools() -> Vec<Tool> {
                     "restart": { "type": "boolean" },
                     "record": { "type": ["string", "null"] },
                     "name": { "type": "string" },
-                    "value": { "type": "number", "minimum": 0, "maximum": 1 },
+                    "value": { "type": "number" },
+                    "min": { "type": "number" },
+                    "max": { "type": "number" },
                     "formula": { "type": "string" },
                     "rename": { "type": "string" },
                     "address": { "type": "string" },
