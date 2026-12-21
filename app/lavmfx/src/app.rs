@@ -4189,7 +4189,7 @@ impl LavmfxApp {
                         }
                         ui.spacing_mut().slider_width = (ui.available_width() - 22.0).max(20.0);
                         let mut v = cf.phase.value;
-                        let r = wheel_slider(ui, &mut v, -1.0..=1.0, Wheel::Linear, false)
+                        let r = widgets::balance_slider(ui, &mut v, -1.0..=1.0)
                             .on_hover_text("Crossfader (double-click: centre)");
                         cf.phase.set(if r.double_clicked() { 0.0 } else { v });
                         signals_ui::fader_target(ui, &r, &mut cf.phase, Some(0.0));

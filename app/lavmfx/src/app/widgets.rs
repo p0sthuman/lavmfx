@@ -21,27 +21,33 @@ pub fn choice_combo_with(
     } else {
         RichText::new(format!("{} *", p.value)).weak()
     };
-    // Fixed width (`spacing.combo_width`); long values end in "…" (full text on hover).
-    egui::ComboBox::from_id_salt(id)
-        .selected_text(shown)
-        .width(ui.spacing().combo_width)
-        .truncate()
-        .height(400.0)
-        .show_ui(ui, |ui| {
-            for (i, o) in p.options.iter().enumerate() {
-                let ok = ready(o);
-                let text = if ok { RichText::new(o) } else { RichText::new(o).weak() };
-                let mut r = ui.selectable_label(p.index == i as i32, text);
-                if !ok {
-                    r = r.on_hover_text("Not implemented yet: renders as Alpha");
+    // Fixed width (`spacing.combo_width`); long values end in "…" (full text on
+    // hover). In a box of that width: a combo's own width is only its minimum,
+    // it cuts its text at the room it has.
+    let size = vec2(ui.spacing().combo_width, ui.spacing().interact_size.y);
+    let layout = egui::Layout::left_to_right(egui::Align::Center);
+    ui.allocate_ui_with_layout(size, layout, |ui| {
+        egui::ComboBox::from_id_salt(id)
+            .selected_text(shown)
+            .width(size.x)
+            .truncate()
+            .height(400.0)
+            .show_ui(ui, |ui| {
+                for (i, o) in p.options.iter().enumerate() {
+                    let ok = ready(o);
+                    let text = if ok { RichText::new(o) } else { RichText::new(o).weak() };
+                    let mut r = ui.selectable_label(p.index == i as i32, text);
+                    if !ok {
+                        r = r.on_hover_text("Not implemented yet: renders as Alpha");
+                    }
+                    if r.clicked() {
+                        sel = Some(i);
+                    }
                 }
-                if r.clicked() {
-                    sel = Some(i);
-                }
-            }
-        })
-        .response
-        .on_hover_text(hover);
+            })
+            .response
+            .on_hover_text(hover);
+    });
     sel.is_some_and(|i| p.select(i))
 }
 
@@ -420,7 +426,13 @@ pub fn wheel_step(value: f64, min: f64, max: f64, wheel: Wheel, step: f64) -> f6
     .clamp(min, max)
 }
 
-/// Flat slider (dark rail, thin accent line at the value) that
+/// A slider's filled part, up to the value: `color` toned down towards the
+/// rail, so the value line and text on the slider stay readable.
+fn fill_color(rail: Color32, color: Color32) -> Color32 {
+    rail.lerp_to_gamma(color, 0.45)
+}
+
+/// Flat slider (dark rail filled up to the value, accent line at it) that
 /// also follows the mouse wheel while hovered: up/right = more. Click or drag
 /// sets the value; the wheel is consumed, so panels behind it don't scroll.
 /// `changed()` covers wheel changes too. Size: `spacing.slider_width` along
@@ -450,12 +462,19 @@ pub fn wheel_slider_line(
     } else {
         vec2(len, super::theme::ROW_H)
     };
-    slider_impl(ui, value, range, wheel, vertical, size, None, line_color)
+    slider_impl(ui, value, range, wheel, vertical, size, None, line_color, true)
+}
+
+/// A slider between two sides (A / B), as wide as [`wheel_slider`]: neither
+/// side is "more", so it isn't filled.
+pub fn balance_slider(ui: &mut egui::Ui, value: &mut f64, range: std::ops::RangeInclusive<f64>) -> egui::Response {
+    let size = vec2(ui.spacing().slider_width.max(8.0), super::theme::ROW_H);
+    slider_impl(ui, value, range, Wheel::Linear, false, size, None, None, false)
 }
 
 /// [`wheel_slider`] over 0..1 filling `size` (a control panel's sliders).
 pub fn area_slider(ui: &mut egui::Ui, value: &mut f64, vertical: bool, size: egui::Vec2) -> egui::Response {
-    slider_impl(ui, value, 0.0..=1.0, Wheel::Linear, vertical, size, None, None)
+    slider_impl(ui, value, 0.0..=1.0, Wheel::Linear, vertical, size, None, None, true)
 }
 
 /// One cell of a [`slot_strip`].
@@ -522,7 +541,17 @@ pub fn cap_fader(
     label: &str,
     color: Color32,
 ) -> egui::Response {
-    slider_impl(ui, value, range, Wheel::Linear, true, size, Some((label, color)), None)
+    slider_impl(
+        ui,
+        value,
+        range,
+        Wheel::Linear,
+        true,
+        size,
+        Some((label, color)),
+        None,
+        true,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -535,6 +564,7 @@ fn slider_impl(
     size: egui::Vec2,
     cap: Option<(&str, Color32)>,
     line_color: Option<Color32>,
+    filled: bool,
 ) -> egui::Response {
     let (min, max) = (*range.start(), *range.end());
     let (rect, mut r) = ui.allocate_exact_size(size, egui::Sense::click_and_drag());
@@ -592,6 +622,9 @@ fn slider_impl(
         let col = if off { pal.text_weak } else { color };
         let t = to_t(*value) as f32;
         let y = rail.bottom() - t * rail.height();
+        let below = egui::Rect::from_min_max(egui::pos2(rail.left(), y), rail.max);
+        let tone = fill_color(fill, col);
+        ui.painter().rect_filled(below, super::theme::RADIUS as f32, tone);
         let line = egui::Rect::from_min_max(egui::pos2(rail.left(), y - 1.5), egui::pos2(rail.right(), y + 1.5));
         ui.painter().rect_filled(line.intersect(rail), 0.0, col);
         if !label.is_empty() {
@@ -600,7 +633,7 @@ fn slider_impl(
                 egui::Align2::CENTER_BOTTOM,
                 label,
                 egui::FontId::proportional(10.0),
-                if off { pal.text_weak } else { col },
+                if off { pal.text_weak } else { pal.text_strong },
             );
         }
     } else if ui.is_rect_visible(rect) {
@@ -622,13 +655,23 @@ fn slider_impl(
         } else {
             pal.text_weak
         };
-        let line = if vertical {
+        let (line, below) = if vertical {
             let y = rail.bottom() - t * rail.height();
-            egui::Rect::from_min_max(egui::pos2(rail.left(), y - 1.5), egui::pos2(rail.right(), y + 1.5))
+            (
+                egui::Rect::from_min_max(egui::pos2(rail.left(), y - 1.5), egui::pos2(rail.right(), y + 1.5)),
+                egui::Rect::from_min_max(egui::pos2(rail.left(), y), rail.max),
+            )
         } else {
             let x = rail.left() + t * rail.width();
-            egui::Rect::from_min_max(egui::pos2(x - 1.5, rail.top()), egui::pos2(x + 1.5, rail.bottom()))
+            (
+                egui::Rect::from_min_max(egui::pos2(x - 1.5, rail.top()), egui::pos2(x + 1.5, rail.bottom())),
+                egui::Rect::from_min_max(rail.min, egui::pos2(x, rail.bottom())),
+            )
         };
+        if filled {
+            ui.painter()
+                .rect_filled(below, super::theme::RADIUS as f32, fill_color(fill, col));
+        }
         ui.painter().rect_filled(line.intersect(rail.expand(1.5)), 0.0, col);
     }
     if !r.contains_pointer() || !r.enabled() || wheel_latched(ui.ctx()) {
@@ -909,6 +952,30 @@ mod tests {
             "pointer sent to the playhead (x 200): {:?}",
             h.cmds
         );
+    }
+
+    /// A long blend mode doesn't widen its combo: the sliders beside them line up.
+    #[test]
+    fn combos_keep_their_width() {
+        let ctx = egui::Context::default();
+        let mut left = Vec::new();
+        for name in ["Add", "A blend mode with a very long name"] {
+            let mut p = lavmfx_core::ChoiceParam::new(1, &[name], 0);
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(300.0, 100.0))),
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.spacing_mut().combo_width = 70.0;
+                    choice_combo(ui, "c", "", &mut p);
+                    left.push(ui.available_width());
+                });
+            });
+            out.textures_delta.clear();
+        }
+        assert_eq!(left[0], left[1]);
+        assert!(left[0] > 200.0, "{left:?}");
     }
 
     #[test]
