@@ -27,7 +27,7 @@ struct Fx {
 @group(0) @binding(2) var samp: sampler;
 @group(0) @binding(3) var prev_tex: texture_2d<f32>;
 @group(0) @binding(4) var hist_tex: texture_2d_array<f32>;
-@group(0) @binding(5) var aux_tex: texture_2d<f32>; // CPU image (text coverage in R, or RGBA: Mask file)
+@group(0) @binding(5) var aux_tex: texture_2d<f32>; // CPU image (text coverage in R, or RGBA: Mask file, Color LUT table)
 @group(0) @binding(6) var below_tex: texture_2d<f32>; // mixed below the layer (UV Map), premultiplied
 struct SliceQ {
     p01: vec4<f32>, // TL, TR (composition uv)
@@ -2888,6 +2888,60 @@ fn e_mask(uv: vec2<f32>, c: vec4<f32>) -> vec4<f32> {
     return vec4<f32>(c.rgb, c.a * v);
 }
 
+// Entry of the 3D table in aux_tex: blue slices side by side.
+fn lut_at(p: vec3<i32>, n: i32) -> vec3<f32> {
+    return textureLoad(aux_tex, vec2<i32>(p.x + p.z * n, p.y), 0).rgb;
+}
+
+fn e_color_lut(c: vec4<f32>) -> vec4<f32> {
+    // The .cube table as an image (lavmfx-core `lut`): height 1 = one curve
+    // per channel, else a 3D grid as high as its side.
+    let dim = vec2<i32>(textureDimensions(aux_tex));
+    if (dim.x < 2) {
+        return c; // no file loaded
+    }
+    let one = dim.y == 1;
+    let n = select(dim.y, dim.x, one);
+    let u = clamp(c.rgb, vec3<f32>(0.0), vec3<f32>(1.0)) * f32(n - 1);
+    let i = min(vec3<i32>(u), vec3<i32>(n - 2));
+    let f = u - vec3<f32>(i);
+    if (one) {
+        let a = vec3<f32>(
+            textureLoad(aux_tex, vec2<i32>(i.r, 0), 0).r,
+            textureLoad(aux_tex, vec2<i32>(i.g, 0), 0).g,
+            textureLoad(aux_tex, vec2<i32>(i.b, 0), 0).b,
+        );
+        let b = vec3<f32>(
+            textureLoad(aux_tex, vec2<i32>(i.r + 1, 0), 0).r,
+            textureLoad(aux_tex, vec2<i32>(i.g + 1, 0), 0).g,
+            textureLoad(aux_tex, vec2<i32>(i.b + 1, 0), 0).b,
+        );
+        return vec4<f32>(mix(a, b, f), c.a);
+    }
+    // Tetrahedral: walk from the cell's low corner to its high one along the
+    // axes in order of size. Greys stay on the diagonal, so they keep clean.
+    let hi = max(f.r, max(f.g, f.b));
+    let lo = min(f.r, min(f.g, f.b));
+    let mid = f.r + f.g + f.b - hi - lo;
+    var first = vec3<i32>(0, 0, 1);
+    if (f.r >= f.g && f.r >= f.b) {
+        first = vec3<i32>(1, 0, 0);
+    } else if (f.g >= f.b) {
+        first = vec3<i32>(0, 1, 0);
+    }
+    var last = vec3<i32>(1, 0, 0);
+    if (f.b <= f.r && f.b <= f.g) {
+        last = vec3<i32>(0, 0, 1);
+    } else if (f.g <= f.r) {
+        last = vec3<i32>(0, 1, 0);
+    }
+    let rgb = lut_at(i, n) * (1.0 - hi)
+        + lut_at(i + first, n) * (hi - mid)
+        + lut_at(i + vec3<i32>(1) - last, n) * (mid - lo)
+        + lut_at(i + vec3<i32>(1), n) * lo;
+    return vec4<f32>(rgb, c.a);
+}
+
 fn seg_dist(p: vec2<f32>, a: vec2<f32>, b: vec2<f32>) -> f32 {
     let ab = b - a;
     let t = clamp(dot(p - a, ab) / max(dot(ab, ab), 1e-6), 0.0, 1.0);
@@ -3231,6 +3285,7 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
         case 106u: { o = e_slice_chase_look(uv, 3u, 12u); }
         case 107u: { o = e_slice_chase_look(uv, 4u, 3u); }
         case 108u: { o = e_slice_chase_delay(uv); }
+        case 109u: { o = e_color_lut(c); }
         case 141u: { o = g_slice_outline(uv); }
         // ISF shader output (straight alpha), mixed like any effect.
         case 999u: { o = textureSampleLevel(prev_tex, samp, uv, 0.0); }

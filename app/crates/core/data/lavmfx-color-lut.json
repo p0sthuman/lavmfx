@@ -1,0 +1,3 @@
+[
+  {"name": "ColorLut", "display_name": "Color LUT", "idstring": "lavmfx.color-lut", "params": {"Opacity": {"valuetype": "ParamRange", "min": 0.0, "max": 1.0, "value": 1.0, "view": {"suffix": " %", "multiplier": 100.0, "display_units": "percent", "control_type": "slider_color_opacity"}}}}
+]

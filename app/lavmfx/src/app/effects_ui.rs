@@ -2,7 +2,9 @@
 //! per-frame [`FxFrame`] the compositor runs.
 
 use eframe::egui::{self, Color32, RichText};
-use lavmfx_core::effects::{self, BLEND_KEY, FxTarget, OPACITY_KEY, format_color, parse_color, shader_chain};
+use lavmfx_core::effects::{
+    self, BLEND_KEY, COLOR_LUT, FILE_KEY, FxTarget, OPACITY_KEY, format_color, parse_color, shader_chain,
+};
 use lavmfx_core::mix::shader_blend;
 use lavmfx_core::{Composition, Param, VideoEffect};
 use lavmfx_render::EffectDraw;
@@ -518,8 +520,63 @@ fn params(ui: &mut egui::Ui, fx: &mut VideoEffect, salt: &str, res: (u32, u32)) 
         if k == OPACITY_KEY {
             continue;
         }
+        if let (COLOR_LUT, FILE_KEY, Param::Text(t)) = (fx.name.as_str(), k.as_str(), &mut *p) {
+            lut_row(ui, k, &mut t.value);
+            continue;
+        }
         param_widget(ui, k, p, (salt, fid), soft_range(k, res));
     }
+}
+
+/// Color LUT's file: Load…, × and the name (red with the reason when it can't be used).
+fn lut_row(ui: &mut egui::Ui, label: &str, path: &mut String) {
+    let error = super::text::lut_error(path);
+    let picked = file_row(
+        ui,
+        label,
+        path,
+        ("LUT", &["cube", "CUBE"]),
+        "A .cube colour table (1D or 3D)",
+        ("No LUT", "No LUT (colours unchanged)"),
+        error.as_deref(),
+    );
+    if picked {
+        super::text::reload_lut(path);
+    }
+}
+
+/// A file param: Load…, × and the file's name; true when a file was picked.
+fn file_row(
+    ui: &mut egui::Ui,
+    label: &str,
+    path: &mut String,
+    (kind, extensions): (&str, &[&str]),
+    hint: &str,
+    (none, clear): (&str, &str),
+    error: Option<&str>,
+) -> bool {
+    let mut picked = false;
+    labelled(ui, label, |ui| {
+        if ui.button("Load…").on_hover_text(hint).clicked()
+            && let Some(p) = rfd::FileDialog::new().add_filter(kind, extensions).pick_file()
+        {
+            *path = p.to_string_lossy().into();
+            picked = true;
+        }
+        if !path.is_empty() && ui.small_button("×").on_hover_text(clear).clicked() {
+            path.clear();
+        }
+        let name = std::path::Path::new(path.as_str())
+            .file_name()
+            .map_or_else(|| none.to_string(), |n| n.to_string_lossy().to_string());
+        let text = match error {
+            Some(_) => RichText::new(name).color(super::theme::pal(ui).danger),
+            None => RichText::new(name).weak(),
+        };
+        let hover = error.map_or_else(|| path.clone(), |e| format!("{e}\n{path}"));
+        ui.add(egui::Label::new(text).truncate()).on_hover_text(hover);
+    });
+    picked
 }
 
 /// Practical slider range for pixel params with a huge range.
@@ -698,25 +755,17 @@ pub fn param_widget(
                 ui.text_edit_singleline(&mut s.value);
             });
         }
-        Param::Text(t) if k == lavmfx_core::effects::MASK_FILE_KEY => {
+        Param::Text(t) if k == FILE_KEY => {
             // Mask effect: the image file.
-            labelled(ui, k, |ui| {
-                if ui.button("Load…").on_hover_text("Image used as the mask").clicked()
-                    && let Some(p) = rfd::FileDialog::new()
-                        .add_filter("Image", lavmfx_media::IMAGE_EXTENSIONS)
-                        .pick_file()
-                {
-                    t.value = p.to_string_lossy().into();
-                }
-                if !t.value.is_empty() && ui.small_button("×").on_hover_text("No image (no masking)").clicked() {
-                    t.value.clear();
-                }
-                let name = std::path::Path::new(&t.value)
-                    .file_name()
-                    .map_or_else(|| "No image".to_string(), |n| n.to_string_lossy().to_string());
-                ui.add(egui::Label::new(RichText::new(name).weak()).truncate())
-                    .on_hover_text(&t.value);
-            });
+            file_row(
+                ui,
+                k,
+                &mut t.value,
+                ("Image", lavmfx_media::IMAGE_EXTENSIONS),
+                "Image used as the mask",
+                ("No image", "No image (no masking)"),
+                None,
+            );
         }
         Param::Text(t) => {
             labelled(ui, k, |ui| {

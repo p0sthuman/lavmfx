@@ -225,6 +225,8 @@ When a check needs sound, start at a low volume.
   - The web page on a real phone and tablet (iOS and Android): two fingers at
     once, turning the device, locking the screen while a button is held.
   - An OSC Query app lists the controls under `/composition/signals/<panel>`.
+- **Color LUT effect:** `.cube` files exported by different grading apps; the
+  picture should match a still graded with the same table in that app.
 - **Drop a signal on any control:** faders and buttons in the grid, clips,
   columns, decks, toolbar, cue list, timeline and effect switches; right-click
   to unlink; save, reopen, undo / redo.

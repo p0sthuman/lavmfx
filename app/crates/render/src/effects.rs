@@ -39,15 +39,73 @@ pub struct EffectDraw {
 }
 
 /// Effect chains of one frame. Empty chains cost nothing.
-/// An image an effect samples as `aux_tex`: one channel (text coverage, in
-/// R) or RGBA (Mask effect files).
+/// Pixels of an [`FxImage`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FxFormat {
+    /// One channel, in R (text coverage).
+    R8,
+    /// Mask effect files.
+    Rgba8,
+    /// Native-endian half floats (colour tables: 8 bits would band).
+    Rgba16F,
+}
+
+impl FxFormat {
+    fn bytes(self) -> u32 {
+        match self {
+            FxFormat::R8 => 1,
+            FxFormat::Rgba8 => 4,
+            FxFormat::Rgba16F => 8,
+        }
+    }
+
+    fn texture(self) -> wgpu::TextureFormat {
+        match self {
+            FxFormat::R8 => wgpu::TextureFormat::R8Unorm,
+            FxFormat::Rgba8 => wgpu::TextureFormat::Rgba8Unorm,
+            FxFormat::Rgba16F => wgpu::TextureFormat::Rgba16Float,
+        }
+    }
+}
+
+/// An image an effect samples as `aux_tex`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FxImage {
     pub width: u32,
     pub height: u32,
-    /// `width × height` bytes, or × 4 when `rgba`.
+    /// Tight rows, top first.
     pub data: Vec<u8>,
-    pub rgba: bool,
+    pub format: FxFormat,
+}
+
+impl FxImage {
+    /// RGB floats (rows top first) as an [`FxFormat::Rgba16F`] image.
+    pub fn from_rgb(width: u32, height: u32, rgb: &[[f32; 3]]) -> Self {
+        let data = rgb
+            .iter()
+            .flat_map(|c| [half(c[0]), half(c[1]), half(c[2]), half(1.0)])
+            .flat_map(u16::to_ne_bytes)
+            .collect();
+        Self {
+            width,
+            height,
+            data,
+            format: FxFormat::Rgba16F,
+        }
+    }
+}
+
+/// `v` as a half float, rounded; what is too small becomes 0, too large the
+/// largest half.
+fn half(v: f32) -> u16 {
+    let sign = ((v.to_bits() >> 16) & 0x8000) as u16;
+    let a = v.abs();
+    if a.is_nan() || a < 2f32.powi(-14) {
+        return sign;
+    }
+    // Rebias the exponent, drop 13 mantissa bits with rounding.
+    let bits = (a.min(65504.0).to_bits() - (112 << 23) + (1 << 12)) >> 13;
+    sign | bits.min(0x7bff) as u16
 }
 
 /// A slice of the advanced output as effects see it (Slice Transform /
@@ -546,22 +604,20 @@ impl EffectPass {
                     mip_level_count: 1,
                     sample_count: 1,
                     dimension: wgpu::TextureDimension::D2,
-                    format: if img.rgba {
-                        wgpu::TextureFormat::Rgba8Unorm
-                    } else {
-                        wgpu::TextureFormat::R8Unorm
-                    },
+                    format: img.format.texture(),
                     usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
                     view_formats: &[],
                 });
-                let bpp = if img.rgba { 4 } else { 1 };
-                if img.data.len() as u64 >= u64::from(img.width) * u64::from(img.height) * bpp && img.width > 0 {
+                let bpp = img.format.bytes();
+                if img.data.len() as u64 >= u64::from(img.width) * u64::from(img.height) * u64::from(bpp)
+                    && img.width > 0
+                {
                     queue.write_texture(
                         tex.as_image_copy(),
                         &img.data,
                         wgpu::TexelCopyBufferLayout {
                             offset: 0,
-                            bytes_per_row: Some(img.width * bpp as u32),
+                            bytes_per_row: Some(img.width * bpp),
                             rows_per_image: None,
                         },
                         ext,
@@ -746,5 +802,27 @@ impl EffectPass {
         self.times.borrow_mut().retain(|id, _| alive(*id));
         self.isf.retain(alive);
         self.ext_out.borrow_mut().retain(|id, _| alive(*id));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::half;
+
+    #[test]
+    fn half_floats() {
+        for (v, h) in [
+            (0.0, 0),
+            (1.0, 0x3c00),
+            (0.5, 0x3800),
+            (-2.0, 0xc000),
+            (0.333_333_34, 0x3555),
+            (0.999_99, 0x3c00), // rounds up into the next exponent
+            (1e9, 0x7bff),
+            (1e-9, 0),
+            (f32::NAN, 0),
+        ] {
+            assert_eq!(half(v), h, "{v}");
+        }
     }
 }

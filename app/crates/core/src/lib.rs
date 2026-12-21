@@ -31,6 +31,7 @@ pub mod ics;
 pub mod id;
 pub mod ilda;
 pub mod isf;
+pub mod lut;
 pub mod media;
 pub mod midiclock;
 pub mod mix;

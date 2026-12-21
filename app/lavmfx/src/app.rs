@@ -321,6 +321,16 @@ pub struct LavmfxApp {
     remote: remote::Remote,
 }
 
+/// Screenshot hooks: add effect `name`, or `name=/its/file`, to a chain.
+fn debug_add_effect(comp: &mut Composition, to: FxTarget, name: &str) {
+    let (name, file) = name.split_once('=').unwrap_or((name, ""));
+    comp.add_effect(to, name.trim(), None);
+    let last = comp.effects_mut(to).and_then(|c| c.last_mut());
+    if let Some(lavmfx_core::Param::Text(t)) = last.and_then(|e| e.params.get_mut(lavmfx_core::effects::FILE_KEY)) {
+        t.value = file.into();
+    }
+}
+
 impl LavmfxApp {
     pub fn new(cc: &eframe::CreationContext<'_>, open: Vec<PathBuf>, show_output: bool) -> anyhow::Result<Self> {
         let gpu = cc.wgpu_render_state.clone().context("wgpu renderer not available")?;
@@ -1041,7 +1051,8 @@ impl LavmfxApp {
                         }
                         dock::focus_tab(&mut app.dock, dock::Tab::Smpte);
                     }
-                    // Debug: `LAVMFX_SCREENSHOT_FX="Kaleidoscope,Hue Rotate"` adds effects to clip 1.
+                    // Debug: `LAVMFX_SCREENSHOT_FX="Kaleidoscope,Hue Rotate"` adds effects to clip 1
+                    // (`Color LUT=/a/table.cube`: with its file).
                     if std::env::var_os("LAVMFX_SCREENSHOT_FX").is_some() {
                         // Layer Master: Timeline + triangle envelope (shows the editor).
                         let m = &mut app.comp.layers[0].master;
@@ -1055,7 +1066,7 @@ impl LavmfxApp {
                     }
                     if let Ok(list) = std::env::var("LAVMFX_SCREENSHOT_FX") {
                         for name in list.split(',') {
-                            app.comp.add_effect(FxTarget::Clip(0, 0), name.trim(), None);
+                            debug_add_effect(&mut app.comp, FxTarget::Clip(0, 0), name);
                         }
                         // …and drives the clip's Transform › Scale by Timeline (shows the drive UI);
                         // `LAVMFX_SCREENSHOT_DRIVE="BPM Rate"` picks another source by its menu name.
@@ -1083,7 +1094,7 @@ impl LavmfxApp {
                     && let Ok(list) = std::env::var("LAVMFX_SCREENSHOT_LAYERFX")
                 {
                     for name in list.split(',') {
-                        app.comp.add_effect(FxTarget::Layer(0), name.trim(), None);
+                        debug_add_effect(&mut app.comp, FxTarget::Layer(0), name);
                     }
                     // All but the last folded.
                     if let Some(fx) = app.comp.effects_mut(FxTarget::Layer(0)) {
