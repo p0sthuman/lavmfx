@@ -216,6 +216,15 @@ When a check needs sound, start at a low volume.
   - Replace, Once, Stop; Bars 1 / 2 / 4 (recording ends by itself) and
     Quantise Beat / Off; learn MIDI pads onto Rec / Play / Overdub / Stop.
   - Save, reopen (the take is kept), undo / redo a take.
+- **Control panels** (View › Panels › Control Panel):
+  - Build a panel with every kind of control; move, resize, duplicate and
+    remove them; bind them to parameters; save, reopen, undo / redo.
+  - Export a panel and import it into another composition.
+  - Hold a button with a MIDI pad, a DMX channel, a gamepad button and a key:
+    on while held, off on release.
+  - The web page on a real phone and tablet (iOS and Android): two fingers at
+    once, turning the device, locking the screen while a button is held.
+  - An OSC Query app lists the controls under `/composition/signals/<panel>`.
 - **Media Bin** (View › Panels › Media Bin; passed on Linux 2026-12-20):
   - On Windows and macOS: right-click a clip › Show in file manager selects
     the file; dropping files and folders from the file manager.

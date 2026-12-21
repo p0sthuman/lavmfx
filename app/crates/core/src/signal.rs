@@ -41,6 +41,7 @@ pub mod links;
 pub mod looper;
 pub mod panel;
 pub mod seq;
+pub mod web;
 
 use serde::{Deserialize, Serialize};
 

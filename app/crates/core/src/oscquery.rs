@@ -412,4 +412,22 @@ mod tests {
         assert_eq!(short(100.0), "100");
         assert_eq!(short(0.25), "0.25");
     }
+
+    #[test]
+    fn control_panels_are_listed() {
+        use crate::signal::{NodeKind, panel::Kind};
+        let mut c = comp();
+        let p = c.signals.add(&mut c.ids, NodeKind::Panel(Box::default()));
+        for (k, _) in Kind::ALL {
+            c.signals.add_control(&mut c.ids, p, k).unwrap();
+        }
+        let t = tree(&c);
+        let at = |a: &str| node(&t, &format!("/composition/signals/panel1/{a}")).unwrap_or_else(|| panic!("no {a}"));
+        assert_eq!(at("slider1/value")["TYPE"], "f");
+        assert_eq!(at("button1/press")["TYPE"], "i");
+        assert_eq!(at("toggle1/value")["TYPE"], "F");
+        assert_eq!(at("pad1/y")["TYPE"], "f");
+        assert_eq!(at("colour1/colour")["TYPE"], "s");
+        assert_eq!(at("multi1/sliders/8")["TYPE"], "f");
+    }
 }

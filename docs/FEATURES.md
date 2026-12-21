@@ -121,6 +121,17 @@ Status words used below:
   plays the take through and stops. A parameter's cogwheel › Loop this
   parameter makes a looper that records it and plays it back. Rec, Play,
   Once, Overdub, Replace and Stop work over OSC / MIDI. *new*
+- **Control panels** (View › Panels › Control Panel): build your own panels
+  of sliders, buttons (on while held), toggles, XY pads, colours and
+  multi-sliders on a grid. Edit moves and resizes the controls; with Edit off
+  you play them. Every control is a signal: drag it onto a parameter, use it
+  in a formula, or give it a formula of its own. Several panels, more than
+  one view at once, duplicate, and export / import as a JSON file. OSC, MIDI,
+  DMX, gamepads and keys reach every control. *new*
+- **Control panels in a browser**: the webserver has a page with your panels
+  (`/panels`) for a phone or tablet in the same network, with multi-touch; a
+  held button lets go when the device drops out. The panels are listed over
+  OSC Query too. *new*
 - **BPM Rate** drive: the value follows the tempo between a minimum and a
   maximum BPM. *new*
 - FFT from an audio input, from clips, from a layer or from the composition,

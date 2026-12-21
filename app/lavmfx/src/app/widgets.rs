@@ -453,6 +453,11 @@ pub fn wheel_slider_line(
     slider_impl(ui, value, range, wheel, vertical, size, None, line_color)
 }
 
+/// [`wheel_slider`] over 0..1 filling `size` (a control panel's sliders).
+pub fn area_slider(ui: &mut egui::Ui, value: &mut f64, vertical: bool, size: egui::Vec2) -> egui::Response {
+    slider_impl(ui, value, 0.0..=1.0, Wheel::Linear, vertical, size, None, None)
+}
+
 /// Vertical mixer fader of `size`: the flat slider's rail with the value
 /// line in `color` (`pal.button` = switched off: grey) and `label` (may be
 /// empty) at its foot. Drag / wheel move it like

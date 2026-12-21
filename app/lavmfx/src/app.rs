@@ -36,6 +36,7 @@ mod screens_ui;
 mod shortcuts;
 mod signals_ui;
 mod smpte;
+mod surface_ui;
 mod tablet;
 pub(crate) use dock::config_dir;
 mod bin_run;
@@ -155,6 +156,7 @@ pub struct LavmfxApp {
     /// Media Bin panels: view per tab, and where drops land.
     bin_views: bin_ui::BinViews,
     bin_drops: bin_ui::BinDrops,
+    surfaces: surface_ui::Surfaces,
     /// Bin clip shown in the Clip panel (clicked in a Media Bin; a grid
     /// clip selected later takes over).
     selected_bin_clip: Option<Id>,
@@ -413,6 +415,7 @@ impl LavmfxApp {
             header_rects: Vec::new(),
             bin_views: Default::default(),
             bin_drops: Default::default(),
+            surfaces: Default::default(),
             selected_bin_clip: None,
             clip_panel_bin: None,
             picker: None,
@@ -869,6 +872,10 @@ impl LavmfxApp {
                             dock::open_signal_editor(&mut app.dock);
                             app.selected_layer = Some(0);
                         }
+                        // `=surface` / `=surface-edit`: a control panel with every kind of control
+                        // below the grid; layer 1's master follows its slider. `-edit`: in edit
+                        // mode with the slider's settings open.
+                        Ok(v @ ("surface" | "surface-edit")) => app.surface_shot(v == "surface-edit"),
                         // `=cues`: the Parameter Cues panel next to the Clip panel, with a base look,
                         // a recorded cue (armed, values shown) and a slow recall running.
                         Ok("cues") => {
@@ -2905,11 +2912,13 @@ impl LavmfxApp {
             }
         }
         self.bins_view_menu(ui);
+        self.surface_view_menu(ui);
         let more = (0..dock::MORE_PREVIEWS).flat_map(|n| {
             [
                 dock::Tab::PreviewMore(n),
                 dock::Tab::LayerMore(n),
                 dock::Tab::GroupMore(n),
+                dock::Tab::Surface(n + 1),
             ]
         });
         for t in more.collect::<Vec<_>>() {
@@ -2947,6 +2956,16 @@ impl LavmfxApp {
         {
             if dock::open_new_group_panel(&mut self.dock).is_none() {
                 self.status = "All Group panels are open".into();
+            }
+            ui.close();
+        }
+        if ui
+            .button("New Control Panel View")
+            .on_hover_text("Another Control Panel tab, to have two panels in view at once")
+            .clicked()
+        {
+            if dock::open_new_surface(&mut self.dock).is_none() {
+                self.status = "All Control Panel tabs are open".into();
             }
             ui.close();
         }
@@ -5777,6 +5796,7 @@ impl eframe::App for LavmfxApp {
         prof::mark("menu/toolbar/status");
         signals_ui::publish(ui.ctx(), &self.comp.signals, &self.comp.signal_links);
         self.bin_drops.new_frame();
+        self.tick_surfaces(ui.ctx());
         egui::CentralPanel::no_frame().show(ui, |ui| dock::show(self, ui));
         self.loop_parameter_request(&ctx);
         self.signal_link_edits(&ctx);

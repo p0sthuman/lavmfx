@@ -917,8 +917,11 @@ impl LavmfxApp {
         });
         if let Some(id) = added {
             self.selected_signal = Some(id);
-            // Values are complete in the list; the rest are set up in the editor.
-            if !matches!(
+            // Values are complete in the list, panels are set up on the panel
+            // itself; the rest in the editor.
+            if self.comp.signals.panel(id).is_some() {
+                self.show_surface(id, true);
+            } else if !matches!(
                 self.comp.signals.node(id).map(|n| &n.kind),
                 Some(NodeKind::Value { .. })
             ) {
@@ -1061,7 +1064,9 @@ impl LavmfxApp {
                 self.comp.signals.node(id).map(|n| &n.kind),
                 Some(NodeKind::Value { .. })
             );
-            if !simple || super::dock::is_open(&self.dock, super::dock::Tab::SignalEditor) {
+            if self.comp.signals.panel(id).is_some() {
+                self.show_surface(id, false);
+            } else if !simple || super::dock::is_open(&self.dock, super::dock::Tab::SignalEditor) {
                 super::dock::open_signal_editor(&mut self.dock);
             }
         }
@@ -1089,6 +1094,7 @@ impl LavmfxApp {
             return;
         };
         let mut track_edit = None;
+        let mut open_panel = false;
         let Some(node) = self.comp.signals.node_mut(id) else {
             return;
         };
@@ -1160,10 +1166,21 @@ impl LavmfxApp {
             NodeKind::Looper(l) => {
                 looper_body(ui, &snapshot, id, l, address.as_deref().unwrap_or_default(), beats);
             }
-            NodeKind::Panel(_) => {}
+            NodeKind::Panel(_) => {
+                if ui
+                    .button("Open the control panel")
+                    .on_hover_text("Play it, or press Edit there to add and set up controls")
+                    .clicked()
+                {
+                    open_panel = true;
+                }
+            }
         }
         if let Some(e) = node.error() {
             ui.add(egui::Label::new(RichText::new(e).small().color(pal.danger)).wrap());
+        }
+        if open_panel {
+            self.show_surface(id, false);
         }
         match track_edit {
             Some(TrackEdit::Add(kind)) => {
@@ -1545,6 +1562,20 @@ pub(super) fn drag_handle(ui: &mut egui::Ui, id: Id, name: &str, hover: &str) {
         .response
         .on_hover_text(hover);
     if handle.dragged() {
+        super::effects_ui::drag_label(ui.ctx(), name);
+    }
+}
+
+/// A signal's ≡ and name as one piece to drag onto a parameter.
+pub(super) fn drag_chip(ui: &mut egui::Ui, id: Id, name: &str) {
+    let pal = theme::pal(ui);
+    let r = ui
+        .dnd_drag_source(egui::Id::unique(("signal-chip", id)), SignalDrag(id), |ui| {
+            ui.label(RichText::new(format!("≡ {name}")).small().color(pal.accent));
+        })
+        .response
+        .on_hover_text("Drag onto a parameter to bind it");
+    if r.dragged() {
         super::effects_ui::drag_label(ui.ctx(), name);
     }
 }
@@ -2314,7 +2345,7 @@ fn wave_preview(ui: &mut egui::Ui, l: &Lfo, seed: u64, phase: f64) {
 
 /// The name, double-click to rename (refused names show why). `salt` keeps
 /// the list's and the editor's fields apart. True when clicked.
-fn name_field(ui: &mut egui::Ui, bus: &Signals, id: Id, name: &mut String, salt: &str, width: f32) -> bool {
+pub(super) fn name_field(ui: &mut egui::Ui, bus: &Signals, id: Id, name: &mut String, salt: &str, width: f32) -> bool {
     let key = egui::Id::unique(("signal-rename", id, salt));
     let editing: Option<String> = ui.data(|d| d.get_temp(key));
     let Some(mut text) = editing else {
@@ -2350,8 +2381,18 @@ fn name_field(ui: &mut egui::Ui, bus: &Signals, id: Id, name: &mut String, salt:
     false
 }
 
+/// Whether `text` can be the formula of signal `id`, or of a panel control
+/// (which may have none).
+fn check_text(bus: &Signals, id: Id, text: &str) -> Result<(), String> {
+    match bus.control(id) {
+        Some(_) if text.trim().is_empty() => Ok(()),
+        Some(_) => bus.check_control_formula(id, text),
+        None => bus.check_formula(id, text),
+    }
+}
+
 /// A formula's text: applied when it checks out (syntax, names, no cycle).
-fn formula_field(ui: &mut egui::Ui, bus: &Signals, id: Id, formula: &mut String, salt: &str) {
+pub(super) fn formula_field(ui: &mut egui::Ui, bus: &Signals, id: Id, formula: &mut String, salt: &str) {
     let key = egui::Id::unique(("signal-formula", id, salt));
     // While the field isn't being edited it shows the formula that runs
     // (also after an undo or a load).
@@ -2375,12 +2416,12 @@ fn formula_field(ui: &mut egui::Ui, bus: &Signals, id: Id, formula: &mut String,
              a ? b : c, min max avg clamp mix step pow abs sqrt sin cos floor round fract…",
         );
         if r.changed() {
-            match bus.check_formula(id, &text) {
+            match check_text(bus, id, &text) {
                 Ok(()) => *formula = text.clone(),
                 Err(e) => err = Some(e),
             }
         } else if text != *formula {
-            err = bus.check_formula(id, &text).err();
+            err = check_text(bus, id, &text).err();
         }
         if r.lost_focus() && err.is_some() {
             // Leaving a broken edit: show the formula that runs.
