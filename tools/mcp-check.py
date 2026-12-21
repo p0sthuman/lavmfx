@@ -132,7 +132,9 @@ class App:
         }
         (self.home / "config/preferences.json").write_text(json.dumps(prefs), encoding="utf-8")
 
-    def start(self, wait=60):
+    def start(self, wait=None):
+        # DirectX 12 compiles the shaders at every start: about 1.5 minutes.
+        wait = wait or (240 if self.backend == "dx12" else 60)
         env = {k: v for k, v in os.environ.items() if not k.startswith("LAVMFX_")}
         env["LAVMFX_HOME"] = str(self.home)
         env["RUST_BACKTRACE"] = "1"
@@ -572,7 +574,7 @@ def sound(t):
     t.wait("the playhead moves", lambda: t.position(1, 1) > 200)
     bad = [l for l in t.app.log().splitlines() if t.media.wav.name in l and ("WARN" in l or "ERROR" in l)]
     expect(not bad, "\n".join(bad))
-    found = re.findall(r"audio output: .*?\((.*?)\)", t.app.log())
+    found = re.findall(r"audio output: (.*\(\d+ ch, \d+ Hz\))", t.app.log())
     return f"output {found[-1]}" if found else "no audio output device"
 
 
@@ -992,7 +994,7 @@ def snapshot(t):
 WINDOWS_SHOWN = {
     "main": {},
     "media-bin": {"LAVMFX_SCREENSHOT_BIN": "{files}"},
-    "timeline": {"LAVMFX_SCREENSHOT_TIMELINE": "1"},
+    "timeline": {"LAVMFX_SCREENSHOT_TIMELINE": "1", "LAVMFX_SCREENSHOT_SOURCES": "timeline"},
     "preferences-audio": {"LAVMFX_SCREENSHOT_PREFS": "audio"},
 }
 
