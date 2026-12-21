@@ -17,6 +17,49 @@ pub(super) enum SlotAction {
     Eject,
     MakeStack,
     ResetDuration,
+    ToBin(BinDest),
+}
+
+/// Where clips copied from the grid go: a Media Bin and its page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct BinDest {
+    bin: lavmfx_core::Id,
+    /// `None`: a new page.
+    page: Option<usize>,
+}
+
+/// The bins and their pages, for [`to_bin_menu`].
+pub(super) type BinList = Vec<(lavmfx_core::Id, String, Vec<String>)>;
+
+/// "Copy … to Media Bin" submenu: every page of every bin, and a new page.
+pub(super) fn to_bin_menu(ui: &mut egui::Ui, title: &str, bins: &BinList) -> Option<BinDest> {
+    let mut hit = None;
+    ui.add_enabled_ui(!bins.is_empty(), |ui| {
+        ui.menu_button(title, |ui| {
+            for (i, (bin, name, pages)) in bins.iter().enumerate() {
+                if bins.len() > 1 {
+                    if i > 0 {
+                        ui.separator();
+                    }
+                    ui.label(egui::RichText::new(name).weak());
+                }
+                for (p, page) in pages.iter().enumerate() {
+                    if ui.button(page).clicked() {
+                        hit = Some(BinDest {
+                            bin: *bin,
+                            page: Some(p),
+                        });
+                        ui.close();
+                    }
+                }
+                if ui.button("New page").clicked() {
+                    hit = Some(BinDest { bin: *bin, page: None });
+                    ui.close();
+                }
+            }
+        });
+    });
+    hit
 }
 
 /// The file `clip` would keep as a stack: a plain picture or video clip's.
@@ -71,6 +114,16 @@ impl LavmfxApp {
                 _ => (c, x, v),
             })
         });
+        // Clips were selected in a Media Bin last: the keys act there.
+        if let Some((bin, ids)) = self.bin_keys.clone() {
+            if copy || cut {
+                self.copy_bin_clips(ctx, bin, &ids, cut);
+            }
+            if paste {
+                self.paste_to_bin(bin, ids.last().copied());
+            }
+            return;
+        }
         if cut {
             self.copy_selection(ctx, true);
         } else if copy {
@@ -99,6 +152,35 @@ impl LavmfxApp {
             if cut { "Cut" } else { "Copied" },
             if n == 1 { "" } else { "s" }
         );
+    }
+
+    /// Copies of the grid's clips at `slots` go to a Media Bin page (a new one
+    /// is named `page_name`).
+    pub(super) fn copy_to_bin(&mut self, slots: &[(usize, usize)], to: BinDest, page_name: &str) {
+        let mut clips = lavmfx_core::clipboard::ClipBoard::default();
+        if !clips.copy(&self.comp, slots) {
+            self.status = "No clips to copy".into();
+            return;
+        }
+        let Some(page) = to.page.or_else(|| self.comp.add_bin_page(to.bin, page_name)) else {
+            return;
+        };
+        let n = clips.paste_to_bin(&mut self.comp, to.bin, page, usize::MAX);
+        if let Some(b) = self.comp.bin_mut(to.bin) {
+            b.set_page(page);
+            let page = b.pages.get(page).map_or("", |p| p.name.as_str());
+            self.status = format!("{n} clip(s) copied to {} › {page}", b.name);
+        }
+    }
+
+    /// The bins and pages clips can be copied to.
+    pub(super) fn bin_list(&self) -> BinList {
+        let pages = |b: &lavmfx_core::bin::MediaBin| b.pages.iter().map(|p| p.name.clone()).collect();
+        self.comp
+            .bins
+            .iter()
+            .map(|b| (b.id, b.name.clone(), pages(b)))
+            .collect()
     }
 
     /// Paste at the focused slot (one copied clip: into every selected slot).
@@ -152,6 +234,10 @@ impl LavmfxApp {
                 self.paste_clips();
             }
             SlotAction::Eject => return Some(slot),
+            SlotAction::ToBin(to) => {
+                let slots: Vec<_> = self.selection.iter().copied().collect();
+                self.copy_to_bin(&slots, to, "");
+            }
             SlotAction::ResetDuration => self.reset_selected_durations(),
             SlotAction::MakeStack => {
                 let c = &mut self.comp;
@@ -172,6 +258,7 @@ pub(super) fn slot_menu(
     r: &egui::Response,
     clip: Option<&lavmfx_core::Clip>,
     can_paste: bool,
+    bins: &BinList,
     target: &super::shortcuts::LearnTarget,
 ) -> Option<SlotAction> {
     let clip = clip.filter(|c| !c.is_empty());
@@ -179,6 +266,7 @@ pub(super) fn slot_menu(
     let stack = clip.is_some_and(|c| stackable(c).is_some());
     let timed = clip.is_some_and(timed_file);
     let mut hit = None;
+    let mut to_bin = None;
     r.context_menu(|ui| {
         let mut item = |ui: &mut egui::Ui, enabled: bool, label: &str, a: SlotAction| {
             if ui.add_enabled(enabled, egui::Button::new(label)).clicked() {
@@ -189,6 +277,9 @@ pub(super) fn slot_menu(
         item(ui, filled, "Copy    Ctrl+C", SlotAction::Copy);
         item(ui, filled, "Cut    Ctrl+X", SlotAction::Cut);
         item(ui, can_paste, "Paste    Ctrl+V", SlotAction::Paste);
+        if filled && let Some(to) = to_bin_menu(ui, "Copy to Media Bin", bins) {
+            to_bin = Some(to);
+        }
         ui.separator();
         if stack {
             item(ui, true, "Make Stack", SlotAction::MakeStack);
@@ -199,5 +290,5 @@ pub(super) fn slot_menu(
         item(ui, filled, "Clear    Del", SlotAction::Eject);
         super::signals_ui::unlink_items(ui, target);
     });
-    hit
+    hit.or(to_bin.map(SlotAction::ToBin))
 }

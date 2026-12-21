@@ -357,6 +357,7 @@ impl LavmfxApp {
         // Launching the clip that plays on the layer restarts it.
         if let Some(pb) = &mut self.playing[li]
             && pb.slot == slot
+            && pb.folder.is_none()
         {
             pb.scrub_to(0.0);
             pb.played = 0.0;
