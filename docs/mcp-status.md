@@ -13,7 +13,14 @@ Code: `app/lavmfx-mcp/` (the MCP program), `app/lavmfx/src/app/agent_api.rs`
 
 "Unit" = `cargo test` (runs in CI on Linux and Windows). "Live" = run by
 hand against a running LAVMFX on Linux through `lavmfx-mcp` over stdio, with
-a scratch `LAVMFX_HOME` and a null audio sink.
+a scratch `LAVMFX_HOME` and a null audio sink. "Script" = `tools/mcp-check.py`,
+which starts the app and calls every tool; it passes on Linux (2026-12-21) and
+is ready to run on Windows. Run it after a change here:
+
+```sh
+cd app && cargo build --release -p lavmfx -p lavmfx-mcp && cd ..
+python3 tools/mcp-check.py            # --claude: also a task done by Claude Code
+```
 
 | Area | Tools | Tested |
 |---|---|---|
@@ -21,17 +28,17 @@ a scratch `LAVMFX_HOME` and a null audio sink.
 | Looking | `get_overview` (short; `layer` lists one layer's slots), `get_object`, `snapshot` | Unit, live (also on a 408-column, 8-layer composition) |
 | Parameters | `list_parameters`, `get_parameters`, `set_parameter`, `patch_object` | Unit, live |
 | Playing | `connect_clip`, `connect_column`, `disconnect_all`, `trigger` | Unit, live |
-| Video effects | `list_effects`, `add_effect`, `remove_effect` | Unit, live (built-in effects only) |
-| Audio effects | `list_audio_effects`, `add_audio_effect`, `remove_audio_effect` | Unit, live (layer chain only) |
-| Clip slots | `list_sources`, `load_clip` | Live with generated sources only |
+| Video effects | `list_effects`, `add_effect`, `remove_effect` | Unit, live, script (every effect added, drawn and removed) |
+| Audio effects | `list_audio_effects`, `add_audio_effect`, `remove_audio_effect` | Unit, live, script (layer and clip chains) |
+| Clip slots | `list_sources`, `load_clip` | Script: every source; H.264, HEVC, VP9, ProRes, HAP, MJPEG, GIF, PNG and WAV files |
 | Grid | `add_layer`, `remove_layer`, `add_column`, `remove_column` | Live |
-| Files | `open_composition`, `save_composition`, `new_composition` (refused with unsaved changes unless `discard_unsaved`; save-as needs `overwrite` to replace another file) | Live with `.lavmfx` files |
+| Files | `open_composition`, `save_composition`, `new_composition` (refused with unsaved changes unless `discard_unsaved`; save-as needs `overwrite` to replace another file) | Live and script with `.lavmfx` files |
 | Outputs | `get_outputs`, `set_outputs` | Live: reading, test card, mode `disabled`, a wrong screen number. Not the other modes (see below) |
-| Cues | `cue`, `show_cue` | Unit |
-| Show timeline | `get_timeline`, `edit_timeline`, `timeline_transport` | Unit |
-| Signals and senders | `get_signals`, `edit_signals`, `get_senders` | Unit; adding a value with limits also live, straight over REST |
-| Media Bins | `get_bins`, `edit_bins` | Unit |
-| Mixers | `get_mixers`, `edit_mixers` | Unit |
+| Cues | `cue`, `show_cue` | Unit, script |
+| Show timeline | `get_timeline`, `edit_timeline`, `timeline_transport` | Unit, script (edit, play, render to a file) |
+| Signals and senders | `get_signals`, `edit_signals`, `get_senders` | Unit, script (values, formula, math, LFO, sequencer, looper, panel, OSC sender) |
+| Media Bins | `get_bins`, `edit_bins` | Unit, script |
+| Mixers | `get_mixers`, `edit_mixers` | Unit, script |
 | History | `undo`, `redo` (each change is its own undo step) | Live |
 | Safety | `/api/v1/lavmfx/…` answers 403 to other computers; Arena-style endpoints unchanged | Live on Linux |
 | Packages | `lavmfx-mcp` next to the app; AppImage `--mcp` | `build-linux-native.sh` only |
@@ -51,6 +58,8 @@ a scratch `LAVMFX_HOME` and a null audio sink.
 | Events from the app | The server only answers requests: it doesn't tell the assistant when a clip changes or a value moves (MCP notifications / resources). |
 | Thumbnails | No clip thumbnails, only the composition snapshot. |
 | Output setup editing | Slices can be turned on and off, but not created, moved or warped. |
+| Clear answers | `connect_clip` and `cue` say "action" also for a layer, slot or cue that doesn't exist. `edit_timeline` accepts a generator name that doesn't exist; the clip then plays black. A second Transform effect can be added but not removed. |
+| Making parameter cues | `show_cue` recalls them; recording one is only possible in the app. |
 | macOS | Builds in CI; no macOS package yet, so nothing ships the MCP program there. |
 
 ## Needs checking
@@ -69,21 +78,15 @@ if it failed.
    `dist/`.
 2. **Windows cross-build** (about 10 min). Run `packaging/build-windows.sh`.
    Expect `lavmfx-mcp.exe` in the `.zip`.
-3. **Real media** (about 5 min). With LAVMFX running and the webserver on:
-   `load_clip` with a video file, then a file with sound, then
-   `add_audio_effect` on that clip (`/composition/layers/1/clips/1`). Use a
-   null audio sink so nothing is heard. Expect the clip to load and the effect
-   to be added.
-4. **`.avc` import** (about 5 min). `open_composition` with an Arena `.avc`
+3. **`.avc` import** (about 5 min). `open_composition` with an Arena `.avc`
    file. Expect "Imported …" and the layers in `get_overview`.
-5. **Undo with playing clips** (about 5 min). Play clips on two layers,
+4. **Undo with playing clips** (about 5 min). Play clips on two layers,
    `add_layer` at position 1, `remove_layer`, then `undo` twice. Expect the
    same clips to keep playing on the same layers.
 
-6. **Signals from an assistant** (about 10 min). Ask it to add an LFO, bind it
-   to layer 1's opacity, then build a control panel with a multi select that
-   selects the layers. Expect the opacity to move, the panel to appear and
-   Ctrl+Z to undo each step. The same for a Media Bin and a mixer.
+5. **Signals from an assistant** (about 10 min). Ask it to build a control
+   panel with a multi select that selects the layers. Expect the panel to
+   appear and Ctrl+Z to undo each step. The same for a Media Bin and a mixer.
 
 ### With a display and a show (needs someone at the machine)
 
@@ -105,6 +108,11 @@ These change what an audience would see, so they weren't run unattended.
    hitch, and check the log for lines starting `watchdog: UI thread`.
 
 ### On Windows
+
+0. **The script** (about 2 min). `python tools/mcp-check.py --outputs --claude`,
+   then again with `--backend dx12` and `--backend vulkan`. It covers item 2
+   and the output modes; the whole Windows list is in
+   [windows-test-handoff.md](windows-test-handoff.md).
 
 1. **Native build and installer** (about 30 min). Run
    `packaging/build-windows-native.sh` from Git Bash. Expect
