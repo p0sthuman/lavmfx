@@ -201,6 +201,10 @@ Status words used below:
 - **Game controller** learn: buttons can press commands or flip parameters,
   triggers set a value like a fader, and sticks nudge a value while held.
   *new; built, untested on most pads*
+- **Soft takeover** for MIDI, DMX and gamepad faders: when a parameter isn't
+  where the fader stands, it can wait to be picked up (Pickup) or move along
+  until the two meet (Fade) instead of jumping. For all mappings, or one by
+  one in the learn windows. *new*
 - OSC input and output. **OSC 1.0 address wildcards** (`*`, `?`, `[a-z]`,
   `{a,b}`) let one message reach many targets, as one undo step. *new*
 - **OSC Query**: the parameter tree is served on the webserver port, so OSC

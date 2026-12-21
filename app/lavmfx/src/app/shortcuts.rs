@@ -15,13 +15,14 @@ use eframe::egui::{self, Key, RichText};
 use lavmfx_core::Id;
 use lavmfx_core::control::{self, Value};
 use lavmfx_core::gamepad::{self as pad, PadEvent, PadShortcut, PadState};
+use lavmfx_core::takeover::Takeover;
 use lavmfx_io::dmx::DmxReceiver;
 use lavmfx_io::gamepad::Gamepads;
 use lavmfx_io::midi::{self, MidiIn, MidiInputs, MidiKind, MidiMsg, MidiOutputs};
 use serde::{Deserialize, Serialize};
 
 use super::live::{KeyKind, KeyShortcut, default_keys};
-use super::{LavmfxApp, theme};
+use super::{LavmfxApp, takeover, theme};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MidiShortcut {
@@ -34,6 +35,9 @@ pub struct MidiShortcut {
     pub number: u8,
     pub address: String,
     pub action: KeyKind,
+    /// Soft takeover of a fader; `None` = [`Shortcuts::takeover`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub takeover: Option<Takeover>,
 }
 
 impl MidiShortcut {
@@ -65,6 +69,9 @@ pub struct DmxShortcut {
     pub channel: u16,
     pub address: String,
     pub action: KeyKind,
+    /// Soft takeover of a fader; `None` = [`Shortcuts::takeover`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub takeover: Option<Takeover>,
 }
 
 impl DmxShortcut {
@@ -128,6 +135,9 @@ pub struct Shortcuts {
     pub dmx: Vec<DmxShortcut>,
     /// Game controller buttons / axes.
     pub pads: Vec<PadShortcut>,
+    /// What MIDI, DMX and gamepad faders do when their parameter is
+    /// elsewhere; a mapping can have its own.
+    pub takeover: Takeover,
 }
 
 impl Default for Shortcuts {
@@ -137,6 +147,7 @@ impl Default for Shortcuts {
             midi: Vec::new(),
             dmx: Vec::new(),
             pads: Vec::new(),
+            takeover: Takeover::Off,
         }
     }
 }
@@ -390,7 +401,8 @@ impl LavmfxApp {
                     channel: m.msg.channel,
                     number: m.msg.number,
                     address: String::new(),
-                    action: KeyKind::Trigger
+                    action: KeyKind::Trigger,
+                    takeover: None,
                 }
                 .label(),
                 (m.msg.value * 127.0).round()
@@ -415,6 +427,11 @@ impl LavmfxApp {
                 }
                 let v = if s.kind == MidiKind::Note && s.action == KeyKind::Trigger {
                     Value::Bool(m.msg.value > 0.0)
+                } else if s.action == KeyKind::Absolute {
+                    match self.take_over(&m.device, &s.label(), &s.address, s.takeover, m.msg.value) {
+                        Some(v) => v,
+                        None => continue,
+                    }
                 } else {
                     self.shortcut_value(&s.address, s.action, m.msg.value)
                 };
@@ -443,6 +460,7 @@ impl LavmfxApp {
             number: m.msg.number,
             address: address.clone(),
             action: midi_action(is_range, m.msg.kind),
+            takeover: None,
         };
         // One control does one thing: drop its old mapping.
         self.shortcuts
@@ -593,7 +611,12 @@ impl LavmfxApp {
                     let rising = prev < 128 && v >= 128;
                     let falling = prev >= 128 && v < 128;
                     let value = match s.action {
-                        KeyKind::Absolute => Value::Float(f64::from(v) / 255.0),
+                        KeyKind::Absolute => {
+                            match self.take_over("dmx", &s.label(), &s.address, s.takeover, f64::from(v) / 255.0) {
+                                Some(v) => v,
+                                None => continue,
+                            }
+                        }
                         _ if holds(&s.address) && (rising || falling) => Value::Bool(rising),
                         _ if !rising => continue,
                         a => match self.shortcut_value(&s.address, a, 1.0) {
@@ -619,6 +642,7 @@ impl LavmfxApp {
             address: address.clone(),
             // Faders follow the channel; commands fire when it crosses 50 %.
             action: if is_range { KeyKind::Absolute } else { KeyKind::Trigger },
+            takeover: None,
         };
         if self.shortcuts.dmx.contains(&s) {
             return;
@@ -672,6 +696,12 @@ impl LavmfxApp {
                     // A press is a trigger; a release only reaches clips (piano style)
                     // and panel buttons.
                     Some(pad::Send::Value(Value::Bool(true))) if !wants_release(&s.address) => Value::Trigger,
+                    Some(pad::Send::Value(Value::Float(v))) if s.mode == pad::Mode::Absolute => {
+                        match self.take_over(&e.device, &s.label(), &s.address, s.takeover, v) {
+                            Some(v) => v,
+                            None => continue,
+                        }
+                    }
                     Some(pad::Send::Value(v)) => v,
                 };
                 self.control(&s.address, v);
@@ -700,6 +730,7 @@ impl LavmfxApp {
             input: e.input,
             address: address.clone(),
             mode: pad::learn_mode(e.input, is_range),
+            takeover: None,
         };
         if self.shortcuts.pads.contains(&s) {
             return;
@@ -934,6 +965,8 @@ impl LavmfxApp {
         };
         let mut open = true;
         let mut remove: Option<usize> = None;
+        let mut set_own: Option<(usize, Option<Takeover>)> = None;
+        let mut set_all: Option<Takeover> = None;
         let mut clear = false;
         let mut done = false;
         let shown = egui::Window::new(title)
@@ -1004,14 +1037,16 @@ impl LavmfxApp {
                 }
                 ui.separator();
                 if let Some(a) = &target {
-                    let rows: Vec<(usize, String)> = match kind {
+                    // (index, text, takeover setting of a fader)
+                    let fader = |a: KeyKind, t: Option<Takeover>| (a == KeyKind::Absolute).then_some(t);
+                    let rows: Vec<(usize, String, Option<Option<Takeover>>)> = match kind {
                         LearnKind::Keyboard => self
                             .shortcuts
                             .keys
                             .iter()
                             .enumerate()
                             .filter(|(_, s)| &s.address == a)
-                            .map(|(i, s)| (i, key_label(s)))
+                            .map(|(i, s)| (i, key_label(s), None))
                             .collect(),
                         LearnKind::Midi => self
                             .shortcuts
@@ -1021,7 +1056,7 @@ impl LavmfxApp {
                             .filter(|(_, s)| &s.address == a)
                             .map(|(i, s)| {
                                 let dev = s.device.clone().unwrap_or_else(|| "any device".into());
-                                (i, format!("{} · {dev}", s.label()))
+                                (i, format!("{} · {dev}", s.label()), fader(s.action, s.takeover))
                             })
                             .collect(),
                         LearnKind::Dmx => self
@@ -1030,7 +1065,10 @@ impl LavmfxApp {
                             .iter()
                             .enumerate()
                             .filter(|(_, s)| &s.address == a)
-                            .map(|(i, s)| (i, format!("Lumiverse {} · channel {}", s.lumiverse, s.channel)))
+                            .map(|(i, s)| {
+                                let t = format!("Lumiverse {} · channel {}", s.lumiverse, s.channel);
+                                (i, t, fader(s.action, s.takeover))
+                            })
                             .collect(),
                         LearnKind::Gamepad => self
                             .shortcuts
@@ -1040,14 +1078,15 @@ impl LavmfxApp {
                             .filter(|(_, s)| &s.address == a)
                             .map(|(i, s)| {
                                 let dev = s.device.clone().unwrap_or_else(|| "any pad".into());
-                                (i, format!("{} · {} · {dev}", s.label(), pad_mode_label(s.mode)))
+                                let own = (s.mode == pad::Mode::Absolute).then_some(s.takeover);
+                                (i, format!("{} · {} · {dev}", s.label(), pad_mode_label(s.mode)), own)
                             })
                             .collect(),
                     };
                     if rows.is_empty() {
                         ui.label(RichText::new("No shortcut yet.").weak());
                     }
-                    for (i, t) in rows {
+                    for (i, t, own) in rows {
                         ui.horizontal(|ui| {
                             if super::widgets::icon_button(
                                 ui,
@@ -1061,10 +1100,31 @@ impl LavmfxApp {
                             {
                                 remove = Some(i);
                             }
-                            ui.label(t);
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if let Some(mut own) = own
+                                    && takeover::picker(ui, ("takeover", i), &mut own, Some(self.shortcuts.takeover))
+                                {
+                                    set_own = Some((i, own));
+                                }
+                                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                                    ui.add(egui::Label::new(&t).truncate()).on_hover_text(&t);
+                                });
+                            });
                         });
                     }
                     ui.separator();
+                }
+                if kind != LearnKind::Keyboard {
+                    ui.horizontal(|ui| {
+                        ui.label("Soft takeover").on_hover_text(
+                            "What a fader does when its parameter is somewhere else, e.g. after selecting another \
+                             layer. For every MIDI, DMX and gamepad mapping without its own setting.",
+                        );
+                        let mut t = Some(self.shortcuts.takeover);
+                        if takeover::picker(ui, "takeover-all", &mut t, None) {
+                            set_all = t;
+                        }
+                    });
                 }
                 ui.horizontal(|ui| {
                     let n = match kind {
@@ -1091,6 +1151,20 @@ impl LavmfxApp {
             });
         if let Some(l) = &mut self.learn {
             l.window = shown.map(|r| r.response.rect);
+        }
+        if let Some(t) = set_all {
+            self.shortcuts.takeover = t;
+            self.save_shortcuts();
+        }
+        if let Some((i, t)) = set_own {
+            let s = &mut self.shortcuts;
+            match kind {
+                LearnKind::Keyboard => {}
+                LearnKind::Midi => s.midi[i].takeover = t,
+                LearnKind::Dmx => s.dmx[i].takeover = t,
+                LearnKind::Gamepad => s.pads[i].takeover = t,
+            }
+            self.save_shortcuts();
         }
         if let Some(i) = remove {
             match kind {
@@ -1137,6 +1211,7 @@ mod tests {
             number: 60,
             address: "/composition/columns/1/connect".into(),
             action: KeyKind::Trigger,
+            takeover: None,
         };
         assert_eq!(s.label(), "C3 ch1");
         let m = |dev: &str, n| MidiIn {
@@ -1163,6 +1238,7 @@ mod tests {
             number: 7,
             address: "/composition/master".into(),
             action: KeyKind::Absolute,
+            takeover: Some(Takeover::Pickup),
         });
         let j = serde_json::to_string(&s).unwrap();
         let back: Shortcuts = serde_json::from_str(&j).unwrap();
