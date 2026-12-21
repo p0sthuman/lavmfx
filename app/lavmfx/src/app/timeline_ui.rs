@@ -387,7 +387,7 @@ impl LavmfxApp {
     }
 
     fn timeline_bar(&mut self, ui: &mut egui::Ui) {
-        use super::shortcuts::{LearnTarget, learn_target};
+        use super::shortcuts::LearnTarget;
         ui.horizontal_wrapped(|ui| {
             let size = vec2(22.0, 20.0);
             let playing = self.tl_run.playing();
@@ -407,21 +407,13 @@ impl LavmfxApp {
             } else {
                 "Play the timeline"
             });
-            learn_target(
-                ui,
-                play.rect,
-                LearnTarget::Address("/composition/timeline/toggle".into()),
-            );
+            super::signals_ui::button_target(ui, &play, LearnTarget::Address("/composition/timeline/toggle".into()));
             if play.clicked() {
                 self.timeline_cmd(lavmfx_core::control::TimelineCmd::Toggle);
             }
             let back = widgets::icon_button(ui, widgets::Icon::PrevClip, false, size, true)
                 .on_hover_text("Back to the start (of the loop region while looping)");
-            learn_target(
-                ui,
-                back.rect,
-                LearnTarget::Address("/composition/timeline/restart".into()),
-            );
+            super::signals_ui::button_target(ui, &back, LearnTarget::Address("/composition/timeline/restart".into()));
             if back.clicked() {
                 self.timeline_cmd(lavmfx_core::control::TimelineCmd::Restart);
             }
@@ -435,7 +427,7 @@ impl LavmfxApp {
                 "Loop the region set on the ruler (drag on the ruler to set it)",
                 vec2(44.0, 20.0),
             );
-            learn_target(ui, r.rect, LearnTarget::Address("/composition/timeline/loop".into()));
+            super::signals_ui::button_target(ui, &r, LearnTarget::Address("/composition/timeline/loop".into()));
             if r.clicked() {
                 self.comp.timeline.looping = looping;
             }

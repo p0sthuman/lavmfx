@@ -115,7 +115,12 @@ impl LavmfxApp {
 }
 
 /// Right-click menu of a slot.
-pub(super) fn slot_menu(r: &egui::Response, filled: bool, can_paste: bool) -> Option<SlotAction> {
+pub(super) fn slot_menu(
+    r: &egui::Response,
+    filled: bool,
+    can_paste: bool,
+    target: &super::shortcuts::LearnTarget,
+) -> Option<SlotAction> {
     let mut hit = None;
     r.context_menu(|ui| {
         let mut item = |ui: &mut egui::Ui, enabled: bool, label: &str, a: SlotAction| {
@@ -129,6 +134,7 @@ pub(super) fn slot_menu(r: &egui::Response, filled: bool, can_paste: bool) -> Op
         item(ui, can_paste, "Paste    Ctrl+V", SlotAction::Paste);
         ui.separator();
         item(ui, filled, "Clear    Del", SlotAction::Eject);
+        super::signals_ui::unlink_items(ui, target);
     });
     hit
 }

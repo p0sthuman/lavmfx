@@ -225,6 +225,9 @@ When a check needs sound, start at a low volume.
   - The web page on a real phone and tablet (iOS and Android): two fingers at
     once, turning the device, locking the screen while a button is held.
   - An OSC Query app lists the controls under `/composition/signals/<panel>`.
+- **Drop a signal on any control:** faders and buttons in the grid, clips,
+  columns, decks, toolbar, cue list, timeline and effect switches; right-click
+  to unlink; save, reopen, undo / redo.
 - **Media Bin** (View › Panels › Media Bin; passed on Linux 2026-12-20):
   - On Windows and macOS: right-click a clip › Show in file manager selects
     the file; dropping files and folders from the file manager.

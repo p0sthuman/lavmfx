@@ -652,6 +652,13 @@ pub fn read(comp: &mut Composition, sel: &Selection, address: &str) -> Option<Va
     with_param(comp, &refs, false, |p| (read_param(p), false))?
 }
 
+/// The id of the param (a value, a switch, a button) at `address`.
+pub fn param_id(comp: &mut Composition, sel: &Selection, address: &str) -> Option<crate::Id> {
+    let segs = segments(address, sel)?;
+    let refs: Vec<&str> = segs.iter().map(String::as_str).collect();
+    with_param(comp, &refs, false, |p| (p.get("id").and_then(J::as_i64), false))?
+}
+
 /// The param at `address` as its REST JSON (value in its own units, with
 /// `min` / `max` / `options`…), without ids and animation state. For callers
 /// that want more than [`read`]'s normalised value (the MCP server).

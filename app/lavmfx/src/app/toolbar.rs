@@ -176,9 +176,9 @@ impl LavmfxApp {
                         .min_size(vec2(36.0, H)),
                 )
                 .on_hover_text("Tap in time (2+ taps set the BPM; each tap lands on a beat). Key: Space");
-            super::shortcuts::learn_target(
+            super::signals_ui::button_target(
                 ui,
-                tap.rect,
+                &tap,
                 super::shortcuts::LearnTarget::Address("/composition/tempocontroller/tempotap".into()),
             );
             if tap.clicked() {
@@ -207,9 +207,9 @@ impl LavmfxApp {
                 self.prefs_dirty = Some(Instant::now());
             }
             let rs = btn(ui, "RESYNC", "Restart the beat at bar 1");
-            super::shortcuts::learn_target(
+            super::signals_ui::button_target(
                 ui,
-                rs.rect,
+                &rs,
                 super::shortcuts::LearnTarget::Address("/composition/tempocontroller/resync".into()),
             );
             if rs.clicked() {
@@ -228,13 +228,14 @@ impl LavmfxApp {
             }
             // Blackout = composition bypassed: the picture goes black, sound goes on.
             let mut black = self.comp.bypassed.value;
-            widgets::toggle_box(
+            let r = widgets::toggle_box(
                 ui,
                 &mut black,
                 "BLACKOUT",
                 "Black picture on every output (sound keeps playing); also /composition/bypassed",
                 vec2(84.0, H),
             );
+            super::signals_ui::button_target(ui, &r, super::shortcuts::LearnTarget::Param(self.comp.bypassed.id));
             if black != self.comp.bypassed.value {
                 self.comp.bypassed.value = black;
             }

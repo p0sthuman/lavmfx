@@ -10,7 +10,7 @@ use lavmfx_render::EffectDraw;
 use super::shortcuts::{LearnTarget, learn_target};
 use super::theme::ROW_H;
 use super::widgets::{
-    Icon, RowOpts, Wheel, band_right, bool_row, category, choice_combo_with, choice_row, drag_grip, fold_arrow,
+    Icon, RowOpts, Wheel, band_right, bool_param_row, category, choice_combo_with, choice_row, drag_grip, fold_arrow,
     icon_button, param_row, reset_on_right_click, search_field, section_header, toggle_box, wheel_slider,
 };
 
@@ -449,7 +449,8 @@ fn effect_block(
             action = Some(Action::Remove(i));
         }
         if let Some(b) = &mut fx.bypassed {
-            toggle_box(ui, &mut b.value, "B", "Bypass", cell);
+            let r = toggle_box(ui, &mut b.value, "B", "Bypass", cell);
+            super::signals_ui::button_target(ui, &r, LearnTarget::Param(b.id));
         }
         if let Some(Param::Choice(c)) = fx.mixer.get_mut(BLEND_KEY) {
             // Narrow panels keep more room for the name.
@@ -664,7 +665,7 @@ pub fn param_widget(
             }
         }
         Param::Bool(b) => {
-            bool_row(ui, k, &mut b.value, "");
+            bool_param_row(ui, k, b, "");
         }
         Param::Color(c) => {
             let top = ui.cursor().top();

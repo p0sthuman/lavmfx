@@ -7,7 +7,8 @@ use lavmfx_core::audiofx::AUDIO_EFFECTS;
 use lavmfx_core::{AudioEffect, AudioTrack, IdGen, Param};
 
 use super::widgets::{
-    Icon, RowOpts, Wheel, band_right, bool_row, icon_button, param_row, section_header_dim, toggle_box, wheel_slider,
+    Icon, RowOpts, Wheel, band_right, bool_param_row, icon_button, param_row, section_header_dim, toggle_box,
+    wheel_slider,
 };
 
 /// What our 0..1 → sound mapping is (hover text).
@@ -105,7 +106,7 @@ pub fn audio_fx_rows(
                         )
                         .changed;
                     }
-                    Param::Bool(b) => changed |= bool_row(ui, pname, &mut b.value, hint(&name, pname)),
+                    Param::Bool(b) => changed |= bool_param_row(ui, pname, b, hint(&name, pname)),
                     _ => {}
                 }
             }

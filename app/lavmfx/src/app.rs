@@ -64,7 +64,7 @@ mod widgets;
 use lavmfx_core::effects::FxTarget;
 use lavmfx_core::mix::shader_blend;
 use shortcuts::{LearnTarget, learn_target};
-use widgets::{RowOpts, Wheel, choice_combo, choice_combo_with, choice_row, param_row, section, toggle, wheel_slider};
+use widgets::{RowOpts, Wheel, choice_combo, choice_combo_with, choice_row, param_row, section, wheel_slider};
 
 const COMP_SIZE: (u32, u32) = (1920, 1080);
 const CLIP_W: f32 = 112.0;
@@ -290,6 +290,7 @@ pub struct LavmfxApp {
     /// Panel buttons held down by a key: (key, address).
     held_keys: Vec<(egui::Key, String)>,
     pub(crate) link_run: lavmfx_core::signal::links::LinkRun,
+    link_params: signals_ui::LinkParams,
     /// RESYNC was pressed: restart LFOs and sequencers on the next step.
     pub(crate) resync_signals: bool,
     /// Event parameters pressed since the last frame ([`lavmfx_core::trigger`]),
@@ -471,6 +472,7 @@ impl LavmfxApp {
             signal_frame: Default::default(),
             held_keys: Vec::new(),
             link_run: Default::default(),
+            link_params: Default::default(),
             resync_signals: false,
             fired: Vec::new(),
             tapped: Vec::new(),
@@ -4020,16 +4022,14 @@ impl LavmfxApp {
         ui.horizontal(|ui| {
             for (i, deck) in self.comp.decks.iter().enumerate() {
                 let r = ui.selectable_label(i == active, &deck.name.value);
-                learn_target(
-                    ui,
-                    r.rect,
-                    LearnTarget::Address(format!("/composition/decks/{}/select", i + 1)),
-                );
+                let target = LearnTarget::Address(format!("/composition/decks/{}/select", i + 1));
+                learn_target(ui, r.rect, target.clone());
                 if r.clicked() {
                     switch_to = Some(i);
                 }
                 r.context_menu(|ui| {
                     ui.label(RichText::new(&deck.name.value).weak());
+                    signals_ui::unlink_items(ui, &target);
                     if ui.button("Rename…").clicked() {
                         rename_deck = Some(i);
                         ui.close();
@@ -4117,9 +4117,8 @@ impl LavmfxApp {
                         let mut v = cf.phase.value;
                         let r = wheel_slider(ui, &mut v, -1.0..=1.0, Wheel::Linear, false)
                             .on_hover_text("Crossfader (double-click: centre)");
-                        learn_target(ui, r.rect, LearnTarget::Param(cf.phase.id));
                         cf.phase.set(if r.double_clicked() { 0.0 } else { v });
-                        widgets::reset_on_right_click(&r, &mut cf.phase, Some(0.0));
+                        signals_ui::fader_target(ui, &r, &mut cf.phase, Some(0.0));
                         if ui.small_button("B").on_hover_text("Crossfader to B").clicked() {
                             cf.phase.set(1.0);
                         }
@@ -4139,16 +4138,14 @@ impl LavmfxApp {
                     let r = ui
                         .add_sized([CLIP_W, 18.0], b)
                         .on_hover_text("Launch column (right-click: column menu)");
-                    learn_target(
-                        ui,
-                        r.rect,
-                        LearnTarget::Address(format!("/composition/columns/{}/connect", ci + 1)),
-                    );
+                    let target = LearnTarget::Address(format!("/composition/columns/{}/connect", ci + 1));
+                    learn_target(ui, r.rect, target.clone());
                     if r.clicked() {
                         launch = Some(ci);
                     }
                     let n = self.comp.columns.len();
                     r.context_menu(|ui| {
+                        signals_ui::unlink_items(ui, &target);
                         if let Some(a) = structure::column_menu(ui, Some(ci), n) {
                             grid_action = Some(a);
                         }
@@ -4263,11 +4260,9 @@ impl LavmfxApp {
                             opening: opening == Some(ci) || queued.contains(&ci),
                         };
                         let (pick, name) = clip_slot(ui, (li, ci), clip, thumb, wave.as_deref(), audio_only, state);
-                        learn_target(
-                            ui,
-                            pick.rect,
-                            LearnTarget::Address(format!("/composition/layers/{}/clips/{}/connect", li + 1, ci + 1)),
-                        );
+                        let target =
+                            LearnTarget::Address(format!("/composition/layers/{}/clips/{}/connect", li + 1, ci + 1));
+                        learn_target(ui, pick.rect, target.clone());
                         // Thumbnail: trigger (empty slot: select). Name strip: select.
                         // Thumbnail: select (+ preview on a plain click). Name strip: trigger live.
                         if pick.clicked() {
@@ -4290,8 +4285,11 @@ impl LavmfxApp {
                             }
                         }
                         let can_paste = !self.clipboard.is_empty();
-                        if let Some(a) = clipboard::slot_menu(&pick, !clip.is_empty(), can_paste)
-                            .or_else(|| name.as_ref().and_then(|n| clipboard::slot_menu(n, true, can_paste)))
+                        if let Some(a) =
+                            clipboard::slot_menu(&pick, !clip.is_empty(), can_paste, &target).or_else(|| {
+                                name.as_ref()
+                                    .and_then(|n| clipboard::slot_menu(n, true, can_paste, &target))
+                            })
                         {
                             menu = Some(((li, ci), a));
                         }
@@ -5794,10 +5792,11 @@ impl eframe::App for LavmfxApp {
         self.grid_view = egui::Rect::NOTHING; // set again if the grid is drawn
         self.preview_fx_keep = false;
         prof::mark("menu/toolbar/status");
-        signals_ui::publish(ui.ctx(), &self.comp.signals, &self.comp.signal_links);
+        self.publish_signals(&ctx);
         self.bin_drops.new_frame();
         self.tick_surfaces(ui.ctx());
         egui::CentralPanel::no_frame().show(ui, |ui| dock::show(self, ui));
+        self.signal_drop(&ctx);
         self.loop_parameter_request(&ctx);
         self.signal_link_edits(&ctx);
         self.colour_seq_request(&ctx);
@@ -5986,14 +5985,16 @@ fn group_band(
                         ui.close();
                     }
                 });
-                toggle(ui, &mut g.bypassed.value, "B", "Bypass group");
-                toggle(ui, &mut g.solo.value, "S", "Solo group");
+                for (p, label, hover) in [(&mut g.bypassed, "B", "Bypass group"), (&mut g.solo, "S", "Solo group")] {
+                    let r = widgets::toggle_box(ui, &mut p.value, label, hover, vec2(0.0, 0.0));
+                    signals_ui::button_target(ui, &r, LearnTarget::Param(p.id));
+                }
                 ui.spacing_mut().slider_width = ui.available_width() - 4.0;
                 let mut v = g.master.value;
                 let r = wheel_slider(ui, &mut v, 0.0..=1.0, Wheel::Linear, false)
                     .on_hover_text("Group master (double-click: 100 %)");
                 g.master.set(if r.double_clicked() { 1.0 } else { v });
-                widgets::reset_on_right_click(&r, &mut g.master, Some(1.0));
+                signals_ui::fader_target(ui, &r, &mut g.master, Some(1.0));
             });
         })
         .response
@@ -6048,20 +6049,17 @@ fn layer_header(
                 ui.spacing_mut().item_spacing = vec2(2.0, 2.0);
                 let x = widgets::icon_button(ui, widgets::Icon::Close, false, vec2(30.0, 44.0), playing)
                     .on_hover_text("Clear layer (stop its clip)");
-                learn_target(
-                    ui,
-                    x.rect,
-                    LearnTarget::Address(format!("/composition/layers/{}/clear", li + 1)),
-                );
+                let target = LearnTarget::Address(format!("/composition/layers/{}/clear", li + 1));
+                signals_ui::button_target(ui, &x, target);
                 out.clear = x.clicked();
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing = vec2(2.0, 2.0);
                     ui.horizontal(|ui| {
                         let sq = vec2(34.0, 22.0);
                         let b = widgets::toggle_box(ui, &mut layer.bypassed.value, "B", "Bypass layer", sq);
-                        learn_target(ui, b.rect, LearnTarget::Param(layer.bypassed.id));
+                        signals_ui::button_target(ui, &b, LearnTarget::Param(layer.bypassed.id));
                         let s = widgets::toggle_box(ui, &mut layer.solo.value, "S", "Solo layer", sq);
-                        learn_target(ui, s.rect, LearnTarget::Param(layer.solo.id));
+                        signals_ui::button_target(ui, &s, LearnTarget::Param(layer.solo.id));
                         if !view.crossfader {
                             // Hidden (View › Crossfader): keep its space so B / S don't grow.
                             ui.allocate_space(vec2(ui.available_width(), 22.0));
@@ -6071,13 +6069,14 @@ fn layer_header(
                         let mut ab = g.index > 0;
                         let label = ["A/B", "A", "B"].get(g.index as usize).copied().unwrap_or("A/B");
                         let before = ab;
-                        widgets::toggle_box(
+                        let r = widgets::toggle_box(
                             ui,
                             &mut ab,
                             label,
                             "Crossfader side (click: none → A → B)",
                             vec2(ui.available_width(), 22.0),
                         );
+                        signals_ui::button_target(ui, &r, LearnTarget::Param(g.id));
                         if ab != before {
                             // Any click cycles none → A → B.
                             g.select((g.index as usize + 1) % 3);
@@ -6086,9 +6085,12 @@ fn layer_header(
                     ui.spacing_mut().interact_size.y = 20.0;
                     ui.spacing_mut().combo_width = ui.available_width();
                     if let Some(b) = layer.blend_mode_mut(ids) {
-                        choice_combo_with(ui, ("hdr-blend", li), "Layer blend mode", b, |m| {
-                            shader_blend(m).is_some()
+                        let r = ui.scope(|ui| {
+                            choice_combo_with(ui, ("hdr-blend", li), "Layer blend mode", b, |m| {
+                                shader_blend(m).is_some()
+                            });
                         });
+                        learn_target(ui, r.response.rect, LearnTarget::Param(b.id));
                     }
                 });
             });
@@ -6137,14 +6139,12 @@ fn layer_header(
                 .add_sized([LAYER_HEADER_W, NAME_H], name)
                 .on_hover_text("Click: layer settings · drag: reorder · right-click: layer menu");
             let r = r.interact(egui::Sense::drag());
-            learn_target(
-                ui,
-                r.rect,
-                LearnTarget::Address(format!("/composition/layers/{}/select", li + 1)),
-            );
+            let target = LearnTarget::Address(format!("/composition/layers/{}/select", li + 1));
+            learn_target(ui, r.rect, target.clone());
             out.select = r.clicked() || r.secondary_clicked();
             out.drag = r.drag_started();
             r.context_menu(|ui| {
+                signals_ui::unlink_items(ui, &target);
                 out.menu = structure::layer_menu(ui, Some(li), menu_ctx);
             });
         },
@@ -6171,7 +6171,7 @@ fn layer_header(
             if r.changed() {
                 d.set(secs);
             }
-            widgets::reset_on_right_click(&r, d, None);
+            signals_ui::fader_target(ui, &r, d, None);
             let t = if d.value <= 0.0 {
                 "cut".to_owned()
             } else {
@@ -6207,7 +6207,7 @@ fn layer_header(
 /// **M** (master), **A** (volume, pink) and **V** (opacity, green), the letter
 /// at each rail's foot; a click on the A / V fader switches the layer's audio /
 /// video off (grey line) and on. Without audio controls: one **V** (video opacity)
-/// fader as wide as the column (it used to be the master: imported layers
+/// fader as wide as the column, next to **M** while something moves the master (it used to be the master: imported layers
 /// with opacity 0 couldn't be brought up from the header).
 fn layer_faders(ui: &mut egui::Ui, layer: &mut lavmfx_core::Layer, audio_controls: bool) {
     let pal = theme::cur();
@@ -6221,14 +6221,12 @@ fn layer_faders(ui: &mut egui::Ui, layer: &mut lavmfx_core::Layer, audio_control
             let fader_w = FADER_W;
             let master = |ui: &mut egui::Ui, layer: &mut lavmfx_core::Layer, w: f32, label: &str, color| {
                 let mut v = layer.master.value;
-                let id = layer.master.id;
                 let r = widgets::cap_fader(ui, &mut v, 0.0..=1.0, vec2(w, h), label, color).on_hover_text(format!(
                     "Layer master {:.0} % (double-click: 100 %)",
                     layer.master.value * 100.0
                 ));
                 layer.master.set(if r.double_clicked() { 1.0 } else { v });
-                widgets::reset_on_right_click(&r, &mut layer.master, Some(1.0));
-                learn_target(ui, r.rect, LearnTarget::Param(id));
+                signals_ui::fader_target(ui, &r, &mut layer.master, Some(1.0));
             };
             let opacity = |ui: &mut egui::Ui, layer: &mut lavmfx_core::Layer, w: f32| {
                 let v_col = if layer.video_off { pal.button } else { pal.accent };
@@ -6244,14 +6242,21 @@ fn layer_faders(ui: &mut egui::Ui, layer: &mut lavmfx_core::Layer, audio_control
                 o.set(if r.double_clicked() { o.max } else { v });
                 // Right-click: half way, a quick blend level (double-click is full).
                 let half = o.min + (o.max - o.min) * 0.5;
-                widgets::reset_on_right_click(&r, o, Some(half));
-                learn_target(ui, r.rect, LearnTarget::Param(o.id));
+                signals_ui::fader_target(ui, &r, o, Some(half));
                 if r.clicked() {
                     layer.video_off = !layer.video_off;
                 }
             };
             if !audio_controls {
-                opacity(ui, layer, AV_W);
+                if moved_by_itself(&layer.master) {
+                    // A signal or an animation moves the master: show it, or
+                    // the layer would dim with nothing in the grid saying why.
+                    let w = (AV_W - 2.0) * 0.5;
+                    master(ui, layer, w, "M", pal.text);
+                    opacity(ui, layer, w);
+                } else {
+                    opacity(ui, layer, AV_W);
+                }
                 return;
             }
             master(ui, layer, fader_w, "M", pal.text);
@@ -6269,7 +6274,7 @@ fn layer_faders(ui: &mut egui::Ui, layer: &mut lavmfx_core::Layer, audio_control
                     "Layer volume {:.1} dB · click: audio on/off · double-click: 0 dB",
                     vol.value
                 ));
-                widgets::reset_on_right_click(&r, vol, Some(0.0));
+                signals_ui::fader_target(ui, &r, vol, Some(0.0));
                 if r.double_clicked() {
                     vol.set(0.0);
                 } else if r.changed() {
@@ -6283,7 +6288,6 @@ fn layer_faders(ui: &mut egui::Ui, layer: &mut lavmfx_core::Layer, audio_control
                 if r.clicked() {
                     layer.audio_off = !layer.audio_off;
                 }
-                learn_target(ui, r.rect, LearnTarget::Param(vol.id));
             } else {
                 ui.add_space(fader_w);
             }
