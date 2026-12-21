@@ -810,6 +810,62 @@ mod tests {
         assert_eq!(effective_order(&v(&["Video"]), &first_new), v(&["New", "Video"]));
     }
 
+    /// Clicking a slider and typing replaces its value, every time the box
+    /// opens (not only the first), whatever closed it before.
+    #[test]
+    fn a_clicked_slider_is_ready_to_type_over() {
+        let ctx = egui::Context::default();
+        let mut v = 7.0;
+        let mut time = 0.0;
+        let mut frame = |events: Vec<egui::Event>, v: &mut f64| {
+            time += 0.5; // clicks this far apart aren't double clicks
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(400.0, 300.0))),
+                time: Some(time),
+                events,
+                ..Default::default()
+            };
+            let mut rect = egui::Rect::NOTHING;
+            let mut out = ctx.run_ui(input, |ui| {
+                rect = wheel_slider(ui, v, 0.0..=60.0, Wheel::Linear, false).rect;
+            });
+            out.textures_delta.clear();
+            rect
+        };
+        let rect = frame(vec![], &mut v);
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        let key = |key| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Default::default(),
+        };
+        let at = rect.center();
+        let outside = egui::pos2(390.0, 290.0);
+        for (typed, value) in [("9", 9.0), ("12", 12.0), ("3.5", 3.5), ("40", 40.0)] {
+            frame(vec![egui::Event::PointerMoved(at)], &mut v);
+            frame(vec![button(at, true)], &mut v);
+            frame(vec![button(at, false)], &mut v);
+            frame(vec![], &mut v);
+            frame(vec![egui::Event::Text(typed.into())], &mut v);
+            if value == 12.0 {
+                frame(vec![egui::Event::PointerMoved(outside)], &mut v);
+                frame(vec![button(outside, true)], &mut v);
+                frame(vec![button(outside, false)], &mut v);
+            } else {
+                frame(vec![key(egui::Key::Enter)], &mut v);
+            }
+            frame(vec![], &mut v);
+            assert_eq!(v, value, "typed {typed}");
+        }
+    }
+
     #[test]
     fn section_moves() {
         let o = v(&["A", "B", "C"]);
@@ -1457,16 +1513,30 @@ fn value_popup(r: &egui::Response, field: egui::DragValue) -> bool {
         .open_memory(open_cmd)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .show(|ui| {
-            let f = ui.add_sized([80.0, 18.0], field);
-            changed = f.changed();
-            if first {
-                f.request_focus();
-            }
+            changed = popup_field(ui, first, field).changed();
             if ui.input(|i| i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Escape)) {
                 ui.close();
             }
         });
     changed
+}
+
+/// The value box of a popup, ready to type over: whenever the popup opens
+/// (`first`) the box has the focus and its whole value is selected.
+fn popup_field(ui: &mut egui::Ui, first: bool, field: egui::DragValue) -> egui::Response {
+    // The box selects its text only when it has just got the focus as it's
+    // drawn. Its id is known after drawing it, so the focus comes a frame later.
+    let key = ui.scope_id().with("focus-field");
+    if let Some(id) = ui.data(|d| d.get_temp::<egui::Id>(key)) {
+        ui.data_mut(|d| d.remove::<egui::Id>(key));
+        ui.memory_mut(|m| m.request_focus(id));
+    }
+    let r = ui.add_sized([80.0, 18.0], field);
+    if first {
+        ui.data_mut(|d| d.insert_temp(key, r.id));
+        ui.ctx().request_repaint();
+    }
+    r
 }
 
 /// Take this frame's mouse-wheel events (they don't reach the panels then):
@@ -2144,12 +2214,8 @@ fn handle_value_popup(
         .show(|ui| {
             ui.horizontal(|ui| {
                 ui.label(label);
-                let f = ui.add_sized([80.0, 18.0], unit_value(v, units).range(limits.0..=limits.1));
-                changed = f.changed();
-                if first {
-                    // Straight into typing.
-                    f.request_focus();
-                }
+                let field = unit_value(v, units).range(limits.0..=limits.1);
+                changed = popup_field(ui, first, field).changed();
                 if ui.input(|i| i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Escape)) {
                     ui.close();
                 }
