@@ -85,6 +85,8 @@ Status words used below:
 ## Effects and sources
 
 - About 100 GPU video effects and 17 generators, written in WGSL. *stable*
+- **Color LUT**: an effect that grades with a `.cube` colour table (1D, 3D, or
+  both in one file). Its Opacity sets the amount. *built*
 - ISF shaders, used as effects and sources. *stable*
 - FFGL plugins on Linux and Windows. *built; few third-party plugins tried*
 - Six audio effects: Bitcrusher, Distortion, EQ-3, Flanger, HighPass and

@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 
 use lavmfx_core::isf::{self, Arg, ImageRole, InputType, IsfShader, LoadReport};
 use lavmfx_render::isf::{IsfArg, IsfGenerator, IsfImage, IsfPassDesc, IsfType, IsfVar};
-use lavmfx_render::{EffectDraw, FxFrame, FxImage, ISF_KIND_BASE, IsfDesc, IsfLibrary};
+use lavmfx_render::{EffectDraw, FxFormat, FxFrame, FxImage, ISF_KIND_BASE, IsfDesc, IsfLibrary};
 
 /// Last folder scan (Preferences › Video shows it).
 static REPORT: Mutex<Option<LoadReport>> = Mutex::new(None);
@@ -81,7 +81,7 @@ pub fn desc(s: &IsfShader) -> Result<IsfDesc, String> {
                 width: img.width,
                 height: img.height,
                 data: img.rgba,
-                rgba: true,
+                format: FxFormat::Rgba8,
             })),
         ));
     }

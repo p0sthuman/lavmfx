@@ -28,7 +28,9 @@ pub mod slices;
 #[cfg(test)]
 mod test_gpu;
 mod video;
-pub use effects::{EFFECT_PARAMS, EXT_KIND_BASE, EffectDraw, ExternalFx, FxFrame, FxImage, FxSlice, read_texture};
+pub use effects::{
+    EFFECT_PARAMS, EXT_KIND_BASE, EffectDraw, ExternalFx, FxFormat, FxFrame, FxImage, FxSlice, read_texture,
+};
 use effects::{EffectPass, target_texture};
 pub use isf::{ISF_KIND_BASE, IsfDesc, IsfLibrary};
 use video::{VideoLayer, VideoPass};
@@ -1636,6 +1638,42 @@ mod tests {
         assert!(close(c2, [0, 0, 0]), "stopped layer routes nothing: {c:?} {c2:?}");
     }
 
+    /// Color LUT: 3D and 1D tables, between their entries too, dry / wet,
+    /// and no table = no change.
+    #[test]
+    fn color_lut() {
+        let Some((device, queue)) = gpu() else { return };
+        let mut comp = Compositor::new(&device, 256, 128);
+        comp.set_layer_frame(&device, &queue, 0, &rgba(256, 128, [200, 100, 50, 255]));
+        let run = |comp: &mut Compositor, img: Option<FxImage>, key: u64, opacity: f32| {
+            let mut e = fx(109, &[]);
+            (e.image, e.opacity) = (key, opacity);
+            comp.set_effects(FxFrame {
+                layer: vec![vec![e]],
+                images: img.map(|i| (key, std::sync::Arc::new(i))).into_iter().collect(),
+                ..Default::default()
+            });
+            centre(&device, &queue, comp, &[LayerDraw::alpha(1.0)])
+        };
+        // Red → green → blue → red, on a 3D grid of side 5.
+        let n = 5u32;
+        let s = |i: u32| i as f32 / (n - 1) as f32;
+        let swap: Vec<[f32; 3]> = (0..n)
+            .flat_map(|g| (0..n).flat_map(move |b| (0..n).map(move |r| [s(b), s(r), s(g)])))
+            .collect();
+        let swap = FxImage::from_rgb(n * n, n, &swap);
+        let c = run(&mut comp, Some(swap.clone()), 11, 1.0);
+        assert!(close(c, [50, 200, 100]), "3D {c:?}");
+        let c = run(&mut comp, Some(swap), 11, 0.5);
+        assert!(close(c, [125, 150, 75]), "half dry {c:?}");
+        // 1D: invert red, halve green, keep blue.
+        let one = FxImage::from_rgb(2, 1, &[[1.0, 0.0, 0.0], [0.0, 0.5, 1.0]]);
+        let c = run(&mut comp, Some(one), 12, 1.0);
+        assert!(close(c, [55, 50, 50]), "1D {c:?}");
+        let c = run(&mut comp, None, 0, 1.0);
+        assert!(close(c, [200, 100, 50]), "no file {c:?}");
+    }
+
     /// Slice Chase Sequencer: each slice at its chase level (red layer over
     /// blue); slices outside the sequence follow Outside.
     #[test]
@@ -1791,7 +1829,7 @@ mod tests {
             width: 2,
             height: 1,
             data: vec![255, 255, 255, 255, 0, 0, 0, 255],
-            rgba: true,
+            format: FxFormat::Rgba8,
         };
         let both = [LayerDraw::alpha(1.0), LayerDraw::alpha(1.0)];
         run(
@@ -1988,7 +2026,7 @@ mod tests {
             centre(&device, &queue, comp, &[LayerDraw::alpha(1.0)])
         };
         // Every kind compiles and runs (layer and composition chains).
-        for k in (0..103).chain(128..142) {
+        for k in (0..103).chain([109]).chain(128..142) {
             let mut f = fx(k, &[0.5; 16]);
             if k == 0 {
                 f.params[2] = 100.0;
