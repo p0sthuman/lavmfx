@@ -42,6 +42,7 @@ pub mod schedule;
 pub mod showcues;
 pub mod signal;
 pub mod sources;
+pub mod takeover;
 pub mod timecode;
 pub mod timeline;
 pub mod timeline_api;

@@ -1051,7 +1051,8 @@ fn page(
             }
             note(
                 ui,
-                "Map controls with Shortcuts › Edit MIDI (Ctrl+M): click a control, then move / press the MIDI control.",
+                "Map controls with Shortcuts › Edit MIDI (Ctrl+M): click a control, then move / press the MIDI control. \
+                 Soft takeover (faders that wait instead of making a value jump) is set there too.",
             );
             heading(ui, "MIDI Middle C");
             for (i, t) in ["Legacy", "Middle C = C3", "Middle C = C4"].into_iter().enumerate() {

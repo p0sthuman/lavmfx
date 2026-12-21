@@ -1468,6 +1468,9 @@ pub fn param_row(ui: &mut egui::Ui, label: &str, p: &mut lavmfx_core::RangeParam
                 }
             }
             super::signals_ui::range_handles(ui, r.rect, (lo, hi), wheel, p);
+            super::takeover::mark(ui, r.rect, p.id, false, |t| {
+                wheel.to_t(p.min + t * (p.max - p.min), lo, hi)
+            });
         }
         if reset
             && !driven

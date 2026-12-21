@@ -52,6 +52,7 @@ mod record_ui;
 mod render_ui;
 mod show_render;
 mod structure;
+mod takeover;
 mod text;
 mod theme;
 mod themes;
@@ -261,6 +262,7 @@ pub struct LavmfxApp {
     midi: shortcuts::MidiState,
     dmx_in: shortcuts::DmxInState,
     gamepad: shortcuts::GamepadState,
+    takeover: takeover::TakeoverState,
     lasers: laser::Lasers,
     /// Show cues: armed cue, running fade.
     cue_state: cues_ui::CueState,
@@ -456,6 +458,7 @@ impl LavmfxApp {
             midi: Default::default(),
             dmx_in: Default::default(),
             gamepad: Default::default(),
+            takeover: Default::default(),
             lasers: Default::default(),
             cue_state: Default::default(),
             tl_run: Default::default(),
@@ -679,6 +682,13 @@ impl LavmfxApp {
                             dock::focus_tab(&mut app.dock, dock::Tab::ControlMonitor);
                             let filter = if v == "control-addresses" { "opacity" } else { "" };
                             app.ctl_mon.debug_show(v.chars().nth(8).unwrap_or('i'), filter);
+                        }
+                        // `=takeover`: a MIDI fader that waits for layer 1's opacity and
+                        // master, and the MIDI learn window (nothing is saved).
+                        Ok("takeover") => {
+                            dock::focus_tab(&mut app.dock, dock::Tab::Layer);
+                            app.selected_layer = Some(0);
+                            app.debug_takeover();
                         }
                         // `=layers`: the Layer panel plus a second one pinned to layer 2.
                         Ok("layers") => {
@@ -5793,6 +5803,7 @@ impl eframe::App for LavmfxApp {
         self.preview_fx_keep = false;
         prof::mark("menu/toolbar/status");
         self.publish_signals(&ctx);
+        self.publish_takeover(&ctx);
         self.bin_drops.new_frame();
         self.tick_surfaces(ui.ctx());
         egui::CentralPanel::no_frame().show(ui, |ui| dock::show(self, ui));
@@ -6227,6 +6238,7 @@ fn layer_faders(ui: &mut egui::Ui, layer: &mut lavmfx_core::Layer, audio_control
                 ));
                 layer.master.set(if r.double_clicked() { 1.0 } else { v });
                 signals_ui::fader_target(ui, &r, &mut layer.master, Some(1.0));
+                takeover::mark(ui, r.rect, layer.master.id, true, |t| t);
             };
             let opacity = |ui: &mut egui::Ui, layer: &mut lavmfx_core::Layer, w: f32| {
                 let v_col = if layer.video_off { pal.button } else { pal.accent };
@@ -6243,6 +6255,7 @@ fn layer_faders(ui: &mut egui::Ui, layer: &mut lavmfx_core::Layer, audio_control
                 // Right-click: half way, a quick blend level (double-click is full).
                 let half = o.min + (o.max - o.min) * 0.5;
                 signals_ui::fader_target(ui, &r, o, Some(half));
+                takeover::mark(ui, r.rect, o.id, true, |t| t);
                 if r.clicked() {
                     layer.video_off = !layer.video_off;
                 }
@@ -6275,6 +6288,14 @@ fn layer_faders(ui: &mut egui::Ui, layer: &mut lavmfx_core::Layer, audio_control
                     vol.value
                 ));
                 signals_ui::fader_target(ui, &r, vol, Some(0.0));
+                takeover::mark(ui, r.rect, vol.id, true, |t| {
+                    let db = vol.min + t * (vol.max - vol.min);
+                    if t <= 0.0 {
+                        0.0
+                    } else {
+                        (10f64.powf(db / 20.0) / amp_max).sqrt()
+                    }
+                });
                 if r.double_clicked() {
                     vol.set(0.0);
                 } else if r.changed() {
