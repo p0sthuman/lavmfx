@@ -1348,6 +1348,25 @@ mod tests {
     }
 
     #[test]
+    fn slider_spans() {
+        assert_eq!(
+            slider_span((-32768.0, 32768.0), Some((-1920.0, 1920.0))),
+            (-1920.0, 1920.0)
+        );
+        assert_eq!(slider_span((0.1, 4.0), Some((10.0, 3840.0))), (0.1, 4.0));
+        // No built-in source has a parameter whose slider can't be drawn.
+        let mut ids = lavmfx_core::IdGen::default();
+        for source in lavmfx_core::sources::catalog() {
+            for (k, p) in &source.instantiate(&mut ids) {
+                if let lavmfx_core::Param::Range(p) = p {
+                    let (lo, hi) = slider_span((p.min, p.max), crate::app::effects_ui::soft_range(k, (1920, 1080)));
+                    assert!(lo < hi, "{} › {k}: {lo}..{hi}", source.name);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn wheel_steps() {
         assert!((wheel_step(0.5, 0.0, 1.0, Wheel::Linear, 0.02) - 0.52).abs() < 1e-9);
         assert_eq!(wheel_step(0.99, 0.0, 1.0, Wheel::Linear, 0.02), 1.0);
@@ -1720,6 +1739,15 @@ fn row_separator(ui: &egui::Ui) {
     );
 }
 
+/// What a row's slider spans: the practical range, where it lies inside the
+/// parameter's own. It is chosen by name, so a parameter that only shares the
+/// name (a "Line Width" of 0.1..4, not pixels) keeps its own range.
+fn slider_span((min, max): (f64, f64), soft: Option<(f64, f64)>) -> (f64, f64) {
+    soft.map(|(lo, hi)| (lo.max(min), hi.min(max)))
+        .filter(|(lo, hi)| lo < hi)
+        .unwrap_or((min, max))
+}
+
 /// Parameter row: `name · − + · slider with the value on it · P B X`.
 ///
 /// Drag the slider (or click it to type), − / + step (Shift: fine), slider
@@ -1764,9 +1792,7 @@ pub fn param_row(ui: &mut egui::Ui, label: &str, p: &mut lavmfx_core::RangeParam
             .as_ref()
             .filter(|w| w.control_type == Some(lavmfx_core::ControlType::Spinner))
             .map(|w| w.step.filter(|s| *s > 0.0).unwrap_or(1.0));
-        let (lo, hi) = opts
-            .soft
-            .map_or((p.min, p.max), |(lo, hi)| (lo.max(p.min), hi.min(p.max)));
+        let (lo, hi) = slider_span((p.min, p.max), opts.soft);
         let speed = steps.unwrap_or_else(|| (hi - lo).max(1e-9) / 300.0);
         let shown = p.clone();
         let drag = egui::DragValue::new(&mut v)
