@@ -227,6 +227,9 @@ When a check needs sound, start at a low volume.
   - An OSC Query app lists the controls under `/composition/signals/<panel>`.
 - **Color LUT effect:** `.cube` files exported by different grading apps; the
   picture should match a still graded with the same table in that app.
+- **OSC Query panel** (View › Panels › OSC Query) with real apps: they show up
+  under Apps, the tree is complete, made controls move the parameter over its
+  whole range, buttons, switches and colours too.
 - **Drop a signal on any control:** faders and buttons in the grid, clips,
   columns, decks, toolbar, cue list, timeline and effect switches; right-click
   to unlink; save, reopen, undo / redo.

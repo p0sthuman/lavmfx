@@ -54,6 +54,56 @@ impl MidiMessage {
     ];
 }
 
+/// The argument an OSC sender's messages carry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum OscArg {
+    #[default]
+    Float,
+    Int,
+    /// True from the middle of the source up.
+    Bool,
+    /// Nothing but the message, when the source rises through its middle.
+    Impulse,
+    /// A colour signal, as an OSC colour.
+    Colour,
+    /// A colour signal, as the text `#rrggbbaa`.
+    ColourText,
+}
+
+impl OscArg {
+    pub const ALL: [(OscArg, &'static str); 6] = [
+        (OscArg::Float, "Float"),
+        (OscArg::Int, "Int"),
+        (OscArg::Bool, "True / False"),
+        (OscArg::Impulse, "Impulse"),
+        (OscArg::Colour, "Colour"),
+        (OscArg::ColourText, "Colour text"),
+    ];
+
+    pub fn name(self) -> &'static str {
+        Self::ALL.iter().find(|(a, _)| *a == self).map_or("", |(_, n)| n)
+    }
+
+    pub fn is_colour(self) -> bool {
+        matches!(self, OscArg::Colour | OscArg::ColourText)
+    }
+
+    fn is_float(&self) -> bool {
+        *self == OscArg::Float
+    }
+}
+
+/// A colour as the one number senders compare and pass on.
+pub fn pack_colour(c: [f32; 4]) -> f64 {
+    let b = c.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8);
+    f64::from(u32::from_be_bytes(b))
+}
+
+/// Red, green, blue, alpha of a [`pack_colour`] number.
+pub fn unpack_colour(v: f64) -> [u8; 4] {
+    (v as u32).to_be_bytes()
+}
+
 fn one() -> u16 {
     1
 }
@@ -66,6 +116,8 @@ pub enum To {
         /// `ip:port`; empty = where Preferences › OSC sends.
         #[serde(default)]
         host: String,
+        #[serde(default, skip_serializing_if = "OscArg::is_float")]
+        arg: OscArg,
     },
     Midi {
         /// Output port name; empty = every output switched on in Preferences.
@@ -103,6 +155,7 @@ impl To {
         To::Osc {
             address,
             host: String::new(),
+            arg: OscArg::Float,
         }
     }
 
@@ -131,6 +184,14 @@ impl To {
             To::Osc { .. } => "OSC",
             To::Midi { .. } => "MIDI",
             To::Dmx { .. } => "DMX",
+        }
+    }
+
+    /// The argument of an OSC destination.
+    pub fn osc_arg(&self) -> Option<OscArg> {
+        match self {
+            To::Osc { arg, .. } => Some(*arg),
+            _ => None,
         }
     }
 
@@ -186,13 +247,32 @@ impl Sender {
         }
     }
 
-    /// What's sent for a source at `u` (0..1).
+    /// It reads its source's colour ([`pack_colour`]), not a level.
+    pub fn is_colour(&self) -> bool {
+        self.to.osc_arg().is_some_and(OscArg::is_colour)
+    }
+
+    /// It only knows on and off.
+    pub fn is_switch(&self) -> bool {
+        match self.to.osc_arg() {
+            Some(OscArg::Bool | OscArg::Impulse) => true,
+            Some(OscArg::Int) => (self.hi - self.lo).abs() == 1.0,
+            _ => false,
+        }
+    }
+
+    /// What's sent for a source at `u` (0..1, or its packed colour).
     pub fn value(&self, u: f64) -> f64 {
+        if self.is_colour() {
+            return u;
+        }
         let v = self.lo + u * (self.hi - self.lo);
         let v = if v.is_finite() { v } else { 0.0 };
-        match self.to.max() {
-            Some(max) => v.round().clamp(0.0, max),
-            None => v,
+        match (self.to.max(), self.to.osc_arg()) {
+            (Some(max), _) => v.round().clamp(0.0, max),
+            (_, Some(OscArg::Int)) => v.round(),
+            (_, Some(OscArg::Bool | OscArg::Impulse)) => f64::from(u8::from(v >= 0.5)),
+            _ => v,
         }
     }
 }
@@ -220,14 +300,20 @@ pub struct SendRun {
 impl SendRun {
     /// The OSC and MIDI senders whose value changed: (index, value). A new
     /// or changed sender sends its first value; one whose source is gone,
-    /// or that's off, sends nothing.
-    pub fn step(&mut self, senders: &[Sender], source: impl Fn(&From) -> Option<f64>) -> Vec<(usize, f64)> {
+    /// or that's off, sends nothing. While not `due` only switches are
+    /// looked at: a press can be shorter than the time between two sends.
+    pub fn step(
+        &mut self,
+        senders: &[Sender],
+        due: bool,
+        source: impl Fn(&Sender) -> Option<f64>,
+    ) -> Vec<(usize, f64)> {
         let mut out = Vec::new();
         for (i, s) in senders.iter().enumerate() {
-            if !s.enabled || matches!(s.to, To::Dmx { .. }) {
+            if !s.enabled || matches!(s.to, To::Dmx { .. }) || !(due || s.is_switch()) {
                 continue;
             }
-            let Some(v) = source(&s.from).map(|u| s.value(u)) else {
+            let Some(v) = source(s).map(|u| s.value(u)) else {
                 continue;
             };
             let eps = (s.hi - s.lo).abs() * 1e-6;
@@ -236,13 +322,21 @@ impl SendRun {
                 .get(&s.id)
                 .is_some_and(|(to, l)| *to == s.to && (l - v).abs() <= eps);
             if !same {
-                out.push((i, v));
+                // An impulse is the press alone.
+                if v >= 0.5 || s.to.osc_arg() != Some(OscArg::Impulse) {
+                    out.push((i, v));
+                }
                 self.last.insert(s.id, (s.to.clone(), v));
             }
         }
         self.last
             .retain(|id, _| senders.iter().any(|s| s.id == *id && s.enabled));
         out
+    }
+
+    /// The receiver has what `s` sends for a source at `u` already.
+    pub fn known(&mut self, s: &Sender, u: f64) {
+        self.last.insert(s.id, (s.to.clone(), s.value(u)));
     }
 
     /// Send `id`'s value again next time (it couldn't be sent).
@@ -331,24 +425,65 @@ mod tests {
     fn only_changes_are_sent() {
         let mut run = SendRun::default();
         let mut l = vec![sender(9, To::midi()), sender(10, To::osc("/a".into()))];
-        assert_eq!(run.step(&l, |_| Some(0.5)), [(0, 64.0), (1, 0.5)]);
-        assert_eq!(run.step(&l, |_| Some(0.5)), []);
+        assert_eq!(run.step(&l, true, |_| Some(0.5)), [(0, 64.0), (1, 0.5)]);
+        assert_eq!(run.step(&l, true, |_| Some(0.5)), []);
         // Less than a MIDI step.
-        assert_eq!(run.step(&l, |_| Some(0.501)), [(1, 0.501)]);
-        assert_eq!(run.step(&l, |_| None), []);
+        assert_eq!(run.step(&l, true, |_| Some(0.501)), [(1, 0.501)]);
+        assert_eq!(run.step(&l, true, |_| None), []);
         l[0].to = To::Midi {
             device: "X".into(),
             message: MidiMessage::Cc,
             channel: 0,
             number: 2,
         };
-        assert_eq!(run.step(&l, |_| Some(0.501)), [(0, 64.0)], "a new destination");
+        assert_eq!(run.step(&l, true, |_| Some(0.501)), [(0, 64.0)], "a new destination");
         l[0].enabled = false;
-        assert_eq!(run.step(&l, |_| Some(1.0)), [(1, 1.0)]);
+        assert_eq!(run.step(&l, true, |_| Some(1.0)), [(1, 1.0)]);
         l[0].enabled = true;
-        assert_eq!(run.step(&l, |_| Some(1.0)), [(0, 127.0)], "back on");
+        assert_eq!(run.step(&l, true, |_| Some(1.0)), [(0, 127.0)], "back on");
         run.retry(9);
-        assert_eq!(run.step(&l, |_| Some(1.0)), [(0, 127.0)]);
+        assert_eq!(run.step(&l, true, |_| Some(1.0)), [(0, 127.0)]);
+    }
+
+    #[test]
+    fn osc_arguments() {
+        let with = |arg| {
+            let to = To::Osc {
+                address: "/a".into(),
+                host: String::new(),
+                arg,
+            };
+            sender(3, to)
+        };
+        let mut int = with(OscArg::Int);
+        assert!(int.is_switch());
+        (int.lo, int.hi) = (-4.0, 4.0);
+        assert_eq!((int.value(0.0), int.value(0.6), int.is_switch()), (-4.0, 1.0, false));
+        let red = pack_colour([1.0, 0.0, 0.5, 1.0]);
+        assert_eq!(with(OscArg::Colour).value(red), red);
+        assert_eq!(unpack_colour(red), [255, 0, 128, 255]);
+        let mut run = SendRun::default();
+        // An impulse: once per press, nothing on release or at first sight.
+        let l = [with(OscArg::Impulse)];
+        let mut go = |u: f64| run.step(&l, false, |_| Some(u)).len();
+        assert_eq!([0.0, 1.0, 1.0, 0.0, 1.0].map(&mut go), [0, 1, 0, 0, 1]);
+        // Numbers wait until they're due, switches don't.
+        let l = [with(OscArg::Float), with(OscArg::Bool)];
+        assert_eq!(SendRun::default().step(&l[..1], false, |_| Some(1.0)), []);
+        assert_eq!(SendRun::default().step(&l[1..], false, |_| Some(0.7)), [(0, 1.0)]);
+        // What the receiver has isn't sent.
+        let mut run = SendRun::default();
+        run.known(&int, 0.6);
+        assert_eq!(run.step(std::slice::from_ref(&int), true, |_| Some(0.6)), []);
+        assert_eq!(run.step(&[int], true, |_| Some(1.0)), [(0, 4.0)]);
+        // Older files have no argument kind.
+        let j = serde_json::to_string(&with(OscArg::Float)).unwrap();
+        assert!(!j.contains("arg"), "{j}");
+        let s = with(OscArg::ColourText);
+        assert_eq!(
+            serde_json::from_str::<Sender>(&serde_json::to_string(&s).unwrap()).unwrap(),
+            s
+        );
     }
 
     #[test]

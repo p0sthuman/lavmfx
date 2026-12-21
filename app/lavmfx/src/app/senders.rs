@@ -7,9 +7,10 @@ use std::time::{Duration, Instant};
 
 use eframe::egui::{self, RichText, vec2};
 use lavmfx_core::Id;
-use lavmfx_core::control::Value;
 use lavmfx_core::dmx::{Protocol, UNIVERSE, artnet_join, artnet_split};
-use lavmfx_core::signal::send::{DmxNode, From, MidiMessage, SendRun, Sender, To, dmx_levels, parse_host};
+use lavmfx_core::signal::send::{
+    DmxNode, From, MidiMessage, OscArg, SendRun, Sender, To, dmx_levels, pack_colour, parse_host, unpack_colour,
+};
 use lavmfx_io::DmxOutput;
 use lavmfx_io::dmx::{DmxSender, DmxTarget};
 use lavmfx_io::midi::{MidiIn, MidiKind, MidiMsg};
@@ -115,28 +116,34 @@ impl LavmfxApp {
         };
         let levels = dmx_levels(&self.comp.senders, source);
         let due = self.senders.last_tick.is_none_or(|t| t.elapsed() >= TICK);
+        let read = |s: &Sender| {
+            if s.is_colour() {
+                return frame.colour(s.from.id()).map(pack_colour);
+            }
+            source(&s.from)
+        };
+        let senders = &self.comp.senders;
+        let sends = self.senders.run.step(senders, due, read);
         if due {
             self.senders.last_tick = Some(Instant::now());
-            let senders = &self.comp.senders;
-            let sends = self.senders.run.step(senders, source);
             self.senders.values = senders
                 .iter()
                 .filter(|s| s.enabled)
-                .filter_map(|s| Some((s.id, s.value(source(&s.from)?))))
+                .filter_map(|s| Some((s.id, s.value(read(s)?))))
                 .collect();
             let errors = &mut self.senders.errors;
             errors.retain(|id, _| senders.iter().any(|s| s.id == *id && s.enabled));
-            for (i, v) in sends {
-                let s = self.comp.senders[i].clone();
-                match self.send_one(&s, v) {
-                    Ok(text) => {
-                        self.senders.errors.remove(&s.id);
-                        self.ctl_mon.note_out(s.to.name(), text);
-                    }
-                    Err(e) => {
-                        self.senders.run.retry(s.id);
-                        self.senders.errors.insert(s.id, e);
-                    }
+        }
+        for (i, v) in sends {
+            let s = self.comp.senders[i].clone();
+            match self.send_one(&s, v) {
+                Ok(text) => {
+                    self.senders.errors.remove(&s.id);
+                    self.ctl_mon.note_out(s.to.name(), text);
+                }
+                Err(e) => {
+                    self.senders.run.retry(s.id);
+                    self.senders.errors.insert(s.id, e);
                 }
             }
         }
@@ -146,19 +153,19 @@ impl LavmfxApp {
     /// Send one OSC / MIDI value; what was sent, as text.
     fn send_one(&mut self, s: &Sender, v: f64) -> Result<String, String> {
         match &s.to {
-            To::Osc { address, host } => {
+            To::Osc { address, host, arg } => {
                 if !address.starts_with('/') {
                     return Err("The OSC address must start with /".into());
                 }
-                let value = Value::Float(v);
+                let shown = osc_text(*arg, v);
                 if host.trim().is_empty() {
                     let o = self
                         .remote
                         .osc_output()
                         .ok_or("OSC output is off: Preferences › OSC, or type a host here")?;
-                    o.send(address, &value);
+                    o.send_arg(address, *arg, v);
                     o.flush();
-                    return Ok(format!("{address} {v:.3}"));
+                    return Ok(format!("{address} {shown}"));
                 }
                 let st = &mut self.senders;
                 if st.osc_failed.get(host).is_some_and(|t| t.elapsed() < RETRY) {
@@ -184,9 +191,9 @@ impl LavmfxApp {
                     }
                 }
                 if let Some(o) = st.osc.get_mut(host) {
-                    o.send(address, &value);
+                    o.send_arg(address, *arg, v);
                 }
-                Ok(format!("{address} {v:.3} → {host}"))
+                Ok(format!("{address} {shown} → {host}"))
             }
             To::Midi {
                 device,
@@ -204,6 +211,14 @@ impl LavmfxApp {
                 Ok(format!("{} = {v:.0}", midi_text(*message, *channel, *number)))
             }
             To::Dmx { .. } => Ok(String::new()),
+        }
+    }
+
+    /// The receiver has what `sender` sends for `source` already (its value
+    /// was read from there): send from the next change on.
+    pub(super) fn sender_known(&mut self, sender: Id, source: f64) {
+        if let Some(s) = self.comp.senders.iter().find(|s| s.id == sender) {
+            self.senders.run.known(s, source);
         }
     }
 
@@ -473,13 +488,15 @@ impl LavmfxApp {
                 let x = widgets::icon_button(ui, widgets::Icon::Close, false, size, true);
                 remove = x.on_hover_text("Remove this sender").clicked();
                 let shown = match self.senders.values.get(&s.id) {
-                    Some(v) if s.to.max().is_some() => format!("{v:.0}"),
-                    Some(v) => format!("{v:.3}"),
+                    Some(v) => match s.to.osc_arg() {
+                        Some(arg) => osc_text(arg, *v),
+                        None => format!("{v:.0}"),
+                    },
                     None => "–".into(),
                 };
                 ui.add_sized(
                     vec2(46.0, theme::ROW_H),
-                    egui::Label::new(RichText::new(shown).small().monospace()),
+                    egui::Label::new(RichText::new(shown).small().monospace()).truncate(),
                 )
                 .on_hover_text("What it sends now");
                 let kinds = [("OSC", 0), ("MIDI", 1), ("DMX", 2)];
@@ -511,11 +528,23 @@ impl LavmfxApp {
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
             match &mut to {
-                To::Osc { address, host } => {
-                    typed_field(ui, "address", address, "/address", 180.0)
-                        .on_hover_text("OSC address it's sent to, as a float");
+                To::Osc { address, host, arg } => {
+                    typed_field(ui, "address", address, "/address", 180.0).on_hover_text("OSC address it's sent to");
                     typed_field(ui, "host", host, "Preferences › OSC", 130.0)
                         .on_hover_text("ip:port of the receiver; empty = the OSC output set in Preferences › OSC");
+                    egui::ComboBox::from_id_salt("argument")
+                        .width(80.0)
+                        .selected_text(arg.name())
+                        .show_ui(ui, |ui| {
+                            for (a, n) in OscArg::ALL {
+                                ui.selectable_value(arg, a, n);
+                            }
+                        })
+                        .response
+                        .on_hover_text(
+                            "What the message carries. Impulse: no value, once each time the source rises; \
+                             the colours need a colour signal",
+                        );
                 }
                 To::Midi {
                     device,
@@ -650,6 +679,20 @@ impl LavmfxApp {
             ui.add(egui::Label::new(RichText::new(e).small().color(pal.danger)).wrap());
         }
         remove
+    }
+}
+
+/// An OSC sender's value as it's sent.
+fn osc_text(arg: OscArg, v: f64) -> String {
+    match arg {
+        OscArg::Float => format!("{v:.3}"),
+        OscArg::Int => format!("{v:.0}"),
+        OscArg::Bool => if v >= 0.5 { "true" } else { "false" }.into(),
+        OscArg::Impulse => if v >= 0.5 { "press" } else { "–" }.into(),
+        OscArg::Colour | OscArg::ColourText => {
+            let [r, g, b, a] = unpack_colour(v);
+            format!("#{r:02x}{g:02x}{b:02x}{a:02x}")
+        }
     }
 }
 

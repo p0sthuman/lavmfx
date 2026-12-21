@@ -39,6 +39,7 @@ pub mod mixer;
 pub mod model;
 pub mod object3d;
 pub mod oscquery;
+pub mod oscremote;
 pub mod output;
 pub mod param;
 pub mod schedule;

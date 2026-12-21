@@ -498,7 +498,8 @@ fn tools() -> Vec<Tool> {
                 {sender} take its number (get_senders);\n\
                 sender keys: enabled, range [lo, hi] (what 0 and 1 are sent as: MIDI 0..127, pitch bend 0..16383, \
                 DMX 0..255, 16 bit 0..65535, OSC any); osc: osc_address, host (\"ip:port\", \"\" = the app's OSC \
-                output); midi: device (output port name, \"\" = all ticked in Preferences), message (cc, note, pitch \
+                output), argument (float by default; impulse = no value, once per press; colour and colour text need \
+                a colour signal); midi: device (output port name, \"\" = all ticked in Preferences), message (cc, note, pitch \
                 bend), channel (1..16), number; dmx: protocol (art-net, sacn), ip, universe, channel (1..512), \
                 fine (16 bit).\n\
                 Formulas: + - * / % ^, comparisons, and / or / not, a ? b : c, min max avg clamp mix step pow \
@@ -551,6 +552,8 @@ fn tools() -> Vec<Tool> {
                     "range": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2 },
                     "osc_address": { "type": "string" },
                     "host": { "type": "string" },
+                    "argument": { "type": "string",
+                        "enum": ["float", "int", "true / false", "impulse", "colour", "colour text"] },
                     "device": { "type": "string" },
                     "message": { "type": "string", "enum": ["cc", "note", "pitch bend"] },
                     "channel": { "type": "integer", "minimum": 1, "maximum": 512 },

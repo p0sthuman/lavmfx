@@ -7,7 +7,8 @@ use std::sync::mpsc::{Receiver, channel};
 use std::time::Duration;
 
 use lavmfx_core::control::Value;
-use rosc::{OscBundle, OscMessage, OscPacket, OscTime, OscType};
+use lavmfx_core::signal::send::{OscArg, unpack_colour};
+use rosc::{OscBundle, OscColor, OscMessage, OscPacket, OscTime, OscType};
 
 use crate::{IoError, Result};
 
@@ -130,6 +131,25 @@ impl OscOutput {
         self.send_to(address, v, None);
     }
 
+    /// Send `v` as `arg` says (a sender's value, lavmfx-core `signal::send`).
+    pub fn send_arg(&mut self, address: &str, arg: OscArg, v: f64) {
+        let [red, green, blue, alpha] = unpack_colour(v);
+        let arg = match arg {
+            OscArg::Float => OscType::Float(v as f32),
+            OscArg::Int => OscType::Int(v as i32),
+            OscArg::Bool => OscType::Bool(v >= 0.5),
+            OscArg::Impulse => OscType::Inf,
+            OscArg::Colour => OscType::Color(OscColor {
+                red,
+                green,
+                blue,
+                alpha,
+            }),
+            OscArg::ColourText => OscType::String(format!("#{red:02x}{green:02x}{blue:02x}{alpha:02x}")),
+        };
+        self.put(address, vec![arg], None);
+    }
+
     /// Send to `to` instead of the target (query replies without an output).
     pub fn send_to(&mut self, address: &str, v: &Value, to: Option<SocketAddr>) {
         let args = match v {
@@ -140,6 +160,10 @@ impl OscOutput {
             Value::Str(s) => vec![OscType::String(s.clone())],
             Value::Step(d) => vec![OscType::Float(*d as f32)],
         };
+        self.put(address, args, to);
+    }
+
+    fn put(&mut self, address: &str, args: Vec<OscType>, to: Option<SocketAddr>) {
         let p = OscPacket::Message(OscMessage {
             addr: address.to_owned(),
             args,
@@ -182,6 +206,40 @@ impl OscOutput {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn typed_arguments() {
+        let sock = UdpSocket::bind("127.0.0.1:0").unwrap();
+        sock.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let port = sock.local_addr().unwrap().port();
+        let mut out = OscOutput::new("127.0.0.1", port, false).unwrap();
+        let red = f64::from(0xff00_80ff_u32);
+        for (arg, v, want) in [
+            (OscArg::Float, 0.5, OscType::Float(0.5)),
+            (OscArg::Int, -3.0, OscType::Int(-3)),
+            (OscArg::Bool, 1.0, OscType::Bool(true)),
+            (OscArg::Impulse, 1.0, OscType::Inf),
+            (
+                OscArg::Colour,
+                red,
+                OscType::Color(OscColor {
+                    red: 255,
+                    green: 0,
+                    blue: 128,
+                    alpha: 255,
+                }),
+            ),
+            (OscArg::ColourText, red, OscType::String("#ff0080ff".into())),
+        ] {
+            out.send_arg("/a", arg, v);
+            let mut buf = [0; 256];
+            let n = sock.recv(&mut buf).unwrap();
+            let (_, OscPacket::Message(m)) = rosc::decoder::decode_udp(&buf[..n]).unwrap() else {
+                panic!("a message")
+            };
+            assert_eq!((m.addr.as_str(), m.args), ("/a", vec![want]));
+        }
+    }
 
     #[test]
     fn loopback() {
