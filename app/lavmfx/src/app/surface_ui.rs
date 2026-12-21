@@ -18,7 +18,7 @@ use eframe::egui::{self, Align2, FontId, Rect, RichText, Sense, Stroke, StrokeKi
 use lavmfx_core::Id;
 use lavmfx_core::control::norm;
 use lavmfx_core::signal::links::LinkMode;
-use lavmfx_core::signal::panel::{Body, Cells, Control, Kind, MAX_CELLS, MAX_SLIDERS, Panel, PanelFile};
+use lavmfx_core::signal::panel::{Body, Cells, Control, Kind, MAX_CELLS, MAX_SLIDERS, Panel, PanelFile, arrange};
 use lavmfx_core::signal::{NodeKind, Signals};
 
 use super::bin_ui::fit;
@@ -74,7 +74,7 @@ enum Act {
     Add(Kind),
     Copy(Id),
     Remove(Id),
-    Sliders(Id, u32),
+    Count(Id, u32),
     Grid(u32, u32),
 }
 
@@ -176,6 +176,18 @@ impl LavmfxApp {
                 _ => {}
             }
         }
+        // A multi select for the layers, the second one selected.
+        if let Some(c) = s.add_control(ids, p, Kind::Select).and_then(|id| s.control_mut(id)) {
+            c.set_layers(true);
+        }
+        self.selected_layer = Some(1.min(self.comp.layers.len().saturating_sub(1)));
+        for &id in &made {
+            if let Some(c) = s.control_mut(id) {
+                c.put(1, true);
+                c.put(2, true);
+                c.set_label(0, "Strobe");
+            }
+        }
         let slider = made.first().and_then(|id| s.control(*id)?.1.body.part_id(0));
         if let (Some(id), Some(l)) = (slider, self.comp.layers.first_mut()) {
             l.master.inputs.get_or_insert_with(Default::default).bind(id);
@@ -186,6 +198,19 @@ impl LavmfxApp {
         self.show_surface(p, edit);
         if let Some(v) = self.surfaces.views.get_mut(&0).filter(|_| edit) {
             v.selected = made.first().copied();
+        }
+    }
+
+    /// Once a frame, before the signals: toggles that stand for the layers
+    /// show the selected one, and select the one that was pressed (here, over
+    /// OSC / MIDI, on the web page).
+    pub(super) fn sync_layer_toggles(&mut self) {
+        if !self.comp.signals.has_layer_toggles() {
+            return;
+        }
+        let names: Vec<&str> = self.comp.layers.iter().map(|l| l.name.value.as_str()).collect();
+        if let Some(l) = self.comp.signals.sync_layers(self.selected_layer, &names) {
+            self.selected_layer = Some(l);
         }
     }
 
@@ -289,9 +314,9 @@ impl LavmfxApp {
                 signals.remove(id);
                 view.selected = None;
             }
-            Act::Sliders(id, n) => {
-                if let Err(e) = signals.set_control_sliders(ids, id, n) {
-                    self.status = format!("Can't change the number of sliders: {e}");
+            Act::Count(id, n) => {
+                if let Err(e) = signals.set_control_count(ids, id, n) {
+                    self.status = format!("Can't change how many there are: {e}");
                 }
             }
             Act::Grid(cols, rows) => {
@@ -615,6 +640,8 @@ fn kind_hover(k: Kind) -> &'static str {
         Kind::Pad => "Two values at once: left to right is x, bottom to top is y",
         Kind::Colour => "A colour that colour parameters can follow",
         Kind::Multi => "Several sliders side by side; drag across them to draw",
+        Kind::Toggles => "As many on / off buttons as you like, each on its own",
+        Kind::Select => "Buttons of which one is on: turning one on turns the others off. Can select the layers",
     }
 }
 
@@ -823,6 +850,7 @@ fn control_settings(ui: &mut egui::Ui, bus: &Signals, c: &mut Control, acts: &mu
         };
         widgets::param_row(ui, label, p, opts);
     };
+    toggle_settings(ui, c, acts);
     match &mut c.body {
         Body::Slider { value } => row(ui, "Value", value),
         Body::Pad { x, y } => {
@@ -839,7 +867,7 @@ fn control_settings(ui: &mut egui::Ui, bus: &Signals, c: &mut Control, acts: &mu
                         .suffix(" sliders"),
                 );
                 if r.changed() {
-                    acts.push(Act::Sliders(c.id, n));
+                    acts.push(Act::Count(c.id, n));
                 }
                 ui.selectable_value(horizontal, false, "Vertical")
                     .on_hover_text("Standing side by side");
@@ -862,7 +890,7 @@ fn control_settings(ui: &mut egui::Ui, bus: &Signals, c: &mut Control, acts: &mu
             });
             signals_ui::color_rows(ui, colour);
         }
-        Body::Button { .. } | Body::Toggle { .. } => {}
+        Body::Button { .. } | Body::Toggle { .. } | Body::Toggles { .. } => {}
     }
     if c.rgba().is_none() {
         ui.label(RichText::new("Expression ($VAL: its value)").small())
@@ -873,6 +901,67 @@ fn control_settings(ui: &mut egui::Ui, bus: &Signals, c: &mut Control, acts: &mu
         if let Some(e) = c.error() {
             ui.add(egui::Label::new(RichText::new(e).small().color(pal.danger)).wrap());
         }
+    }
+}
+
+/// The settings of a group of toggles: how many, one or several on, what is
+/// on them.
+fn toggle_settings(ui: &mut egui::Ui, c: &mut Control, acts: &mut Vec<Act>) {
+    let Body::Toggles {
+        toggles,
+        exclusive,
+        labels,
+        layers,
+    } = &c.body
+    else {
+        return;
+    };
+    let (len, exclusive, layers) = (toggles.len(), *exclusive, *layers);
+    let mut texts: Vec<String> = (0..len).map(|k| labels.get(k).cloned().unwrap_or_default()).collect();
+    ui.horizontal_wrapped(|ui| {
+        let mut n = len as u32;
+        let r = ui.add(
+            egui::DragValue::new(&mut n)
+                .range(2..=MAX_SLIDERS)
+                .speed(0.1)
+                .suffix(" toggles"),
+        );
+        if r.changed() {
+            acts.push(Act::Count(c.id, n));
+        }
+        for (one, name, hover) in [
+            (false, "Several on", "Each toggle is on or off by itself"),
+            (true, "One on", "Turning one on turns the others off"),
+        ] {
+            let r = ui.selectable_label(exclusive == one, name).on_hover_text(hover);
+            if r.clicked() && exclusive != one {
+                c.set_exclusive(one);
+            }
+        }
+        if ui
+            .selectable_label(layers, "Select layers")
+            .on_hover_text(
+                "Toggle 1 selects layer 1, and so on. The lit one is the selected layer, wherever you selected it",
+            )
+            .clicked()
+        {
+            c.set_layers(!layers);
+        }
+    });
+    if layers {
+        return;
+    }
+    for (k, text) in texts.iter_mut().enumerate() {
+        ui.horizontal(|ui| {
+            ui.add_sized([20.0, 18.0], egui::Label::new(format!("{}", k + 1)));
+            let field = egui::TextEdit::singleline(text)
+                .id_salt(("toggle-label", c.id, k))
+                .hint_text(format!("{}", k + 1))
+                .desired_width((ui.available_width() - 8.0).clamp(40.0, 200.0));
+            if ui.add(field).on_hover_text("What is written on it").changed() {
+                c.set_label(k, text);
+            }
+        });
     }
 }
 
@@ -905,6 +994,36 @@ fn play_control(ui: &mut egui::Ui, rect: Rect, c: &mut Control, address: &str, h
         t
     };
     let label_col = if error.is_some() { pal.danger } else { pal.text };
+    if matches!(c.body, Body::Toggles { .. }) {
+        for (k, at) in toggle_places(rect, c).into_iter().enumerate() {
+            let (Some(id), Body::Toggles { toggles, .. }) = (c.body.part_id(k), &c.body) else {
+                continue;
+            };
+            let on = toggles[k].value;
+            let r = ui.interact(at, uid.with(k), Sense::click());
+            let label = c.label(k);
+            if r.clicked() && label.is_some() {
+                c.press(k);
+            }
+            match &label {
+                Some(text) => face(ui, at, text, on, r.hovered(), error.is_some()),
+                // No such layer.
+                None => {
+                    let border = Stroke::new(1.0, pal.border);
+                    ui.painter_at(at).rect_stroke(at, 3.0, border, StrokeKind::Inside);
+                }
+            }
+            learn_target(ui, at, LearnTarget::Param(id));
+            signals_ui::address_link(ui, &r, &format!("{address}/toggles/{}", k + 1), LinkMode::Follow);
+            let what = match (&label, c.is_layers()) {
+                (Some(text), true) => format!(" · selects {text}"),
+                (None, _) => format!(" · there is no layer {}", k + 1),
+                (Some(text), false) => format!(" · {text}"),
+            };
+            tip(r, format!("{}/toggles/{}", hover(&what), k + 1));
+        }
+        return;
+    }
     match &mut c.body {
         Body::Slider { value } => {
             let vertical = rect.height() > rect.width();
@@ -962,6 +1081,8 @@ fn play_control(ui: &mut egui::Ui, rect: Rect, c: &mut Control, address: &str, h
             signals_ui::address_link(ui, &r, &format!("{address}/value"), LinkMode::Follow);
             tip(r, hover(""));
         }
+        // Drawn above.
+        Body::Toggles { .. } => {}
         Body::Pad { x, y } => {
             let r = ui.interact(rect, uid, Sense::click_and_drag());
             let inner = rect.shrink(5.0);
@@ -1098,6 +1219,23 @@ fn play_control(ui: &mut egui::Ui, rect: Rect, c: &mut Control, address: &str, h
             tip(r, hover(&format!("{which} · drag across to draw")));
         }
     }
+}
+
+/// Where the toggles of group `c` are in `rect`. Layers in one column go from
+/// the bottom up, like in the clip grid.
+fn toggle_places(rect: Rect, c: &Control) -> Vec<Rect> {
+    let n = c.body.parts();
+    let (cols, rows) = arrange(n, f64::from(rect.width()), f64::from(rect.height()));
+    let cell = vec2(rect.width() / cols as f32, rect.height() / rows as f32);
+    let up = cols == 1 && c.is_layers();
+    let gap = |len: f32| 1.0_f32.min(len / 4.0);
+    (0..n)
+        .map(|k| {
+            let row = if up { rows - 1 - k } else { k / cols };
+            let min = rect.min + vec2((k % cols) as f32 * cell.x, row as f32 * cell.y);
+            Rect::from_min_size(min, cell).shrink2(vec2(gap(cell.x), gap(cell.y)))
+        })
+        .collect()
 }
 
 /// `p` in `bars` whose faders lie on their side, turned as if they stood: the

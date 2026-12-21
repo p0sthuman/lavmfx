@@ -768,7 +768,7 @@ impl LavmfxApp {
                         }
                         // `=signals`: the Signals panel next to the Clip panel, with a value, a
                         // formula reading it and a broken formula; layer 1's master follows both
-                        // (the value within 20..75 %).
+                        // (the value within 20..75 %). The value goes from 0.2 to 0.8, in the Signal Editor.
                         Ok("signals") => {
                             if let Some(p) = app.dock.find_tab(&dock::Tab::Clip) {
                                 app.dock[p.surface][p.node].append_tab(dock::Tab::Signals);
@@ -798,6 +798,11 @@ impl LavmfxApp {
                                 inp.bindings[0].transform.set_low(0.2, 0.0, 1.0);
                                 inp.bindings[0].transform.set_high(0.75, 0.0, 1.0);
                             }
+                            if let Some(NodeKind::Value { value }) = s.node_mut(v).map(|n| &mut n.kind) {
+                                value.set_limits(0.2, 0.8);
+                            }
+                            app.selected_signal = Some(v);
+                            dock::open_signal_editor(&mut app.dock);
                             app.selected_layer = Some(0);
                         }
                         // `=lfo`: the Signals panel with a sine LFO driving layer 1's master,
@@ -5832,6 +5837,7 @@ impl eframe::App for LavmfxApp {
         if std::mem::take(&mut self.resync_signals) {
             self.comp.signals.restart_all(self.clock.beats());
         }
+        self.sync_layer_toggles();
         self.signal_frame = self.comp.signals.step(&lavmfx_core::signal::SignalCtx {
             dt: self.last_dt,
             beats: self.clock.beats(),

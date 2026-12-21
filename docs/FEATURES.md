@@ -134,7 +134,10 @@ Status words used below:
   Once, Overdub, Replace and Stop work over OSC / MIDI. *new*
 - **Control panels** (View › Panels › Control Panel): build your own panels
   of sliders, buttons (on while held), toggles, XY pads, colours and
-  multi-sliders (standing or lying) on a grid. Edit moves and resizes the controls; with Edit off
+  multi-sliders (standing or lying) on a grid. A multi toggle is a set of
+  2 to 32 on / off buttons with your own labels; in a multi select one is on
+  at a time. With Select layers it selects the layers and lights the selected one,
+  also when you select it in the grid. Edit moves and resizes the controls; with Edit off
   you play them. Every control is a signal: drag it onto a parameter, use it
   in a formula, or give it a formula of its own. Several panels, more than
   one view at once, duplicate, and export / import as a JSON file. OSC, MIDI,

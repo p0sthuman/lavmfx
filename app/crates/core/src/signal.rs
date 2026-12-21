@@ -579,6 +579,8 @@ impl Signals {
             cells,
             formula: None,
             body: panel::Body::new(ids, kind),
+            seen: Vec::new(),
+            layer_names: Vec::new(),
             outs: Vec::new(),
             rt: NodeRuntime::default(),
         };
@@ -613,14 +615,15 @@ impl Signals {
         Some(self.insert_control(panel, c, &stem))
     }
 
-    /// Give multi-slider `id` `n` faders (their names must be free).
-    pub fn set_control_sliders(&mut self, ids: &mut IdGen, id: Id, n: u32) -> Result<(), NameError> {
+    /// Give multi-slider `id` `n` faders, or a group `n` toggles (their names
+    /// must be free).
+    pub fn set_control_count(&mut self, ids: &mut IdGen, id: Id, n: u32) -> Result<(), NameError> {
         let Some((_, c)) = self.control(id) else {
             return Err(NameError::Empty);
         };
         let mut c = c.clone();
         let mut next = ids.clone();
-        c.set_sliders(&mut next, n);
+        c.set_count(&mut next, n);
         if self.taken(Some(c.id), &c.names_as(&c.name)) {
             return Err(NameError::Taken);
         }
@@ -629,6 +632,28 @@ impl Signals {
             *ids = next;
         }
         Ok(())
+    }
+
+    /// Once a frame, before [`step`](Self::step): the controls whose toggles
+    /// stand for the layers show `selected` (0-based), the layers being
+    /// called `names`. Answers the layer one of them picked, to select it.
+    pub fn sync_layers(&mut self, selected: Option<usize>, names: &[&str]) -> Option<usize> {
+        let picked = self
+            .controls()
+            .filter_map(panel::Control::picked_layer)
+            .find(|l| *l < names.len());
+        let shown = picked.or(selected);
+        for n in &mut self.nodes {
+            if let NodeKind::Panel(p) = &mut n.kind {
+                p.controls.iter_mut().for_each(|c| c.show_layer(shown, names));
+            }
+        }
+        picked
+    }
+
+    /// Any control's toggles stand for the layers.
+    pub fn has_layer_toggles(&self) -> bool {
+        self.controls().any(panel::Control::is_layers)
     }
 
     /// Panel `id` as a file. What its controls follow (signals, drives)

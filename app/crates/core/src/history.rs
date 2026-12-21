@@ -175,6 +175,15 @@ fn strip(v: &mut J) {
             if driven {
                 m.remove("value");
             }
+            // Toggles that stand for the layers show the selection.
+            if m.get("control").and_then(J::as_str) == Some("Toggles")
+                && m.get("layers") == Some(&J::Bool(true))
+                && let Some(toggles) = m.get_mut("toggles").and_then(J::as_array_mut)
+            {
+                for t in toggles.iter_mut().filter_map(J::as_object_mut) {
+                    t.remove("value");
+                }
+            }
             if let Some(t) = m.get_mut("transport").and_then(J::as_object_mut) {
                 t.remove("position");
             }

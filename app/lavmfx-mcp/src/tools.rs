@@ -441,7 +441,7 @@ fn tools() -> Vec<Tool> {
                 line, and length_beats; their presses are <address>/record, /play, /playonce, /overdub, \
                 /replace, /stop (trigger) and the fader <address>/input. Panels list cols, rows and controls {name, \
                 kind, at, size, address (set_parameter works on it; pads: <address>/x, /y; multi-sliders: \
-                <address>/sliders/<n>), value(s), expression, signals: the signals it gives with their out}.",
+                <address>/sliders/<n>, <address>/toggles/<n>), value(s), expression, signals: the signals it gives with their out}.",
             read_only: true,
             schema: no_args,
         },
@@ -461,10 +461,10 @@ fn tools() -> Vec<Tool> {
                 add {type: value | formula | lfo | sequencer | looper | panel, name?, value?, min?, max? (value signals: 0 and 1 unless set; parameters read 0..1, formulas any number), formula?, LFO keys?, \
                 sequencer keys?, looper keys?} → {name} (a sequencer starts with one number track);\n\
                 add {type: track, sequencer, kind? (number, bool, index, colour), name?, track keys?} → {name};\n\
-                add {type: control, panel, kind? (slider, button, toggle, xy pad, colour, multi slider), name?, \
+                add {type: control, panel, kind? (slider, button, toggle, xy pad, colour, multi slider, multi toggle: each on or off, multi select: one on at most), name?, \
                 control keys?} → {name}: a control on a panel; it is a signal (a pad gives '<name> x' and \
-                '<name> y', a multi-slider '<name> s1'…); a panel's own keys are cols, rows (grid cells);\n\
-                control keys: value (slider, toggle), x, y (pad), values (multi-slider), colour (\"#rrggbb\"), \
+                '<name> y', a multi-slider '<name> s1'…, a multi toggle / select '<name> t1'…); a panel's own keys are cols, rows (grid cells);\n\
+                control keys: value (slider, toggle), x, y (pad), values (multi-slider; multi toggle / select: true / false), toggles (how many, 2..32), labels (a text per toggle, \"\" = its number), layers (multi select: toggle n selects layer n, the lit one is the selected layer), colour (\"#rrggbb\"), \
                 sliders (2..32), horizontal (multi-slider: faders on their side), at [column, row] from 0, size [columns, rows], expression ($VAL is the \
                 hand-set value, other signals by name; \"\" removes it);\n\
                 export {name} → {panel}: a control panel as a file; import {panel} → {name};\n\
@@ -521,7 +521,7 @@ fn tools() -> Vec<Tool> {
                     "next": { "type": "boolean" },
                     "prev": { "type": "boolean" },
                     "kind": { "type": "string", "enum": ["number", "bool", "index", "colour",
-                        "slider", "button", "toggle", "xy pad", "multi slider"] },
+                        "slider", "button", "toggle", "xy pad", "multi slider", "multi toggle", "multi select"] },
                     "glide": { "type": "string", "enum": ["hold", "linear", "smooth", "ease in", "ease out"] },
                     "count": { "type": "integer", "minimum": 2, "maximum": 64 },
                     "gate": { "type": "number", "minimum": 0, "maximum": 1 },
@@ -579,6 +579,9 @@ fn tools() -> Vec<Tool> {
                     ("colour", json!({ "type": "string" })),
                     ("sliders", json!({ "type": "integer", "minimum": 2, "maximum": 32 })),
                     ("horizontal", json!({ "type": "boolean" })),
+                    ("toggles", json!({ "type": "integer", "minimum": 2, "maximum": 32 })),
+                    ("labels", json!({ "type": "array", "items": { "type": "string" } })),
+                    ("layers", json!({ "type": "boolean" })),
                     (
                         "at",
                         json!({ "type": "array", "items": { "type": "integer", "minimum": 0 } }),

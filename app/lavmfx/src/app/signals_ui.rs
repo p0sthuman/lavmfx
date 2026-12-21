@@ -1986,28 +1986,33 @@ fn value_limits(ui: &mut egui::Ui, p: &mut lavmfx_core::RangeParam) {
 }
 
 /// A control under its panel in the list, one row per signal (an XY pad
-/// has two; a multi-slider one line that unfolds to its sliders). True when
+/// has two; a multi-slider or a group of toggles one line that unfolds). True when
 /// × was clicked.
 fn control_rows(ui: &mut egui::Ui, bus: &Signals, c: &mut Control) -> bool {
     let pal = theme::pal(ui);
     let mut gone = false;
     let signals: Vec<(Id, String)> = c.signals().collect();
-    let many = c.body.kind() == Kind::Multi;
+    let many = matches!(c.body.kind(), Kind::Multi | Kind::Toggles | Kind::Select);
     if many {
         let open = node_open(ui.ctx(), c.id);
+        let what = if c.body.kind() == Kind::Multi {
+            "sliders"
+        } else {
+            "toggles"
+        };
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
             ui.add_space(26.0);
             fold_button(ui, c.id, open);
             ui.add_sized(
                 [30.0, 16.0],
-                egui::Label::new(RichText::new(control_tag(Kind::Multi)).small().color(pal.text_weak)),
+                egui::Label::new(RichText::new(control_tag(c.body.kind())).small().color(pal.text_weak)),
             );
             name_field(ui, bus, c.id, &mut c.name, "list", 84.0);
             let room = (ui.available_width() - 20.0).max(40.0);
             ui.add_sized(
                 [room, 16.0],
-                egui::Label::new(RichText::new(format!("{} sliders", signals.len())).small().weak()),
+                egui::Label::new(RichText::new(format!("{} {what}", signals.len())).small().weak()),
             );
             gone = remove_control(ui);
         });
@@ -2075,6 +2080,8 @@ fn control_tag(k: Kind) -> &'static str {
         Kind::Pad => "xy",
         Kind::Colour => "col",
         Kind::Multi => "mult",
+        Kind::Toggles => "togs",
+        Kind::Select => "sel",
     }
 }
 
