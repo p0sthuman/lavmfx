@@ -36,12 +36,13 @@ pub fn state(s: &Signals, held: &[Id]) -> J {
                             c.truncate(7);
                             vec![c.into()]
                         }
-                        Body::Multi { sliders } => sliders.iter().map(|p| p.normalized().into()).collect(),
+                        Body::Multi { sliders, .. } => sliders.iter().map(|p| p.normalized().into()).collect(),
                     };
                     let ids: Vec<Id> = c.signals().map(|(id, _)| id).collect();
                     json!({
                         "name": c.name,
                         "kind": c.body.kind().name(),
+                        "horizontal": matches!(c.body, Body::Multi { horizontal: true, .. }),
                         "cells": [c.cells.x, c.cells.y, c.cells.w, c.cells.h],
                         "ids": ids,
                         "values": values,

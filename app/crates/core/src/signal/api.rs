@@ -50,7 +50,7 @@
 //! `<name> y`, a multi-slider `<name> s1`…); `set` and `remove` take the
 //! control's name. Control keys: `value` (slider 0..1, toggle on from 0.5),
 //! `x`, `y` (pad), `values` (multi-slider, from the first), `colour`
-//! (`"#rrggbb"`), `sliders` (how many), `at` (`[column, row]`, from 0),
+//! (`"#rrggbb"`), `sliders` (how many), `horizontal` (multi-slider), `at` (`[column, row]`, from 0),
 //! `size` (`[columns, rows]`), `expression` (`$VAL` is the hand-set value,
 //! other signals by name; `""` removes it). `export {"name"}` answers
 //! `{"panel"}`, the panel as a file; `import {"panel"}` adds one.
@@ -256,7 +256,10 @@ fn control_json(panel: &str, c: &super::panel::Control) -> J {
             j["y"] = y.value.into();
         }
         Body::Colour { colour } => j["colour"] = colour.value.clone().into(),
-        Body::Multi { sliders } => j["values"] = sliders.iter().map(|p| p.value).collect::<Vec<_>>().into(),
+        Body::Multi { sliders, horizontal } => {
+            j["values"] = sliders.iter().map(|p| p.value).collect::<Vec<_>>().into();
+            j["horizontal"] = (*horizontal).into();
+        }
     }
     if let Some(f) = &c.formula {
         j["expression"] = f.clone().into();
@@ -673,7 +676,7 @@ fn panel_keys(s: &mut Signals, ids: &mut crate::IdGen, id: crate::Id, body: &J) 
         let n = |v: Option<f64>, old: u32| v.map_or(old, |v| v.round().clamp(1.0, 32.0) as u32);
         p.set_grid(n(cols, p.cols), n(rows, p.rows));
     }
-    const KEYS: [&str; 7] = ["x", "y", "colour", "sliders", "at", "size", "expression"];
+    const KEYS: [&str; 8] = ["x", "y", "colour", "sliders", "horizontal", "at", "size", "expression"];
     let Some((panel, cid)) = s.control(id).map(|(p, c)| (p, c.id)) else {
         return if KEYS.iter().any(|k| body.get(*k).is_some()) {
             Err(bad(format!("{} are only for panel controls", KEYS.join(", "))))
@@ -733,8 +736,14 @@ fn panel_keys(s: &mut Signals, ids: &mut crate::IdGen, id: crate::Id, body: &J) 
             _ => return wrong("colour"),
         }
     }
+    if let Some(v) = body.get("horizontal").filter(|v| !v.is_null()) {
+        let Body::Multi { horizontal, .. } = &mut c.body else {
+            return wrong("horizontal");
+        };
+        *horizontal = v.as_bool().ok_or_else(|| bad("'horizontal' must be true or false"))?;
+    }
     if let Some(v) = body.get("values").filter(|v| !v.is_null()) {
-        let Body::Multi { sliders } = &mut c.body else {
+        let Body::Multi { sliders, .. } = &mut c.body else {
             return wrong("values");
         };
         let v = v.as_array().ok_or_else(|| bad("'values' must be a list"))?;
@@ -1294,6 +1303,22 @@ mod tests {
     }
 
     #[test]
+    fn multi_sliders_lie_or_stand() {
+        let mut c = Composition::new("t", 1, 1);
+        ok(&mut c, "add", json!({ "type": "panel" }));
+        let add = json!({ "type": "control", "panel": "panel 1", "kind": "multi slider" });
+        ok(&mut c, "add", add);
+        let saved = serde_json::to_string(&c).unwrap();
+        assert!(!saved.contains("horizontal"), "older versions read it as before");
+        ok(&mut c, "set", json!({ "name": "multi 1", "horizontal": true }));
+        let back: Composition = serde_json::from_str(&serde_json::to_string(&c).unwrap()).unwrap();
+        let id = back.signals.id_by_name("multi 1 s1").unwrap();
+        let body = &back.signals.control(id).unwrap().1.body;
+        assert!(matches!(body, Body::Multi { horizontal: true, .. }));
+        assert_eq!(err(&mut c, "set", json!({ "name": "multi 1", "horizontal": 1 })).0, 400);
+    }
+
+    #[test]
     fn panels() {
         let mut c = Composition::new("T", 1, 1);
         let r = ok(&mut c, "add", json!({ "type": "panel", "cols": 8, "rows": 4 }));
@@ -1562,6 +1587,7 @@ mod tests {
             400
         );
         assert_eq!(err(&mut c, "set", json!({ "name": "tint", "values": [1] })).0, 400);
+        assert_eq!(err(&mut c, "set", json!({ "name": "tint", "horizontal": true })).0, 400);
         assert_eq!(
             err(&mut c, "add", json!({ "type": "track", "sequencer": "level" })).0,
             400

@@ -234,6 +234,10 @@ pub(super) fn unlink_items(ui: &mut egui::Ui, t: &LearnTarget) {
     let Some((address, mine)) = links_to(ui.ctx(), t) else {
         return;
     };
+    if mine.len() > 1 && ui.button("Remove all inputs").clicked() {
+        push_link_edit(ui.ctx(), LinkEdit::Unlink(address.clone(), None));
+        ui.close();
+    }
     for (id, _) in mine {
         if ui.button(format!("Unlink {}", signal_name(ui.ctx(), id))).clicked() {
             push_link_edit(ui.ctx(), LinkEdit::Unlink(address.clone(), Some(id)));
@@ -287,16 +291,71 @@ pub(super) fn fader_target(ui: &egui::Ui, r: &egui::Response, p: &mut lavmfx_cor
     r.context_menu(|ui| {
         for (id, n) in bound.iter().zip(&names) {
             if ui.button(format!("Unlink {n}")).clicked() {
-                if let Some(i) = p.inputs.as_mut() {
-                    i.bindings.retain(|b| b.signal != *id);
-                }
-                if p.inputs.as_ref().is_some_and(|i| i.bindings.is_empty()) {
-                    p.inputs = None;
-                }
+                unbind(p, *id);
                 ui.close();
             }
         }
     });
+}
+
+/// A control panel's faders under one response: right-click resets the
+/// parameter `at` (`None`: all), or, while anything moves one of them, opens a
+/// menu to release them.
+pub(super) fn release_menu(
+    ui: &egui::Ui,
+    r: &egui::Response,
+    params: &mut [&mut lavmfx_core::RangeParam],
+    at: Option<usize>,
+) {
+    let mut bound: Vec<Id> = Vec::new();
+    for b in params.iter().flat_map(|p| &p.inputs).flat_map(|i| &i.bindings) {
+        if !bound.contains(&b.signal) {
+            bound.push(b.signal);
+        }
+    }
+    if bound.is_empty() && !params.iter().any(|p| p.is_driven()) {
+        for (k, p) in params.iter_mut().enumerate() {
+            if at.is_none_or(|a| a == k) {
+                widgets::reset_on_right_click(r, p, None);
+            }
+        }
+        return;
+    }
+    mark(ui, r.rect);
+    r.context_menu(|ui| {
+        if ui
+            .button("Remove all inputs")
+            .on_hover_text("Release it: no signal or animation moves it any more, it's yours to drag")
+            .clicked()
+        {
+            for p in params.iter_mut() {
+                p.inputs = None;
+                if p.is_driven() {
+                    p.set_source(lavmfx_core::drive::Source::Basic);
+                }
+            }
+            ui.close();
+        }
+        if bound.len() > 1 {
+            for &id in &bound {
+                if ui.button(format!("Unlink {}", signal_name(ui.ctx(), id))).clicked() {
+                    for p in params.iter_mut() {
+                        unbind(p, id);
+                    }
+                    ui.close();
+                }
+            }
+        }
+    });
+}
+
+fn unbind(p: &mut lavmfx_core::RangeParam, signal: Id) {
+    if let Some(i) = p.inputs.as_mut() {
+        i.bindings.retain(|b| b.signal != signal);
+    }
+    if p.inputs.as_ref().is_some_and(|i| i.bindings.is_empty()) {
+        p.inputs = None;
+    }
 }
 
 /// /2 and ×2 for an input row whose signal runs on time (the app scales
@@ -2696,7 +2755,10 @@ pub(super) fn name_field(ui: &mut egui::Ui, bus: &Signals, id: Id, name: &mut St
                     .truncate()
                     .sense(egui::Sense::click()),
             )
-            .on_hover_text(format!("{name} · formulas: {}", name.replace(' ', "_")));
+            .on_hover_text(format!(
+                "{name} · double-click to rename · formulas: {}",
+                name.replace(' ', "_")
+            ));
         if r.double_clicked() {
             ui.data_mut(|d| d.insert_temp(key, name.clone()));
         }
@@ -2719,6 +2781,45 @@ pub(super) fn name_field(ui: &mut egui::Ui, bus: &Signals, id: Id, name: &mut St
         ui.data_mut(|d| d.insert_temp(key, text));
     }
     false
+}
+
+/// A name in a field that's always open. While the text can't be a name it's
+/// red with the reason beside it. The new name once typed (Enter or a click
+/// elsewhere); Esc and a refused one put the old name back.
+pub(super) fn name_edit(
+    ui: &mut egui::Ui,
+    bus: &Signals,
+    id: Id,
+    name: &str,
+    salt: &str,
+    width: f32,
+) -> Option<String> {
+    let key = egui::Id::unique(("signal-name-edit", id, salt));
+    let typed: Option<String> = ui.data(|d| d.get_temp(key));
+    let mut text = typed.unwrap_or_else(|| name.to_owned());
+    let check = if text == name {
+        Ok(())
+    } else {
+        bus.clone().rename(id, &text)
+    };
+    let mut field = egui::TextEdit::singleline(&mut text).desired_width(width);
+    if check.is_err() {
+        field = field.text_color(theme::pal(ui).danger);
+    }
+    let r = ui.add(field).on_hover_text("Its name: letters, digits, spaces and _");
+    if let Err(e) = &check {
+        ui.label(RichText::new(e.to_string()).small().color(theme::pal(ui).danger));
+    }
+    if r.changed() {
+        ui.data_mut(|d| d.insert_temp(key, text));
+        return None;
+    }
+    if !r.lost_focus() {
+        return None;
+    }
+    ui.data_mut(|d| d.remove::<String>(key));
+    let cancelled = ui.input(|i| i.key_pressed(egui::Key::Escape));
+    (!cancelled && check.is_ok() && text != name).then(|| text.trim().to_owned())
 }
 
 /// Whether `text` can be the formula of signal `id`, or of a panel control
@@ -2904,6 +3005,65 @@ mod tests {
         assert!(node_open(&other, 7));
         set_node_open(&other, 7, false);
         assert!(widgets::saved_folds(&other).is_empty(), "the default isn't stored");
+    }
+
+    /// Right-click › Remove all inputs lets go of a control panel's slider;
+    /// one nothing moves is just reset.
+    #[test]
+    fn right_click_releases_a_slider() {
+        let ctx = egui::Context::default();
+        let mut p = lavmfx_core::RangeParam::new(1, 0.0, 1.0, 0.0);
+        p.set(0.7);
+        for signal in [5, 6] {
+            bind(&mut p, signal);
+        }
+        let mut entry = None;
+        let mut frame =
+            |k: u32, at: egui::Pos2, button: Option<egui::PointerButton>, p: &mut lavmfx_core::RangeParam| {
+                let mut events = vec![egui::Event::PointerMoved(at)];
+                for pressed in [true, false] {
+                    events.extend(button.map(|button| egui::Event::PointerButton {
+                        pos: at,
+                        button,
+                        pressed,
+                        modifiers: Default::default(),
+                    }));
+                }
+                let input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(400.0, 300.0))),
+                    time: Some(f64::from(k) * 0.5),
+                    events,
+                    ..Default::default()
+                };
+                let mut out = ctx.run_ui(input, |ui| {
+                    let (_, r) = ui.allocate_exact_size(vec2(100.0, 40.0), egui::Sense::click_and_drag());
+                    release_menu(ui, &r, &mut [p], None);
+                });
+                out.textures_delta.clear();
+                for s in &out.shapes {
+                    if let egui::Shape::Text(t) = &s.shape
+                        && t.galley.text() == "Remove all inputs"
+                    {
+                        entry = Some(t.visual_bounding_rect().center());
+                    }
+                }
+                entry
+            };
+        use egui::PointerButton::{Primary, Secondary};
+        let at = egui::pos2(50.0, 20.0);
+        frame(0, at, None, &mut p);
+        frame(1, at, Some(Secondary), &mut p);
+        frame(2, at, None, &mut p);
+        let entry = frame(3, at, None, &mut p).expect("the menu is open");
+        assert_eq!(p.value, 0.7, "not reset");
+        frame(4, entry, None, &mut p);
+        frame(5, entry, Some(Primary), &mut p);
+        assert!(p.inputs.is_none(), "released");
+        assert_eq!(p.value, 0.7, "stays where it is");
+        frame(6, at, None, &mut p);
+        frame(7, at, None, &mut p);
+        frame(8, at, Some(Secondary), &mut p);
+        assert_eq!(p.value, 0.0, "nothing moves it: reset");
     }
 
     #[test]
