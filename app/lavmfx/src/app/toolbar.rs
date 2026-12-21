@@ -276,24 +276,20 @@ impl LavmfxApp {
         dock::focus_tab(&mut self.dock, dock::Tab::ExternalFft);
     }
 
-    /// Controls that follow each FFT track: parameters, and buttons and
+    /// How many controls follow FFT track `t`: parameters, and buttons and
     /// switches linked to its signal.
-    pub(super) fn fft_used(&self) -> [usize; 3] {
-        let mut n = self.fft_followers;
-        for l in &self.comp.signal_links {
-            if let Some(p) = lavmfx_core::signal::fft_track(l.signal) {
-                n[p as usize] += 1;
-            }
-        }
-        n
+    pub(super) fn fft_users(&self, t: lavmfx_core::fft::TrackId) -> usize {
+        let signal = lavmfx_core::signal::fft_id(t);
+        self.fft_followers.iter().filter(|f| f.0 == t).count()
+            + self.comp.signal_links.iter().filter(|l| l.signal == signal).count()
     }
 
     pub(super) fn audio_input_off(&self) -> bool {
         self.prefs.audio.fft_input == 0
     }
 
-    /// External FFT panel: the Low / Mid / High tracks to drag onto
-    /// parameters, the spectrum to tune them on, and the input settings.
+    /// External FFT panel: the spectrum to tune the tracks on, a row per
+    /// track to drag onto parameters, and the input settings.
     /// Fits a tall, narrow dock as well as a wide one. The Signal Editor
     /// shows it too when an FFT track is selected and the panel isn't in view.
     pub(super) fn external_fft_panel(&mut self, ui: &mut egui::Ui) {
@@ -308,14 +304,23 @@ impl LavmfxApp {
         // tall (docked beside the Effects browser) panel gets a tall one and a
         // low one still shows the tracks.
         let gap = ui.spacing().item_spacing.y;
-        let h = (ui.available_height() - fft_ui::AXIS_H - fft_ui::CHIPS_H - 3.0 * gap - SETTINGS_H).max(90.0);
+        let mut tracks = self.comp.fft_tracks.clone().unwrap_or_default();
+        let rows = fft_ui::rows_height(ui, tracks.list().len());
+        let h = (ui.available_height() - fft_ui::AXIS_H - rows - 3.0 * gap - SETTINGS_H).max(90.0);
         let thr = self.prefs.audio.fft_threshold;
-        let levels = lavmfx_core::fft::Preset::ALL
-            .map(|(p, _, _)| self.comp.signals.output(lavmfx_core::signal::fft_id(p)).unwrap_or(0.0));
-        fft_ui::track_chips(ui, levels, self.fft_used());
-        let tracks = self.comp.fft_tracks.get_or_insert_default();
-        fft_ui::track_editor(ui, h, &self.fft_external, thr, tracks);
+        fft_ui::track_editor(ui, h, &self.fft_external, thr, &mut tracks);
         fft_ui::axis(ui);
+        let edit = fft_ui::track_rows(ui, &mut tracks, &self.comp.signals, |t| self.fft_users(t));
+        if self.comp.fft_tracks.as_ref() != Some(&tracks) {
+            self.comp.fft_tracks = Some(tracks);
+        }
+        match edit {
+            Some(fft_ui::TrackEdit::Add) => {
+                self.comp.add_fft_track();
+            }
+            Some(fft_ui::TrackEdit::Remove(t)) => self.comp.remove_fft_track(t, &self.fft_followers),
+            None => {}
+        }
         ui.add_space(4.0);
         let a = &mut self.prefs.audio;
         if fft_ui::settings(ui, "panel", &devs, a, true) {

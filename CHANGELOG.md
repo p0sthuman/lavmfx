@@ -30,8 +30,9 @@ yourself, and a Media Bin next to the clip grid.
 - **Snap marks** on sliders, and clips or columns picked by a fader.
 - **Low / Mid / High tracks** on the spectrum, saved with the composition.
   Drag one from the External FFT panel or the Signals list onto a parameter,
-  button or clip; formulas can use them too. Parameters can also have a band
-  of their own, and **Smooth** next to Fall.
+  button or clip; formulas can use them too. Add tracks of your own, each
+  with its gain. Parameters can also have a band of their own, and **Smooth**
+  next to Fall.
 - **Color LUT** effect for `.cube` files.
 - **Control Monitor**: incoming and outgoing messages, every mapping, and
   every OSC / REST address.
@@ -54,6 +55,7 @@ yourself, and a Media Bin next to the clip grid.
 
 - **Fan noise**: changing the FFT channel or input let the noise through for
   a few seconds. The channel now changes at once.
+- **FFT gain** did only part of its work with Fan noise on.
 
 ## 0.3.6 (pre-release)
 

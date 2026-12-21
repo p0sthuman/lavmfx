@@ -246,8 +246,8 @@ pub struct LavmfxApp {
     fft_external: lavmfx_core::fft::Spectrum,
     fft_channels: lavmfx_core::fft::ChannelSpectra,
     fft_smoother: lavmfx_core::fft::Smoother,
-    /// Parameters following each FFT track (Low, Mid, High) last frame.
-    fft_followers: [usize; 3],
+    /// The parameters that followed an FFT track last frame.
+    fft_followers: Vec<(lavmfx_core::fft::TrackId, lavmfx_core::Id)>,
     /// The External FFT panel is in front in its panel group.
     fft_panel_shown: bool,
     /// Pending Composition › Open… dialog.
@@ -539,7 +539,7 @@ impl LavmfxApp {
             fft_external: lavmfx_core::fft::SILENT,
             fft_channels: [lavmfx_core::fft::SILENT; lavmfx_core::fft::MAX_CHANNELS],
             fft_smoother: Default::default(),
-            fft_followers: [0; 3],
+            fft_followers: Vec::new(),
             fft_panel_shown: false,
             layer_rows: Vec::new(),
         };
@@ -1052,14 +1052,20 @@ impl LavmfxApp {
                             }
                         }
                         dock::focus_tab(&mut app.dock, dock::Tab::ExternalFft);
-                        // `=tracks`: Layer 1 and Speed on Low, the composition's Master on a band of its
+                        // `=tracks`: Layer 1 on Low, Speed on a track of its own (Kick), Master on a band of its
                         // own, with the Signals list; `=editor`: FFT Low in the Signal
                         // Editor, the panel closed.
                         if v == "tracks" || v == "editor" {
-                            use lavmfx_core::{fft::Preset, signal::fft_id};
-                            let low = fft_id(Preset::Low);
+                            use lavmfx_core::{fft::TrackId, signal::fft_id};
+                            let low = fft_id(TrackId::Low);
                             app.comp.layers[0].master.follow_signal(low);
-                            app.comp.speed.follow_signal(low);
+                            if let Some(kick) = app.comp.add_fft_track()
+                                && let Some(c) = app.comp.fft_tracks.as_mut().and_then(|t| t.custom.first_mut())
+                            {
+                                c.name = "Kick".into();
+                                (c.track.centre, c.track.gain) = (0.15, 1.2);
+                                app.comp.speed.follow_signal(fft_id(kick));
+                            }
                             if let Some(d) = app.comp.master.drive.as_mut() {
                                 d.fft.channel = 0;
                                 d.fft.threshold = 0.3;
@@ -1453,7 +1459,9 @@ impl LavmfxApp {
                 self.tl_view.selected = None;
                 self.comp = c;
                 // Saved before the tracks belonged to the composition.
-                self.comp.fft_tracks.get_or_insert(self.prefs.audio.fft_tracks);
+                self.comp
+                    .fft_tracks
+                    .get_or_insert_with(|| self.prefs.audio.fft_tracks.clone());
                 lavmfx_core::trigger::release_all();
                 self.restore_view = true;
                 self.history_job = None;
@@ -5872,8 +5880,8 @@ impl eframe::App for LavmfxApp {
         }
         self.sync_layer_toggles();
         let external = gate(&self.fft_external);
-        let levels = self.comp.fft_tracks.unwrap_or_default().levels(&external);
-        self.comp.signals.set_fft(levels);
+        let tracks = self.comp.fft_tracks.get_or_insert_default();
+        self.comp.signals.set_fft(tracks, &external);
         self.signal_frame = self.comp.signals.step(&lavmfx_core::signal::SignalCtx {
             dt: self.last_dt,
             beats: self.clock.beats(),
@@ -5901,7 +5909,7 @@ impl eframe::App for LavmfxApp {
             taps: Some(&taps),
             staged_layers: self.staged_layers(),
         });
-        self.fft_followers = followers.counts();
+        self.fft_followers = followers.into_list();
         self.tapped = taps.into_values();
         prof::mark("drive");
         self.tick_senders();

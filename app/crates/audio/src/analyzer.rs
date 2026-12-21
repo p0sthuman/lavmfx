@@ -46,11 +46,12 @@ pub struct Analyzer {
     output: Vec<Complex<f32>>,
     scratch: Vec<Complex<f32>>,
     bands: [BandBins; BANDS],
-    /// Multiplier applied to incoming samples (Preferences › FFT input gain).
+    /// Multiplier on the levels, after the noise reduction (Preferences › FFT
+    /// input gain).
     pub gain: f32,
     /// Fan noise reduction 0 (off) … 1 (Preferences › Audio).
     pub noise: f32,
-    /// Per band, before the gain (so the reduction follows the gain at once):
+    /// Per band, without the gain (so changing it changes nothing here):
     /// smoothed amplitude, this sub-window's minimum, the last sub-windows' minima.
     smooth: [f32; BANDS],
     sub_min: [f32; BANDS],
@@ -118,7 +119,7 @@ impl Analyzer {
     /// Feed mono samples; analyses every `HOP` samples.
     pub fn push(&mut self, samples: &[f32]) {
         for &s in samples {
-            self.ring[self.pos] = s * self.gain;
+            self.ring[self.pos] = s;
             self.pos = (self.pos + 1) % N;
             self.since += 1;
             if self.since >= HOP {
@@ -174,7 +175,7 @@ impl Analyzer {
                 *s = if self.noise > 0.0 {
                     0.0
                 } else {
-                    fft::level_of_amplitude(a as f64)
+                    fft::level_of_amplitude((a * self.gain) as f64)
                 };
             }
         } else {
@@ -199,8 +200,7 @@ impl Analyzer {
             None => (SETTLE_SECS * self.sample_rate as f64 / HOP as f64).ceil() as usize,
         };
         self.settle = Some(left);
-        let g = self.gain.max(1e-6);
-        self.smooth = amps.map(|a| a / g);
+        self.smooth = *amps;
         true
     }
 
@@ -218,26 +218,21 @@ impl Analyzer {
     }
 
     /// Track band `i`'s noise floor (always, so it's ready when switched on)
-    /// and return its meter level for amplitude `a` (after the gain): with the
-    /// reduction on, levels up to the gate (a little above the floor) read 0
-    /// and the rest is stretched back to the full meter. On the dB meter both
-    /// move together with the gain, so the result doesn't depend on it.
+    /// and return its meter level for amplitude `a`: with the reduction on,
+    /// what's above the gate (a little over the floor), else all of it, times
+    /// the gain. The gain comes last, so it raises what's left by its dB and
+    /// the floor doesn't depend on it.
     fn denoise(&mut self, i: usize, a: f32) -> f32 {
-        let g = self.gain.max(1e-6);
-        let pre = a / g;
-        self.smooth[i] += 0.2 * (pre - self.smooth[i]);
+        self.smooth[i] += 0.2 * (a - self.smooth[i]);
         self.sub_min[i] = self.sub_min[i].min(self.smooth[i]);
         let f = self.sub_mins.iter().fold(self.sub_min[i], |m, w| m.min(w[i]));
         self.floor[i] = if f == f32::MAX { 0.0 } else { f };
-        let level = fft::level_of_amplitude(a as f64);
-        if self.noise <= 0.0 || self.floor[i] <= 0.0 {
-            return level;
-        }
-        let gate = fft::level_of_amplitude((self.floor[i] * g * (1.0 + self.noise * NOISE_HEADROOM)) as f64);
-        if gate >= 1.0 {
-            return 0.0;
-        }
-        ((level - gate) / (1.0 - gate)).max(0.0)
+        let gate = if self.noise > 0.0 {
+            self.floor[i] * (1.0 + self.noise * NOISE_HEADROOM)
+        } else {
+            0.0
+        };
+        fft::level_of_amplitude(((a - gate).max(0.0) * self.gain) as f64)
     }
 
     fn next_sub_window(&mut self) {
@@ -478,6 +473,37 @@ mod tests {
             let v = heard(&mut a, 1.0, false, pick);
             assert!(v < 0.03, "to {name}: {v}");
         }
+    }
+
+    /// Gain raises what the reduction leaves by its dB, and turning it up
+    /// doesn't let the fan through while the floor would be learned again.
+    #[test]
+    fn gain_works_with_the_reduction_on() {
+        let sr = 48_000;
+        let (mut seed, mut lp) = (7u32, 0.0f32);
+        let b = band_of(1000.0);
+        let mut a = Analyzer::new(sr);
+        a.noise = 0.72;
+        let mut heard = |a: &mut Analyzer, secs: f64, tone: f32| {
+            let n = (sr as f64 * secs) as usize;
+            let mix: Vec<f32> = fan(n, 0.05, &mut seed, &mut lp)
+                .iter()
+                .zip(sine(1000.0, tone, sr, n))
+                .map(|(n, t)| n + t)
+                .collect();
+            mean_levels(a, &mix)
+        };
+        heard(&mut a, 5.0, 0.0);
+        let one = heard(&mut a, 0.5, 0.02)[b];
+        a.gain = 4.0;
+        let up = heard(&mut a, 1.0, 0.0);
+        let fan = up.iter().sum::<f32>() / BANDS as f32;
+        println!("tone at 1x {one:.3}; fan just after 4x {fan:.3}");
+        heard(&mut a, 4.0, 0.0);
+        let four = heard(&mut a, 0.5, 0.02)[b];
+        println!("tone at 4x {four:.3} (+12 dB = +0.2)");
+        assert!(four - one > 0.17, "4x gain: {one} -> {four}");
+        assert!(fan < 0.05, "the fan after turning up: {fan}");
     }
 
     #[test]

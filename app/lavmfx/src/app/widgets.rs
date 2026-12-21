@@ -2156,11 +2156,14 @@ pub fn value_knob(ui: &mut egui::Ui, label: &str, v: &mut f64, range: (f64, f64)
 /// own band is dragged there (edges, or inside to move and widen it) and has
 /// a threshold of its own.
 fn fft_controls(ui: &mut egui::Ui, d: &mut lavmfx_core::drive::Drive, pid: lavmfx_core::Id) {
-    use lavmfx_core::fft::{self, GAIN_MAX, Preset};
+    use lavmfx_core::fft::{self, GAIN_MAX};
+    let tracks = super::fft_ui::tracks(ui.ctx());
     let pal = super::theme::cur();
     ui.vertical(|ui| {
         ui.spacing_mut().item_spacing.y = 2.0;
-        let current = d.fft.track;
+        // A track that was removed: its own band.
+        let followed = tracks.list().into_iter().find(|t| Some(t.0) == d.fft.track);
+        let current = followed.map(|t| t.0);
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
             let choice = |ui: &mut egui::Ui, name: &str, on: bool, hover: String| {
@@ -2172,18 +2175,18 @@ fn fft_controls(ui: &mut egui::Ui, d: &mut lavmfx_core::drive::Drive, pid: lavmf
                     .min_size(vec2(30.0, 16.0));
                 ui.add(b).on_hover_text(hover).clicked()
             };
-            for (p, _, name) in Preset::ALL {
+            for (p, name, t) in tracks.list() {
                 let hover = format!(
                     "Follow the track {}\nTune the tracks in View › Panels › External FFT",
-                    super::fft_ui::describe(p, d.tracks.get(p))
+                    super::fft_ui::describe(name, t)
                 );
                 if choice(ui, name, current == Some(p), hover) {
-                    d.fft.set_preset(p);
+                    d.fft.set_track(p);
                 }
             }
             let hover = "A band of this parameter's own: drag it on the spectrum. The tracks don't move it";
             if choice(ui, "Own", current.is_none(), hover.into()) && current.is_some() {
-                let (lo, hi) = d.fft.range(&d.tracks);
+                let (lo, hi) = d.fft.range(&tracks);
                 d.fft.set_band(lo, hi);
             }
             if d.source == lavmfx_core::drive::Source::ExternalFft {
@@ -2196,11 +2199,11 @@ fn fft_controls(ui: &mut egui::Ui, d: &mut lavmfx_core::drive::Drive, pid: lavmf
         let painter = ui.painter_at(rect.expand(1.0));
         painter.rect_filled(rect, 2.0, pal.field);
         let x_of = |t: f64| rect.left() + t.clamp(0.0, 1.0) as f32 * rect.width();
-        let (lo, hi) = d.fft.range(&d.tracks);
+        let (lo, hi) = d.fft.range(&tracks);
         let band = egui::Rect::from_x_y_ranges(x_of(lo)..=x_of(hi).max(x_of(lo) + 2.0), rect.y_range());
         let tone = pal.accent.gamma_multiply(0.18);
-        match d.fft.track {
-            Some(p) => super::fft_ui::hump(&painter, rect, d.tracks.get(p), tone, pal.accent),
+        match followed {
+            Some((_, _, t)) => super::fft_ui::hump(&painter, rect, t, tone, pal.accent),
             None => {
                 painter.rect_filled(band, 0.0, tone);
             }
@@ -2223,7 +2226,7 @@ fn fft_controls(ui: &mut egui::Ui, d: &mut lavmfx_core::drive::Drive, pid: lavmf
                 )
             };
             // Below the threshold = cut (dim); above it = what drives the param.
-            let (on, cut) = if d.fft.weight(i, &d.tracks) > 0.0 {
+            let (on, cut) = if d.fft.weight(i, &tracks) > 0.0 {
                 (pal.accent, pal.accent.gamma_multiply(0.3))
             } else {
                 (pal.text_weak.gamma_multiply(0.6), pal.text_weak.gamma_multiply(0.25))
@@ -2251,15 +2254,15 @@ fn fft_controls(ui: &mut egui::Ui, d: &mut lavmfx_core::drive::Drive, pid: lavmf
             [egui::pos2(band.left(), y), egui::pos2(band.right(), y)],
             (1.5, pal.text_strong),
         );
-        if let Some(p) = d.fft.track {
+        if let Some((_, name, t)) = followed {
             strip.on_hover_text(format!(
                 "Follows {}\nTune it in View › Panels › External FFT, or press Own for a band of this parameter's own",
-                super::fft_ui::describe(p, d.tracks.get(p))
+                super::fft_ui::describe(name, t)
             ));
         }
         // Edges and body drag, for its own band.
         let span = rect.width() as f64;
-        for which in 0..if d.fft.track.is_none() { 3 } else { 0 } {
+        for which in 0..if followed.is_none() { 3 } else { 0 } {
             let hit = match which {
                 0 => egui::Rect::from_center_size(egui::pos2(band.left(), rect.center().y), vec2(8.0, rect.height())),
                 1 => egui::Rect::from_center_size(egui::pos2(band.right(), rect.center().y), vec2(8.0, rect.height())),
@@ -2312,8 +2315,8 @@ fn fft_controls(ui: &mut egui::Ui, d: &mut lavmfx_core::drive::Drive, pid: lavmf
         ui.ctx().request_repaint();
     });
     value_knob(ui, "Gain", &mut d.fft.gain, (0.0, GAIN_MAX), 1.0).on_hover_text(format!("Gain {:.2}×", d.fft.gain));
-    value_knob(ui, "Smooth", &mut d.fft.smooth, (0.0, 1.0), 0.0).on_hover_text(format!(
-        "Smooth: {:.2} s, evens out the level up and down alike (soft, no jumps); 0 = off",
+    value_knob(ui, "Smooth", &mut d.fft.smooth, (0.0, fft::SMOOTH_UI_MAX), 0.0).on_hover_text(format!(
+        "Smooth: {:.3} s, evens out the level up and down alike (soft, no jumps); 0 = off",
         fft::smooth_time(d.fft.smooth)
     ));
     value_knob(ui, "Fall", &mut d.fft.fall, (0.0, 1.0), 0.3).on_hover_text(format!(
@@ -2324,7 +2327,7 @@ fn fft_controls(ui: &mut egui::Ui, d: &mut lavmfx_core::drive::Drive, pid: lavmf
     // stays in reach (and doesn't vanish under the pointer at 0).
     let key = egui::Id::unique(("fft-own-thresh", pid));
     let held = ui.data(|m| m.get_temp(key).unwrap_or(false)) && ui.input(|i| i.pointer.any_down());
-    let show = d.fft.track.is_none() || d.fft.threshold > 0.0 || held;
+    let show = d.fft.followed(&tracks).is_none() || d.fft.threshold > 0.0 || held;
     ui.data_mut(|m| m.insert_temp(key, show));
     if !show {
         return;

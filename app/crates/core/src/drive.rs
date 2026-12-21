@@ -147,9 +147,6 @@ pub struct Drive {
     /// FFT sources: the spectrum read last frame (for the drive's display).
     #[serde(skip)]
     pub seen: Spectrum,
-    /// FFT sources: the tracks last frame (for the drive's display).
-    #[serde(skip)]
-    pub tracks: fft::Tracks,
     /// FFT sources: the level after Smooth, before Fall.
     #[serde(default, rename = "rt_level", skip_serializing_if = "crate::control::skip_runtime")]
     level: f64,
@@ -186,9 +183,9 @@ pub struct Inputs<'a> {
     pub external: Spectrum,
     /// Audio input spectrum per channel (External FFT with a Channel).
     pub external_channels: fft::ChannelSpectra,
-    /// The Low / Mid / High tracks FFT drives follow.
-    pub fft_tracks: fft::Tracks,
-    /// Counts the parameters that follow each track.
+    /// The tracks FFT drives follow (`None`: the default ones).
+    pub fft_tracks: Option<&'a fft::Tracks>,
+    /// Notes the parameters that follow each track.
     pub fft_followers: Option<&'a fft::Followers>,
     /// Composition audio spectrum.
     pub composition: Spectrum,
@@ -228,7 +225,6 @@ impl Drive {
             fft: FftBand::default(),
             phase: 0.0,
             seen: fft::SILENT,
-            tracks: Default::default(),
             level: 0.0,
             back: false,
             acc: 0.0,
@@ -335,11 +331,10 @@ impl Drive {
                     Source::CompositionFft => i.composition,
                     _ => i.layer,
                 };
-                self.tracks = i.fft_tracks;
-                if let (Some(n), Some(p)) = (i.fft_followers, self.fft.track) {
-                    n.note(p);
-                }
-                let target = self.fft.level(&self.seen, &self.tracks);
+                let target = match i.fft_tracks {
+                    Some(t) => self.fft.level(&self.seen, t),
+                    None => self.fft.level(&self.seen, &fft::Tracks::default()),
+                };
                 self.level = fft::smoothed(self.level, target, self.fft.smooth, i.dt);
                 self.phase = self.fft.follow(self.phase, self.level, i.dt);
             }
@@ -387,17 +382,17 @@ impl RangeParam {
     /// Follow FFT track `t` of the audio input: an External FFT drive, as
     /// picked in the cogwheel menu. One that's there already keeps its
     /// other settings.
-    pub fn follow_track(&mut self, t: fft::Preset) {
+    pub fn follow_track(&mut self, t: fft::TrackId) {
         if self.drive.as_ref().is_none_or(|d| d.source != Source::ExternalFft) {
             self.set_source(Source::ExternalFft);
         }
         if let Some(d) = &mut self.drive {
-            d.fft.set_preset(t);
+            d.fft.set_track(t);
         }
     }
 
     /// The FFT track of the audio input it follows.
-    pub fn followed_track(&self) -> Option<fft::Preset> {
+    pub fn followed_track(&self) -> Option<fft::TrackId> {
         let d = self.drive.as_ref()?;
         (d.source == Source::ExternalFft).then_some(d.fft.track).flatten()
     }
@@ -422,6 +417,9 @@ impl RangeParam {
         if let Some(d) = &mut self.drive
             && d.step(i).is_some()
         {
+            if let (Some(n), Some(t), true) = (i.fft_followers, d.fft.track, d.source.is_fft()) {
+                n.note(t, self.id);
+            }
             let v = d.value();
             self.set(v);
         }
@@ -631,7 +629,7 @@ pub struct DriveFrame<'a> {
     pub external: Spectrum,
     /// Audio input spectrum per channel.
     pub external_channels: fft::ChannelSpectra,
-    /// Counts the parameters that follow each FFT track.
+    /// Notes the parameters that follow each FFT track.
     pub fft_followers: Option<&'a fft::Followers>,
     /// Composition audio spectrum.
     pub composition: Spectrum,
@@ -697,6 +695,7 @@ fn drive_fx(fx: &mut [VideoEffect], i: &Inputs) {
 impl Composition {
     /// Advance every driven param one frame.
     pub fn drive(&mut self, f: &DriveFrame) {
+        let tracks = self.fft_tracks.clone().unwrap_or_default();
         let base = Inputs {
             dt: f.dt,
             beats: f.beats,
@@ -704,7 +703,7 @@ impl Composition {
             crossfader: (self.crossfader.phase.value + 1.0) * 0.5,
             external: f.external,
             external_channels: f.external_channels,
-            fft_tracks: self.fft_tracks.unwrap_or_default(),
+            fft_tracks: Some(&tracks),
             fft_followers: f.fft_followers,
             beat: f.beat,
             signals: f.signals,
@@ -1032,7 +1031,7 @@ mod tests {
         let mut c = Composition::new("t", 2, 1);
         c.layers[1].master.set_source(Source::LayerFft);
         c.master.set_source(Source::ExternalFft);
-        c.master.drive.as_mut().unwrap().fft.set_preset(fft::Preset::High);
+        c.master.drive.as_mut().unwrap().fft.set_track(fft::TrackId::High);
         let mut loud_low = fft::SILENT;
         loud_low[1] = 0.8;
         let mut loud_high = fft::SILENT;
@@ -1054,7 +1053,7 @@ mod tests {
         // Serde keeps the band.
         let json = serde_json::to_string(&c).unwrap();
         let back: Composition = serde_json::from_str(&json).unwrap();
-        assert_eq!(back.master.drive.unwrap().fft.track, Some(fft::Preset::High));
+        assert_eq!(back.master.drive.unwrap().fft.track, Some(fft::TrackId::High));
     }
 
     /// Grid clips and Media Bin clips (the bin's clip and the staged copy a

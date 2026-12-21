@@ -506,7 +506,7 @@ fn tools() -> Vec<Tool> {
                 abs sqrt sin cos tan exp log floor ceil round fract sign, pi, $BEATS, $TEMPO, other signals by \
                 name with spaces as _. A parameter with several signals follows the one that moved last \
                 (Last Changed, its own value included) unless combine says otherwise.\n\
-                FFT Low, FFT Mid and FFT High (type fft, always there) are the levels of the audio input's \
+                FFT Low, FFT Mid and FFT High (type fft, always there; the user's own tracks too, by their names) are the levels of the audio input's \
                 tracks: bind makes the parameter follow one (no combine / transform), formulas read fft_low….",
             read_only: false,
             schema: || {

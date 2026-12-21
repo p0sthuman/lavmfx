@@ -1068,7 +1068,7 @@ fn fold_button(ui: &mut egui::Ui, id: Id, open: bool) {
     }
 }
 
-fn meter(ui: &mut egui::Ui, out: f64, error: bool, width: f32) {
+pub(super) fn meter(ui: &mut egui::Ui, out: f64, error: bool, width: f32) {
     let pal = theme::pal(ui);
     let (rect, _) = ui.allocate_exact_size(vec2(width, 8.0), egui::Sense::hover());
     ui.painter().rect_filled(rect, 2.0, pal.field);
@@ -1345,15 +1345,15 @@ impl LavmfxApp {
         let pal = theme::pal(ui);
         ui.horizontal(|ui| {
             ui.label(RichText::new("Audio input").small().strong())
-                .on_hover_text("The Low, Mid and High tracks of the External FFT panel");
+                .on_hover_text("The tracks of the External FFT panel");
             if self.audio_input_off() {
                 ui.label(RichText::new("no FFT input").small().weak())
                     .on_hover_text("Choose one in View › Panels › External FFT");
             }
         });
-        let used = self.fft_used();
+        let tracks = self.comp.fft_tracks.clone().unwrap_or_default();
         let mut picked = None;
-        for (p, _, _) in lavmfx_core::fft::Preset::ALL {
+        for (p, short, track) in tracks.list() {
             let id = lavmfx_core::signal::fft_id(p);
             let name = self.comp.signals.name_of(id).unwrap_or_default();
             let out = self.comp.signals.output(id).unwrap_or(0.0);
@@ -1364,8 +1364,8 @@ impl LavmfxApp {
                 drag_handle(ui, id, &name, "Drag onto any slider, button, clip or parameter");
                 let about = format!(
                     "{}\n{} following it · in formulas: {} · click to tune",
-                    super::fft_ui::describe(p, self.comp.fft_tracks.unwrap_or_default().get(p)),
-                    match used[p as usize] {
+                    super::fft_ui::describe(short, track),
+                    match self.fft_users(p) {
                         1 => "1 control".to_owned(),
                         n => format!("{n} controls"),
                     },
@@ -1375,16 +1375,11 @@ impl LavmfxApp {
                     (RichText::new("FFT").small().color(pal.text_weak), 30.0),
                     (RichText::new(&name), 96.0),
                 ] {
-                    let l = egui::Label::new(text).selectable(false).sense(egui::Sense::click());
-                    let cell = ui.allocate_ui_with_layout(
-                        vec2(w, 16.0),
-                        egui::Layout::left_to_right(egui::Align::Center),
-                        |ui| {
-                            ui.set_min_width(w);
-                            ui.add(l)
-                        },
-                    );
-                    if cell.inner.on_hover_text(&about).clicked() {
+                    let l = egui::Label::new(text)
+                        .truncate()
+                        .selectable(false)
+                        .sense(egui::Sense::click());
+                    if left_cell(ui, w, l).on_hover_text(&about).clicked() {
                         picked = Some(id);
                     }
                 }
@@ -1419,8 +1414,7 @@ impl LavmfxApp {
         if self.selected_signal.and_then(lavmfx_core::signal::fft_track).is_some() {
             if self.fft_panel_shown {
                 ui.add(
-                    egui::Label::new(RichText::new("Low, Mid and High are tuned in the External FFT panel.").weak())
-                        .wrap(),
+                    egui::Label::new(RichText::new("FFT tracks are tuned in the External FFT panel.").weak()).wrap(),
                 );
             } else {
                 self.external_fft_panel(ui);
@@ -1576,6 +1570,7 @@ impl LavmfxApp {
             c.at = Some(Instant::now());
         }
         publish(ctx, &self.comp.signals, c.links.clone());
+        super::fft_ui::publish(ctx, self.comp.fft_tracks.clone().unwrap_or_default());
     }
 
     /// After the panels: a dragged signal over any mappable control (a
@@ -2886,23 +2881,29 @@ fn wave_preview(ui: &mut egui::Ui, l: &Lfo, seed: u64, phase: f64) {
     });
 }
 
+/// `label` on the left of a cell `width` wide, so names in a list line up.
+pub(super) fn left_cell(ui: &mut egui::Ui, width: f32, label: egui::Label) -> egui::Response {
+    let layout = egui::Layout::left_to_right(egui::Align::Center);
+    ui.allocate_ui_with_layout(vec2(width, 16.0), layout, |ui| {
+        ui.set_min_width(width);
+        ui.add(label)
+    })
+    .inner
+}
+
 /// The name, double-click to rename (refused names show why). `salt` keeps
 /// the list's and the editor's fields apart. True when clicked.
 pub(super) fn name_field(ui: &mut egui::Ui, bus: &Signals, id: Id, name: &mut String, salt: &str, width: f32) -> bool {
     let key = egui::Id::unique(("signal-rename", id, salt));
     let editing: Option<String> = ui.data(|d| d.get_temp(key));
     let Some(mut text) = editing else {
-        let r = ui
-            .add_sized(
-                [width, 16.0],
-                egui::Label::new(RichText::new(name.as_str()).strong())
-                    .truncate()
-                    .sense(egui::Sense::click()),
-            )
-            .on_hover_text(format!(
-                "{name} · double-click to rename · formulas: {}",
-                name.replace(' ', "_")
-            ));
+        let label = egui::Label::new(RichText::new(name.as_str()).strong())
+            .truncate()
+            .sense(egui::Sense::click());
+        let r = left_cell(ui, width, label).on_hover_text(format!(
+            "{name} · double-click to rename · formulas: {}",
+            name.replace(' ', "_")
+        ));
         if r.double_clicked() {
             ui.data_mut(|d| d.insert_temp(key, name.clone()));
         }

@@ -130,8 +130,7 @@ fn num(body: &J, key: &str) -> Result<Option<f64>, ApiError> {
 /// Every signal: name, type, its value or formula, this frame's output, the
 /// error that zeroes it (if any) and, for values, the control address.
 pub fn view(s: &Signals) -> J {
-    let fft = crate::fft::Preset::ALL.map(|(p, _, _)| super::fft_id(p));
-    let fft = s.outputs().into_iter().filter(|o| fft.contains(&o.id));
+    let fft = s.outputs().into_iter().filter(|o| super::fft_track(o.id).is_some());
     J::Array(
         s.nodes
             .iter()
@@ -1854,7 +1853,7 @@ mod tests {
         assert_eq!(view(&c.signals)[0]["name"], "FFT Low");
         let r = ok(&mut c, "bind", json!({ "address": at, "signal": "FFT Mid" }));
         assert_eq!(r["follows"], "FFT Mid");
-        assert_eq!(c.layers[0].master.followed_track(), Some(crate::fft::Preset::Mid));
+        assert_eq!(c.layers[0].master.followed_track(), Some(crate::fft::TrackId::Mid));
         ok(&mut c, "unbind", json!({ "address": at, "signal": "FFT Low" }));
         assert!(c.layers[0].master.is_driven(), "it follows another one");
         ok(&mut c, "unbind", json!({ "address": at, "signal": "FFT Mid" }));

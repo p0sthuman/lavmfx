@@ -160,7 +160,8 @@ Status words used below:
   also signals (FFT Low, FFT Mid, FFT High) in the Signals list and in
   formulas. Under a parameter: Low, Mid, High, or a band of its own, with
   Gain, **Smooth** (evens out the level both ways) and Fall (slows only the
-  way down). The tracks are saved with the composition. *new*
+  way down). Add tracks of your own (kick, voice…), each with a name; every
+  track has its own gain. The tracks are saved with the composition. *new*
 - FFT from an audio input, from clips, from a layer or from the composition,
   with gain and fan-noise reduction. *stable*
 - **Per-channel FFT**: each input channel is analysed on its own, and a
