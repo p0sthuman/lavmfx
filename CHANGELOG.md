@@ -50,6 +50,11 @@ yourself, and a Media Bin next to the clip grid.
 - Preferences › Audio picks the FFT input and its level; the tuning is in the
   External FFT panel.
 
+### Fixed
+
+- **Fan noise**: changing the FFT channel or input let the noise through for
+  a few seconds. The channel now changes at once.
+
 ## 0.3.6 (pre-release)
 
 Quicker resets. From 0.3.5, this update installs from the app.

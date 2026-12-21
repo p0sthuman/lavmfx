@@ -537,6 +537,8 @@ pub struct AudioPage {
     pub out_status: String,
     /// FFT input spectrum.
     pub spectrum: lavmfx_core::fft::Spectrum,
+    /// Each input channel's spectrum (empty for a mono input).
+    pub channels: Vec<lavmfx_core::fft::Spectrum>,
     /// Set by Refresh: the app retries opening the input.
     pub retry: bool,
     /// The button to the External FFT panel was clicked.
@@ -1701,6 +1703,16 @@ fn audio_page(ui: &mut egui::Ui, view: &mut AudioPage, a: &mut Audio) {
     ui.label(RichText::new(&view.status).small());
     let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 48.0), egui::Sense::hover());
     super::fft_ui::spectrum(ui, rect, &view.spectrum, a.fft_threshold);
+    for (k, s) in view.channels.iter().enumerate() {
+        ui.horizontal(|ui| {
+            ui.add_sized(
+                [64.0, 32.0],
+                egui::Label::new(RichText::new(format!("Channel {}", k + 1)).small().weak()),
+            );
+            let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 32.0), egui::Sense::hover());
+            super::fft_ui::spectrum(ui, rect, s, a.fft_threshold);
+        });
+    }
     ui.ctx().request_repaint();
     if ui
         .button("Tune in the External FFT panel")

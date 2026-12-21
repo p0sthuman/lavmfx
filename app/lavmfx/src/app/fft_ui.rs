@@ -3,7 +3,7 @@
 //! picks the input and its level.
 
 use eframe::egui::{self, Color32, RichText, pos2, vec2};
-use lavmfx_core::fft::{self, FftBand, Preset, Spectrum, Track, Tracks};
+use lavmfx_core::fft::{self, Preset, Spectrum, Track, Tracks};
 
 use super::{prefs, theme};
 
@@ -14,19 +14,18 @@ pub const GAIN_MAX: f64 = 40.0;
 pub const AXIS_H: f32 = 14.0;
 /// Least room between two of its labels.
 const AXIS_LABEL_GAP: f32 = 26.0;
-/// Width of a track's level meter.
-const METER_W: f32 = 7.0;
 
 /// Spectrum bars in `rect`; bands below `thr` (the global threshold) are dim.
 pub fn spectrum(ui: &egui::Ui, rect: egui::Rect, s: &Spectrum, thr: f64) {
-    spectrum_in(ui, rect, s, thr, theme::cur().accent);
+    ui.painter_at(rect).rect_filled(rect, 2.0, theme::cur().field);
+    bars(ui, rect, s, thr);
 }
 
-/// [`spectrum`] with bars in `color`.
-fn spectrum_in(ui: &egui::Ui, rect: egui::Rect, s: &Spectrum, thr: f64, color: Color32) {
+/// The bars and threshold line of [`spectrum`], without its background.
+fn bars(ui: &egui::Ui, rect: egui::Rect, s: &Spectrum, thr: f64) {
     let pal = theme::cur();
+    let color = pal.accent;
     let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, 2.0, pal.field);
     let w = rect.width() / s.len() as f32;
     for (i, v) in s.iter().enumerate() {
         let h = v.clamp(0.0, 1.0) * (rect.height() - 2.0);
@@ -181,36 +180,35 @@ pub fn track_editor(ui: &mut egui::Ui, height: f32, s: &Spectrum, thr: f64, trac
         ui.ctx().set_cursor_icon(egui::CursorIcon::Move);
     }
 
-    // Quieter bars: the tracks' own meters stand out on them.
-    spectrum_in(ui, rect, s, thr, pal.field.lerp_to_gamma(pal.accent, 0.5));
     let painter = ui.painter_at(rect);
-    let gated = fft::gate_spectrum(s, thr);
-    for (p, _, name) in Preset::ALL {
-        let t = tracks.get(p);
+    painter.rect_filled(rect, 2.0, pal.field);
+    for (p, _, _) in Preset::ALL {
         let on = hot == Some(p);
         let tone = if on { 0.34 } else { 0.16 };
         let line = if on { pal.text_strong } else { pal.text_weak };
-        hump(&painter, rect, t, pal.text_strong.gamma_multiply(tone), line);
-        // What a parameter following it reads, on its middle line.
-        let mut b = FftBand::default();
-        b.set_preset(p);
-        let level = b.level(&gated, tracks) as f32;
-        let x = (rect.left() + t.centre as f32 * rect.width())
-            .clamp(rect.left() + METER_W / 2.0, rect.right() - METER_W / 2.0);
-        let rail = egui::Rect::from_x_y_ranges(x - METER_W / 2.0..=x + METER_W / 2.0, rect.y_range());
-        painter.rect_filled(rail, 0.0, pal.ground);
-        let mut fill = rail.shrink2(vec2(1.0, 0.0));
-        fill.min.y = rail.bottom() - level * rail.height();
-        painter.rect_filled(fill, 0.0, pal.accent);
-        // The name beside it, on the side with room.
-        let left = rect.right() - x < 40.0;
-        let (at, align) = if left {
-            (x - METER_W, egui::Align2::RIGHT_TOP)
-        } else {
-            (x + METER_W, egui::Align2::LEFT_TOP)
-        };
-        let font = egui::FontId::proportional(12.0);
-        painter.text(pos2(at, rect.top() + 4.0), align, name, font, pal.text_strong);
+        hump(
+            &painter,
+            rect,
+            tracks.get(p),
+            pal.text_strong.gamma_multiply(tone),
+            line,
+        );
+    }
+    bars(ui, rect, s, thr);
+    // Each track's level (what a parameter following it reads) as a line
+    // across its middle half, like the output line under a parameter, and
+    // its name on top.
+    let levels = tracks.levels(&fft::gate_spectrum(s, thr));
+    for (p, _, name) in Preset::ALL {
+        let t = tracks.get(p);
+        let x = |v: f64| rect.left() + v.clamp(0.0, 1.0) as f32 * rect.width();
+        let (a, b) = (x(t.centre - t.width / 4.0), x(t.centre + t.width / 4.0));
+        let y = rect.bottom() - 1.0 - levels[p as usize] as f32 * (rect.height() - 2.0);
+        painter.line_segment([pos2(a, y), pos2(b, y)], egui::Stroke::new(2.0, pal.text_strong));
+        let g = painter.layout_no_wrap(name.into(), egui::FontId::proportional(12.0), pal.text_strong);
+        let half = g.size().x / 2.0 + 3.0;
+        let mid = x(t.centre).clamp(rect.left() + half, (rect.right() - half).max(rect.left() + half));
+        painter.galley(pos2(mid - g.size().x / 2.0, rect.top() + 4.0), g, pal.text_strong);
     }
     if let Some(p) = hot {
         let text = format!(

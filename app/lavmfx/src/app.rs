@@ -5762,6 +5762,8 @@ impl eframe::App for LavmfxApp {
             self.prefs_win.audio.status = self.audio.status();
             self.prefs_win.audio.out_status = self.audio.out_status();
             self.prefs_win.audio.spectrum = self.fft_external;
+            let n = self.audio.external_channels().min(self.fft_channels.len());
+            self.prefs_win.audio.channels = self.fft_channels[..if n > 1 { n } else { 0 }].to_vec();
             if std::mem::take(&mut self.prefs_win.audio.tune) {
                 self.show_external_fft();
             }

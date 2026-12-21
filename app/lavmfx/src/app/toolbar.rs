@@ -10,8 +10,6 @@ use super::{LavmfxApp, dock, theme, widgets};
 
 /// Toolbar button height.
 const H: f32 = 26.0;
-/// External FFT panel: height of each input channel's spectrum strip.
-const CHANNEL_STRIP_H: f32 = 18.0;
 /// External FFT panel: height of the settings and the status line.
 const SETTINGS_H: f32 = 190.0;
 
@@ -310,15 +308,7 @@ impl LavmfxApp {
         // tall (docked beside the Effects browser) panel gets a tall one and a
         // low one still shows the tracks.
         let gap = ui.spacing().item_spacing.y;
-        // One small strip per input channel when the input has more than one.
-        let chans = self.audio.external_channels();
-        let chans = if chans > 1 { chans } else { 0 };
-        let strips = if chans > 0 {
-            4.0 + chans as f32 * (CHANNEL_STRIP_H + gap)
-        } else {
-            0.0
-        };
-        let h = (ui.available_height() - fft_ui::AXIS_H - fft_ui::CHIPS_H - 3.0 * gap - strips - SETTINGS_H).max(90.0);
+        let h = (ui.available_height() - fft_ui::AXIS_H - fft_ui::CHIPS_H - 3.0 * gap - SETTINGS_H).max(90.0);
         let thr = self.prefs.audio.fft_threshold;
         let levels = lavmfx_core::fft::Preset::ALL
             .map(|(p, _, _)| self.comp.signals.output(lavmfx_core::signal::fft_id(p)).unwrap_or(0.0));
@@ -326,26 +316,6 @@ impl LavmfxApp {
         let tracks = self.comp.fft_tracks.get_or_insert_default();
         fft_ui::track_editor(ui, h, &self.fft_external, thr, tracks);
         fft_ui::axis(ui);
-        if chans > 0 {
-            ui.add_space(4.0);
-            for (ch, cs) in self.fft_channels.iter().enumerate().take(chans) {
-                ui.horizontal(|ui| {
-                    ui.add_sized(
-                        vec2(22.0, CHANNEL_STRIP_H),
-                        egui::Label::new(RichText::new(format!("{}", ch + 1)).small().strong()),
-                    )
-                    .on_hover_text(format!(
-                        "Input channel {} (an External FFT drive can follow it: Channel)",
-                        ch + 1
-                    ));
-                    let (r, _) = ui.allocate_exact_size(
-                        vec2(ui.available_width().max(8.0), CHANNEL_STRIP_H),
-                        egui::Sense::hover(),
-                    );
-                    fft_ui::spectrum(ui, r, cs, thr);
-                });
-            }
-        }
         ui.add_space(4.0);
         let a = &mut self.prefs.audio;
         if fft_ui::settings(ui, "panel", &devs, a, true) {
