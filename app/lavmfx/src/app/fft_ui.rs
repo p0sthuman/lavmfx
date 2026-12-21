@@ -305,7 +305,7 @@ pub fn track_rows(
     if add.inner {
         edit = Some(TrackEdit::Add);
     }
-    // The names over the sliders go in once the rows show where those are.
+    // The names over the boxes go in once the rows show where those are.
     let head = add.response.rect;
     let mut columns = None;
     let ids: Vec<(TrackId, String)> = tracks.list().iter().map(|t| (t.0, t.1.to_owned())).collect();
@@ -340,36 +340,41 @@ pub fn track_rows(
             // What's right of the name: level, gain, smooth, users, ×.
             const GAIN_W: f32 = 48.0;
             const SMOOTH_W: f32 = 58.0;
-            let room = ui.available_width() - GAIN_W - SMOOTH_W - 2.0 * 16.0 - 7.0 * 4.0;
-            // A narrow panel leaves the level to the line on the spectrum.
-            let slider_w = if room >= 3.0 * 40.0 {
-                let w = (room / 3.0).min(110.0);
-                super::signals_ui::meter(ui, bus.output(signal).unwrap_or(0.0), false, room - 2.0 * w);
-                w
-            } else {
-                (room / 2.0).max(24.0)
-            };
+            let room = ui.available_width() - GAIN_W - SMOOTH_W - 2.0 * 16.0 - 5.0 * 4.0;
+            super::signals_ui::meter(ui, bus.output(signal).unwrap_or(0.0), false, room.max(24.0));
             if let Some(t) = tracks.get_mut(id) {
-                ui.spacing_mut().slider_width = slider_w;
                 ui.spacing_mut().interact_size.x = GAIN_W;
-                let slider = egui::Slider::new(&mut t.gain, 0.0..=fft::GAIN_MAX)
+                let gain = egui::DragValue::new(&mut t.gain)
+                    .range(0.0..=fft::GAIN_MAX)
+                    .speed(0.01)
                     .custom_formatter(|v, _| format!("{v:.2}×"))
                     .custom_parser(number);
                 let hover = format!(
                     "Gain of {name}, for everything that follows it (each parameter's own Gain comes on top)\n\
-                     Right-click: reset"
+                     Drag, or click to type · right-click: reset"
                 );
-                let r = ui.add(slider).on_hover_text(hover);
+                let r = ui.add(gain).on_hover_text(hover);
                 let gain_x = r.rect.left();
                 if r.secondary_clicked() {
                     t.gain = 1.0;
                 }
                 ui.spacing_mut().interact_size.x = SMOOTH_W;
+                // In seconds; stored on the scale of `smooth_time`.
+                let smooth = egui::DragValue::from_get_set(|v: Option<f64>| {
+                    if let Some(v) = v {
+                        t.smooth = (v.max(0.0) / fft::SMOOTH_MAX_S).sqrt();
+                    }
+                    fft::smooth_time(t.smooth)
+                })
+                .range(0.0..=fft::smooth_time(fft::SMOOTH_UI_MAX))
+                .speed(0.001)
+                .custom_formatter(|v, _| if v < 0.0005 { "Off".into() } else { format!("{v:.3} s") })
+                .custom_parser(number);
                 let hover = format!(
                     "Smooth of {name}: evens out its level, up and down alike, for everything that follows it \
-                     (each parameter's own Smooth comes on top)\nRight-click: off"
+                     (each parameter's own Smooth comes on top)\nDrag, or click to type · right-click: off"
                 );
-                let r = ui.add(Setting::Smooth.slider(&mut t.smooth)).on_hover_text(hover);
+                let r = ui.add(smooth).on_hover_text(hover);
                 columns = Some((gain_x, r.rect.left()));
                 if r.secondary_clicked() {
                     t.smooth = 0.0;
@@ -417,7 +422,6 @@ fn number(t: &str) -> Option<f64> {
 enum Setting {
     Gain,
     Threshold,
-    Smooth,
     Fan,
 }
 
@@ -432,10 +436,6 @@ impl Setting {
             Setting::Threshold => egui::Slider::new(v, 0.0..=0.95)
                 .custom_formatter(move |v, _| off(v, format!("{:.0} dB", fft::DB_FLOOR * (1.0 - v))))
                 .custom_parser(|t| Some(1.0 - number(t)? / fft::DB_FLOOR)),
-            Setting::Smooth => egui::Slider::new(v, 0.0..=fft::SMOOTH_UI_MAX)
-                .smart_aim(false)
-                .custom_formatter(move |v, _| off(v, format!("{:.3} s", fft::smooth_time(v))))
-                .custom_parser(|t| Some((number(t)?.max(0.0) / fft::SMOOTH_MAX_S).sqrt())),
             Setting::Fan => egui::Slider::new(v, 0.0..=1.0)
                 .custom_formatter(move |v, _| off(v, format!("{:.0} %", v * 100.0)))
                 .custom_parser(|t| Some(number(t)? / 100.0)),

@@ -1058,14 +1058,19 @@ fn set_node_open(ctx: &egui::Context, id: Id, open: bool) {
 
 /// The arrow that folds signal `id`'s rows.
 fn fold_button(ui: &mut egui::Ui, id: Id, open: bool) {
+    let hover = if open { "Fold" } else { "Show the signals in it" };
+    if fold_arrow_button(ui, open, hover) {
+        set_node_open(ui.ctx(), id, !open);
+    }
+}
+
+/// A fold arrow in a list; true when clicked.
+fn fold_arrow_button(ui: &mut egui::Ui, open: bool, hover: &str) -> bool {
     let pal = theme::pal(ui);
     let (rect, r) = ui.allocate_exact_size(vec2(10.0, 16.0), egui::Sense::click());
     let col = if r.hovered() { pal.text_strong } else { pal.text_weak };
     widgets::fold_arrow(ui.painter(), rect.center(), open, col);
-    let hover = if open { "Fold" } else { "Show the signals in it" };
-    if r.on_hover_text(hover).clicked() {
-        set_node_open(ui.ctx(), id, !open);
-    }
+    r.on_hover_text(hover).clicked()
 }
 
 pub(super) fn meter(ui: &mut egui::Ui, out: f64, error: bool, width: f32) {
@@ -1343,14 +1348,29 @@ impl LavmfxApp {
     /// the External FFT panel.
     fn fft_signal_rows(&mut self, ui: &mut egui::Ui) {
         let pal = theme::pal(ui);
+        // Open until folded; kept with the composition, like the other folds.
+        let key = widgets::fold_key(ui.ctx(), &"fft-tracks");
+        let open = key.as_ref().is_none_or(|k| widgets::remembered_fold(ui.ctx(), k, true));
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Audio input").small().strong())
-                .on_hover_text("The tracks of the External FFT panel");
+            ui.spacing_mut().item_spacing.x = 4.0;
+            let hover = "The tracks of the External FFT panel · click to fold or unfold";
+            let mut hit = fold_arrow_button(ui, open, hover);
+            let title = egui::Label::new(RichText::new("Audio input").small().strong())
+                .selectable(false)
+                .sense(egui::Sense::click());
+            hit |= ui.add(title).on_hover_text(hover).clicked();
+            if let Some(k) = key.as_ref().filter(|_| hit) {
+                widgets::remember_fold(ui.ctx(), k, !open, true);
+            }
             if self.audio_input_off() {
                 ui.label(RichText::new("no FFT input").small().weak())
                     .on_hover_text("Choose one in View › Panels › External FFT");
             }
         });
+        if !open {
+            ui.separator();
+            return;
+        }
         let tracks = self.comp.fft_tracks.clone().unwrap_or_default();
         let mut picked = None;
         for (p, short, track) in tracks.list() {

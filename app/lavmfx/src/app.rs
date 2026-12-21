@@ -1054,7 +1054,7 @@ impl LavmfxApp {
                         dock::focus_tab(&mut app.dock, dock::Tab::ExternalFft);
                         // `=tracks`: Layer 1 on Low, Speed on a track of its own (Kick), Master on a band of its
                         // own, with the Signals list; `=editor`: FFT Low in the Signal
-                        // Editor, the panel closed.
+                        // Editor, the panel closed, the list's tracks folded.
                         if v == "tracks" || v == "editor" {
                             use lavmfx_core::{fft::TrackId, signal::fft_id};
                             let low = fft_id(TrackId::Low);
@@ -1073,6 +1073,8 @@ impl LavmfxApp {
                             }
                             if v == "editor" {
                                 dock::toggle_tab(&mut app.dock, dock::Tab::ExternalFft);
+                                let folded = ("Signals/\"fft-tracks\"".to_owned(), false);
+                                widgets::load_folds(&cc.egui_ctx, &[folded].into());
                             }
                             dock::toggle_tab(&mut app.dock, dock::Tab::Signals);
                             app.selected_signal = Some(low);
