@@ -676,6 +676,9 @@ impl Composition {
         for p in self.signals.range_params_mut() {
             p.drive_step(&i);
         }
+        for p in self.signals.color_params_mut() {
+            p.drive_step(&i);
+        }
         drive_audio(self.audio.as_mut(), &i);
         if let Some(v) = &mut self.video {
             v.opacity.drive_step(&i);

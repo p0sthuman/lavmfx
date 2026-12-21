@@ -15,6 +15,7 @@ use lavmfx_core::signal::inputs::{Combine, ParamInputs, Transform};
 use lavmfx_core::signal::lfo::{self, Lfo, LoopMode, Unit, Wave};
 use lavmfx_core::signal::links::{LinkMode, SignalLink};
 use lavmfx_core::signal::looper::{self, Looper, Quantise, Source as LoopSource, State as LoopState};
+use lavmfx_core::signal::panel::{Control, Kind};
 use lavmfx_core::signal::seq::{self, Advance, Sequencer, TrackKind};
 use lavmfx_core::signal::{NodeKind, Signals};
 
@@ -807,6 +808,7 @@ fn kind_tag(k: &NodeKind) -> &'static str {
         NodeKind::Lfo(_) => "LFO",
         NodeKind::Sequencer(_) => "SEQ",
         NodeKind::Looper(_) => "LOOP",
+        NodeKind::Panel(_) => "PANEL",
     }
 }
 
@@ -828,6 +830,7 @@ fn kind_hover(k: &NodeKind) -> &'static str {
         NodeKind::Lfo(_) => "LFO: a repeating wave",
         NodeKind::Sequencer(_) => "Step sequencer: each of its tracks is a signal",
         NodeKind::Looper(_) => "Gesture looper: records a fader, a signal or a parameter and loops it",
+        NodeKind::Panel(_) => "Control panel: each of its controls is a signal",
     }
 }
 
@@ -856,11 +859,11 @@ impl LavmfxApp {
     /// the Signal Editor; drag ≡ onto a parameter to bind it.
     pub(super) fn signals_panel(&mut self, ui: &mut egui::Ui) {
         let pal = theme::pal(ui);
-        // 0 value, 1 formula, 2 LFO, 3 sequencer, 4 looper.
+        // 0 value, 1 formula, 2 LFO, 3 sequencer, 4 looper, 5 control panel.
         let mut add_kind = None;
         ui.horizontal_wrapped(|ui| {
             ui.menu_button("+ Add ▾", |ui| {
-                let items: [(&str, &str); 5] = [
+                let items: [(&str, &str); 6] = [
                     ("Value", "A value you set here or over OSC / MIDI"),
                     (
                         "Formula",
@@ -879,6 +882,10 @@ impl LavmfxApp {
                         "Gesture Looper",
                         "Records a fader, a signal or a parameter on the beat grid and loops it; overdub, replace, \
                          play once. To loop a parameter: its cogwheel › Loop this parameter",
+                    ),
+                    (
+                        "Control Panel",
+                        "Your own sliders, buttons, XY pads and colours on a grid; each one is a signal",
                     ),
                 ];
                 for (k, (label, hover)) in items.into_iter().enumerate() {
@@ -903,6 +910,7 @@ impl LavmfxApp {
                 1 => NodeKind::Expr { formula: "0".into() },
                 2 => NodeKind::Lfo(Box::new(Lfo::new(ids))),
                 4 => NodeKind::Looper(Box::new(Looper::new(ids))),
+                5 => NodeKind::Panel(Box::default()),
                 _ => return self.comp.signals.add_sequencer(ids),
             };
             self.comp.signals.add(ids, kind)
@@ -946,14 +954,11 @@ impl LavmfxApp {
             let bg = ui.painter().add(egui::Shape::Noop);
             let row = ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
-                let handle = ui
-                    .dnd_drag_source(egui::Id::unique(("signal-drag", id)), SignalDrag(id), |ui| {
-                        ui.label(RichText::new("≡").strong().color(pal.accent));
-                    })
-                    .response
-                    .on_hover_text("Drag onto a parameter to bind it");
-                if handle.dragged() {
-                    super::effects_ui::drag_label(ui.ctx(), &node.name);
+                if matches!(node.kind, NodeKind::Panel(_)) {
+                    // Not a signal itself: nothing to drag.
+                    ui.add_sized([10.0, 16.0], egui::Label::new(""));
+                } else {
+                    drag_handle(ui, id, &node.name, "Drag onto a parameter to bind it");
                 }
                 let tag = ui
                     .add_sized(
@@ -988,12 +993,26 @@ impl LavmfxApp {
                     }
                     // Loopers: red while recording.
                     NodeKind::Looper(l) => meter(ui, node.out, l.state == LoopState::Recording, room),
+                    // Its controls have the values.
+                    NodeKind::Panel(p) => {
+                        let n = p.controls.len();
+                        ui.add_sized(
+                            [room + 44.0, 16.0],
+                            egui::Label::new(
+                                RichText::new(format!("{n} control{}", if n == 1 { "" } else { "s" }))
+                                    .small()
+                                    .weak(),
+                            ),
+                        );
+                    }
                     _ => meter(ui, node.out, node.error().is_some(), room),
                 }
-                ui.add_sized(
-                    [40.0, 16.0],
-                    egui::Label::new(RichText::new(format!("{:.3}", node.out)).small().monospace()),
-                );
+                if !matches!(node.kind, NodeKind::Panel(_)) {
+                    ui.add_sized(
+                        [40.0, 16.0],
+                        egui::Label::new(RichText::new(format!("{:.3}", node.out)).small().monospace()),
+                    );
+                }
                 if ui
                     .add(egui::Button::new(RichText::new("×").small()).frame(false))
                     .on_hover_text("Remove this signal (parameters bound to it go back to their own value)")
@@ -1017,6 +1036,14 @@ impl LavmfxApp {
                 for t in &mut q.tracks {
                     if track_row(ui, &snapshot, t) {
                         remove = Some(t.id);
+                    }
+                }
+            }
+            // A panel's controls: a row per signal.
+            if let NodeKind::Panel(p) = &mut node.kind {
+                for c in &mut p.controls {
+                    if control_rows(ui, &snapshot, c) {
+                        remove = Some(c.id);
                     }
                 }
             }
@@ -1133,6 +1160,7 @@ impl LavmfxApp {
             NodeKind::Looper(l) => {
                 looper_body(ui, &snapshot, id, l, address.as_deref().unwrap_or_default(), beats);
             }
+            NodeKind::Panel(_) => {}
         }
         if let Some(e) = node.error() {
             ui.add(egui::Label::new(RichText::new(e).small().color(pal.danger)).wrap());
@@ -1163,7 +1191,7 @@ impl LavmfxApp {
         ctx.data_mut(|d| d.insert_temp(pending_colour_bind_id(), PendingColourBind { param, track }));
         self.selected_signal = self.comp.signals.track(track).map(|(q, _)| q);
         super::dock::open_signal_editor(&mut self.dock);
-        let name = self.comp.signals.name_of(track).unwrap_or("Track").to_owned();
+        let name = self.comp.signals.name_of(track).unwrap_or_else(|| "Track".into());
         self.status = format!("{name} drives the colour: edit its steps in the Signal Editor");
     }
 
@@ -1177,7 +1205,7 @@ impl LavmfxApp {
             match e {
                 LinkEdit::Link(signal, address, mode) => {
                     if links::link(&mut self.comp.signal_links, signal, &address, mode) {
-                        let name = self.comp.signals.name_of(signal).unwrap_or("signal").to_owned();
+                        let name = self.comp.signals.name_of(signal).unwrap_or_else(|| "signal".into());
                         self.status = format!("{name} → {address}");
                     }
                 }
@@ -1263,7 +1291,7 @@ fn looper_body(ui: &mut egui::Ui, bus: &Signals, id: Id, l: &mut Looper, address
         ui.label(RichText::new("Records").small());
         let shown = match &l.source {
             LoopSource::Input => "Its Input fader".to_owned(),
-            LoopSource::Signal(s) => bus.name_of(*s).unwrap_or("(deleted signal)").to_owned(),
+            LoopSource::Signal(s) => bus.name_of(*s).unwrap_or_else(|| "(deleted signal)".into()),
             LoopSource::Param { label, .. } => short_address(label),
         };
         let hover = match &l.source {
@@ -1507,6 +1535,82 @@ enum TrackEdit {
     Remove(Id),
 }
 
+/// The ≡ that drags signal `id` onto a parameter.
+pub(super) fn drag_handle(ui: &mut egui::Ui, id: Id, name: &str, hover: &str) {
+    let pal = theme::pal(ui);
+    let handle = ui
+        .dnd_drag_source(egui::Id::unique(("signal-drag", id)), SignalDrag(id), |ui| {
+            ui.label(RichText::new("≡").strong().color(pal.accent));
+        })
+        .response
+        .on_hover_text(hover);
+    if handle.dragged() {
+        super::effects_ui::drag_label(ui.ctx(), name);
+    }
+}
+
+/// A control under its panel in the list, one row per signal (an XY pad
+/// has two). True when × was clicked.
+fn control_rows(ui: &mut egui::Ui, bus: &Signals, c: &mut Control) -> bool {
+    let pal = theme::pal(ui);
+    let mut gone = false;
+    let signals: Vec<(Id, String)> = c.signals().collect();
+    for (k, (id, name)) in signals.iter().enumerate() {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            ui.add_space(12.0);
+            let hover = if c.rgba().is_some() {
+                "Drag onto a parameter, or onto a colour, to bind it"
+            } else {
+                "Drag onto a parameter to bind it"
+            };
+            drag_handle(ui, *id, name, hover);
+            let tag = if k == 0 { control_tag(c.body.kind()) } else { "" };
+            ui.add_sized(
+                [30.0, 16.0],
+                egui::Label::new(RichText::new(tag).small().color(pal.text_weak)),
+            )
+            .on_hover_text(format!("{} on the control panel above", c.body.kind().name()));
+            if signals.len() == 1 {
+                name_field(ui, bus, c.id, &mut c.name, "list", 84.0);
+            } else {
+                ui.add_sized([84.0, 16.0], egui::Label::new(RichText::new(name).strong()).truncate())
+                    .on_hover_text(format!("{name} · formulas: {}", name.replace(' ', "_")));
+            }
+            let room = (ui.available_width() - 68.0).max(40.0);
+            match c.rgba() {
+                Some(rgba) => {
+                    swatch(ui, rgba, vec2(room, 10.0));
+                }
+                None => meter(ui, c.out(k), c.error().is_some(), room),
+            }
+            ui.add_sized(
+                [40.0, 16.0],
+                egui::Label::new(RichText::new(format!("{:.3}", c.out(k))).small().monospace()),
+            );
+            if k == 0 {
+                gone = ui
+                    .add(egui::Button::new(RichText::new("×").small()).frame(false))
+                    .on_hover_text("Remove this control (parameters bound to it go back to their own value)")
+                    .clicked();
+            }
+        });
+    }
+    gone
+}
+
+/// Short tag of a control's kind.
+fn control_tag(k: Kind) -> &'static str {
+    match k {
+        Kind::Slider => "slid",
+        Kind::Button => "btn",
+        Kind::Toggle => "tog",
+        Kind::Pad => "xy",
+        Kind::Colour => "col",
+        Kind::Multi => "mult",
+    }
+}
+
 /// One track under its sequencer in the list: ≡ handle, kind, name, meter
 /// (a swatch for colours), output, ×. True when × was clicked.
 fn track_row(ui: &mut egui::Ui, bus: &Signals, t: &mut seq::Track) -> bool {
@@ -1516,19 +1620,12 @@ fn track_row(ui: &mut egui::Ui, bus: &Signals, t: &mut seq::Track) -> bool {
         ui.spacing_mut().item_spacing.x = 4.0;
         ui.add_space(12.0);
         let id = t.id;
-        let handle = ui
-            .dnd_drag_source(egui::Id::unique(("signal-drag", id)), SignalDrag(id), |ui| {
-                ui.label(RichText::new("≡").strong().color(pal.accent));
-            })
-            .response
-            .on_hover_text(if t.kind == TrackKind::Colour {
-                "Drag onto a parameter, or onto a colour, to bind it"
-            } else {
-                "Drag onto a parameter to bind it"
-            });
-        if handle.dragged() {
-            super::effects_ui::drag_label(ui.ctx(), &t.name);
-        }
+        let hover = if t.kind == TrackKind::Colour {
+            "Drag onto a parameter, or onto a colour, to bind it"
+        } else {
+            "Drag onto a parameter to bind it"
+        };
+        drag_handle(ui, id, &t.name, hover);
         ui.add_sized(
             [30.0, 16.0],
             egui::Label::new(RichText::new(track_tag(t.kind)).small().color(pal.text_weak)),

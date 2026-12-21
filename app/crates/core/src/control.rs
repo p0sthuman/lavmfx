@@ -1084,6 +1084,10 @@ pub(crate) fn walk_params(v: &J, path: String, f: &mut dyn FnMut(String, &J)) {
                 if k == "drive" || k == "view" {
                     continue;
                 }
+                if k == "controls" && x.is_array() {
+                    walk_params(x, path.clone(), f); // left out of a panel's addresses
+                    continue;
+                }
                 walk_params(x, format!("{path}/{}", norm(k)), f);
             }
         }
@@ -1287,12 +1291,22 @@ enum Step {
 /// Levels OSC paths may leave out.
 const SKIPPABLE: &[&str] = &["params", "effect", "mixer", "sourceparams", "track", "controls"];
 
+/// Where a panel control with a single value keeps it.
+const CONTROL_VALUES: [&str; 3] = ["value", "press", "colour"];
+
 fn is_param_json(v: &J) -> bool {
     v.get("valuetype").is_some_and(J::is_string)
 }
 
 fn locate(v: &J, segs: &[&str], out: &mut Vec<Step>) -> bool {
     let Some((seg, rest)) = segs.split_first() else {
+        // A panel control with one value stands for it.
+        if v.get("control").is_some_and(J::is_string)
+            && let Some(k) = CONTROL_VALUES.iter().find(|k| v.get(**k).is_some_and(is_param_json))
+        {
+            out.push(Step::Key((*k).to_owned()));
+            return true;
+        }
         return is_param_json(v);
     };
     match v {
@@ -1305,7 +1319,11 @@ fn locate(v: &J, segs: &[&str], out: &mut Vec<Step>) -> bool {
                 out.pop();
             }
             for k in SKIPPABLE {
-                if let Some(child) = m.get(*k).filter(|c| c.is_object()) {
+                // A panel's `controls` are a list of named ones.
+                if let Some(child) = m
+                    .get(*k)
+                    .filter(|c| c.is_object() || (*k == "controls" && c.is_array()))
+                {
                     out.push(Step::Key((*k).to_owned()));
                     if locate(child, segs, out) {
                         return true;
@@ -1421,10 +1439,14 @@ fn write(p: &mut Map<String, J>, v: &Value) -> (bool, bool) {
         }
         "ParamEvent" => {
             // A button: pressed fires it (nothing in the composition changes).
-            if v.pressed()
-                && let Some(id) = p.get("id").and_then(J::as_i64)
-            {
-                crate::trigger::fire(id);
+            // A value also says when it's let go (panel buttons hold).
+            if let Some(id) = p.get("id").and_then(J::as_i64) {
+                match v {
+                    Value::Trigger | Value::Step(_) => crate::trigger::fire(id),
+                    _ if p.get("holds") == Some(&J::Bool(true)) => crate::trigger::hold(id, v.pressed()),
+                    _ if v.pressed() => crate::trigger::fire(id),
+                    _ => {}
+                }
             }
             return (false, false);
         }

@@ -285,6 +285,8 @@ pub struct LavmfxApp {
     /// Signal bus outputs this frame (stepped before the parameter drive).
     pub(crate) signal_frame: lavmfx_core::signal::SignalFrame,
     /// What each signal link last saw ([`lavmfx_core::signal::links`]).
+    /// Panel buttons held down by a key: (key, address).
+    held_keys: Vec<(egui::Key, String)>,
     pub(crate) link_run: lavmfx_core::signal::links::LinkRun,
     /// RESYNC was pressed: restart LFOs and sequencers on the next step.
     pub(crate) resync_signals: bool,
@@ -464,6 +466,7 @@ impl LavmfxApp {
             beat_seen: 0,
             beat_now: false,
             signal_frame: Default::default(),
+            held_keys: Vec::new(),
             link_run: Default::default(),
             resync_signals: false,
             fired: Vec::new(),
@@ -1335,6 +1338,7 @@ impl LavmfxApp {
                 self.bin_run.clear();
                 self.tl_view.selected = None;
                 self.comp = c;
+                lavmfx_core::trigger::release_all();
                 self.restore_view = true;
                 self.history_job = None;
                 self.comp.sync_dmx(&self.outputs.setup.lumiverses);
@@ -1742,6 +1746,7 @@ impl LavmfxApp {
         self.stop_all();
         self.resume.clear();
         self.comp = Composition::new("New Composition", 3, 8);
+        lavmfx_core::trigger::release_all();
         self.restore_view = true;
         self.chase_loaded();
         self.history_job = None;
@@ -5659,6 +5664,7 @@ impl eframe::App for LavmfxApp {
             beats: self.clock.beats(),
             tempo: self.comp.tempo_controller.tempo.value,
             fired: &self.fired,
+            held: &lavmfx_core::trigger::held(),
             params: &self.tapped,
         });
         self.tick_signal_links();

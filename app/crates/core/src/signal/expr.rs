@@ -317,6 +317,25 @@ fn call(f: Func, a: &[f64]) -> f64 {
     }
 }
 
+/// `src` with the signals named in `renames` (old, new) called by their new
+/// names; unchanged if it doesn't even lex.
+pub fn rename_refs(src: &str, renames: &[(String, String)]) -> String {
+    let Ok(toks) = lex(src) else { return src.to_owned() };
+    let mut out = src.to_owned();
+    // From the end, so earlier positions stay right.
+    for (i, t) in toks.iter().enumerate().rev() {
+        let Tok::Ident(word) = &t.kind else { continue };
+        if toks.get(i + 1).is_some_and(|n| n.kind == Tok::Sym("(")) {
+            continue; // a function
+        }
+        let n = crate::control::norm(word);
+        if let Some((_, new)) = renames.iter().find(|(old, _)| crate::control::norm(old) == n) {
+            out.replace_range(t.at..t.at + word.len(), &new.replace(' ', "_"));
+        }
+    }
+    out
+}
+
 // ---------------------------------------------------------------- lexer
 
 #[derive(Debug, Clone, PartialEq)]

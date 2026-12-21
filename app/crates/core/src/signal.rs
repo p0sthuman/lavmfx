@@ -24,6 +24,10 @@
 //! of the parameters loopers record, and the next frame's [`SignalCtx`]
 //! hands them over.
 //!
+//! Control panels ([`NodeKind::Panel`], [`panel`]) hold controls (sliders,
+//! buttons, XY pads…); each value of a control is a signal of its own, and
+//! a control may carry a formula too.
+//!
 //! Formula nodes ([`NodeKind::Expr`], language in [`expr`]) read other
 //! signals by name. Each frame they are evaluated after the nodes they read;
 //! a formula that reads itself through others (a cycle), or names a signal
@@ -35,6 +39,7 @@ pub mod inputs;
 pub mod lfo;
 pub mod links;
 pub mod looper;
+pub mod panel;
 pub mod seq;
 
 use serde::{Deserialize, Serialize};
@@ -73,10 +78,45 @@ pub struct SignalNode {
 struct NodeRuntime {
     /// Source the program was compiled from, and the result.
     compiled: Option<(String, Result<Program, ExprError>)>,
-    /// Per program ref: the node it reads and, for a sequencer track, which
-    /// track; resolved this frame.
-    deps: Vec<Option<(usize, Option<usize>)>>,
+    /// Per program ref: the signal it reads, resolved this frame.
+    deps: Vec<Option<Dep>>,
     error: Option<String>,
+}
+
+/// A signal by position: a node, or a part of one.
+type Dep = (usize, Sub);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Sub {
+    Node,
+    /// Sequencer track.
+    Track(usize),
+    /// Panel control, and which of its values.
+    Control(usize, usize),
+}
+
+impl NodeRuntime {
+    /// Compile `formula` if it changed and find the signals it reads.
+    fn resolve(&mut self, formula: &str, index: &std::collections::HashMap<String, Dep>) {
+        if self.compiled.as_ref().is_none_or(|(src, _)| src != formula) {
+            self.compiled = Some((formula.to_owned(), Program::compile(formula)));
+        }
+        self.error = None;
+        self.deps.clear();
+        match &self.compiled {
+            Some((_, Ok(p))) => {
+                for r in p.refs() {
+                    let d = index.get(r).copied();
+                    if d.is_none() && self.error.is_none() {
+                        self.error = Some(format!("no signal called '{r}'"));
+                    }
+                    self.deps.push(d);
+                }
+            }
+            Some((_, Err(e))) => self.error = Some(e.to_string()),
+            None => {}
+        }
+    }
 }
 
 impl PartialEq for NodeRuntime {
@@ -113,6 +153,9 @@ pub enum NodeKind {
     /// `play`, `playonce`, `overdub`, `replace`, `stop`) and so is its own
     /// fader (`…/input`).
     Looper(Box<looper::Looper>),
+    /// A control panel ([`panel`]); its controls are signals, their values
+    /// parameters (`/composition/signals/<panel>/<control>`).
+    Panel(Box<panel::Panel>),
 }
 
 impl NodeKind {
@@ -131,19 +174,21 @@ impl NodeKind {
             NodeKind::Lfo(_) => "LFO",
             NodeKind::Sequencer(_) => "Sequencer",
             NodeKind::Looper(_) => "Looper",
+            NodeKind::Panel(_) => "Panel",
         }
     }
 }
 
-/// One signal as the bus publishes it: a node, or a sequencer track.
+/// One signal as the bus publishes it: a node, a sequencer track, or a
+/// value of a panel control.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Output {
     pub id: Id,
     pub name: String,
     pub out: f64,
-    /// Colour tracks: the colour this frame.
+    /// Colour tracks and controls: the colour this frame.
     pub colour: Option<[f32; 4]>,
-    /// The sequencer a track belongs to (None for nodes).
+    /// The sequencer or panel it belongs to (None for nodes).
     pub parent: Option<Id>,
 }
 
@@ -158,6 +203,8 @@ pub struct SignalCtx<'a> {
     pub tempo: f64,
     /// Event parameters pressed since the last frame ([`crate::trigger`]).
     pub fired: &'a [Id],
+    /// Event parameters held down now ([`crate::trigger::held`]).
+    pub held: &'a [Id],
     /// Parameters loopers record: (id, value 0..1 across the range), sorted
     /// by id, as the drive left them last frame ([`Taps`]).
     pub params: &'a [(Id, f64)],
@@ -221,7 +268,7 @@ impl Taps {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct SignalFrame {
     values: Vec<(Id, f64)>,
-    /// Colour tracks' colours, sorted by id.
+    /// Colours of colour tracks and controls, sorted by id.
     colours: Vec<(Id, [f32; 4])>,
 }
 
@@ -234,7 +281,7 @@ impl SignalFrame {
             .map(|k| self.values[k].1)
     }
 
-    /// Colour of colour track `id` this frame.
+    /// Colour of colour track (or colour control) `id` this frame.
     pub fn colour(&self, id: Id) -> Option<[f32; 4]> {
         self.colours
             .binary_search_by_key(&id, |(i, _)| *i)
@@ -298,32 +345,56 @@ impl Signals {
         self.nodes.iter().find(|s| norm(&s.name) == n)
     }
 
-    /// The signal (node or sequencer track) called `name`.
+    /// What is called `name`: a signal (its id), else a panel control with
+    /// several signals (the control's id).
     pub fn id_by_name(&self, name: &str) -> Option<Id> {
         let n = norm(name);
-        self.outputs_iter()
+        self.names()
+            .into_iter()
             .find(|(_, nm, _)| norm(nm) == n)
             .map(|(id, _, _)| id)
+            .or_else(|| self.controls().find(|c| norm(&c.name) == n).map(|c| c.id))
     }
 
-    /// Every signal: (id, name, parent sequencer for tracks), nodes before
-    /// their tracks.
-    fn outputs_iter(&self) -> impl Iterator<Item = (Id, &str, Option<Id>)> {
-        self.nodes.iter().flat_map(|n| {
-            let tracks: &[seq::Track] = match &n.kind {
-                NodeKind::Sequencer(q) => &q.tracks,
-                _ => &[],
-            };
-            std::iter::once((n.id, n.name.as_str(), None))
-                .chain(tracks.iter().map(|t| (t.id, t.name.as_str(), Some(n.id))))
-        })
+    /// Every name on the bus: (id, name, parent for tracks and controls),
+    /// nodes before what's in them.
+    fn names(&self) -> Vec<(Id, std::borrow::Cow<'_, str>, Option<Id>)> {
+        let mut v = Vec::with_capacity(self.nodes.len());
+        for n in &self.nodes {
+            v.push((n.id, n.name.as_str().into(), None));
+            match &n.kind {
+                NodeKind::Sequencer(q) => {
+                    v.extend(q.tracks.iter().map(|t| (t.id, t.name.as_str().into(), Some(n.id))));
+                }
+                NodeKind::Panel(p) => {
+                    for c in &p.controls {
+                        v.extend(c.signals().map(|(id, name)| (id, name.into(), Some(n.id))));
+                    }
+                }
+                _ => {}
+            }
+        }
+        v
     }
 
     /// Every signal with this frame's output, in panel order (a
-    /// sequencer's tracks right after it).
+    /// sequencer's tracks and a panel's controls right after it). Panels
+    /// themselves have no output and aren't listed.
     pub fn outputs(&self) -> Vec<Output> {
         let mut v = Vec::new();
         for n in &self.nodes {
+            if let NodeKind::Panel(p) = &n.kind {
+                for c in &p.controls {
+                    v.extend(c.signals().enumerate().map(|(k, (id, name))| Output {
+                        id,
+                        name,
+                        out: c.out(k),
+                        colour: c.rgba(),
+                        parent: Some(n.id),
+                    }));
+                }
+                continue;
+            }
             v.push(Output {
                 id: n.id,
                 name: n.name.clone(),
@@ -344,17 +415,75 @@ impl Signals {
         v
     }
 
-    /// This frame's output of signal `id` (a node or a track).
+    /// This frame's output of signal `id` (None for panels: only their
+    /// controls are signals).
     pub fn output(&self, id: Id) -> Option<f64> {
         if let Some(n) = self.node(id) {
-            return Some(n.out);
+            return (!matches!(n.kind, NodeKind::Panel(_))).then_some(n.out);
         }
-        self.track(id).map(|(_, t)| t.out)
+        if let Some((_, t)) = self.track(id) {
+            return Some(t.out);
+        }
+        self.controls().find_map(|c| {
+            (0..c.body.parts())
+                .find(|&k| c.body.part_id(k) == Some(id))
+                .map(|k| c.out(k))
+        })
     }
 
-    /// Name of signal `id` (a node or a track).
-    pub fn name_of(&self, id: Id) -> Option<&str> {
-        self.outputs_iter().find(|(i, _, _)| *i == id).map(|(_, n, _)| n)
+    /// Name of signal `id` (or of a panel, or a control by its own id).
+    pub fn name_of(&self, id: Id) -> Option<String> {
+        self.names()
+            .into_iter()
+            .find(|(i, _, _)| *i == id)
+            .map(|(_, n, _)| n.into_owned())
+            .or_else(|| self.controls().find(|c| c.id == id).map(|c| c.name.clone()))
+    }
+
+    /// Every panel's controls.
+    pub fn controls(&self) -> impl Iterator<Item = &panel::Control> {
+        self.nodes
+            .iter()
+            .filter_map(|n| match &n.kind {
+                NodeKind::Panel(p) => Some(&p.controls),
+                _ => None,
+            })
+            .flatten()
+    }
+
+    /// Panel node `id`.
+    pub fn panel(&self, id: Id) -> Option<&panel::Panel> {
+        match &self.node(id)?.kind {
+            NodeKind::Panel(p) => Some(p),
+            _ => None,
+        }
+    }
+
+    pub fn panel_mut(&mut self, id: Id) -> Option<&mut panel::Panel> {
+        match &mut self.node_mut(id)?.kind {
+            NodeKind::Panel(p) => Some(p),
+            _ => None,
+        }
+    }
+
+    /// Panel control `id` (its own id or a value's), with its panel's id.
+    pub fn control(&self, id: Id) -> Option<(Id, &panel::Control)> {
+        self.nodes.iter().find_map(|n| match &n.kind {
+            NodeKind::Panel(p) => p.control(id).map(|c| (n.id, c)),
+            _ => None,
+        })
+    }
+
+    pub fn control_mut(&mut self, id: Id) -> Option<&mut panel::Control> {
+        self.nodes.iter_mut().find_map(|n| match &mut n.kind {
+            NodeKind::Panel(p) => p.control_mut(id),
+            _ => None,
+        })
+    }
+
+    /// The panel nodes, in list order.
+    pub fn panels(&self) -> impl Iterator<Item = &SignalNode> {
+        self.nodes.iter().filter(|n| matches!(n.kind, NodeKind::Panel(_)))
     }
 
     /// Sequencer track `id`, with its sequencer's node id.
@@ -423,12 +552,154 @@ impl Signals {
         }
     }
 
+    /// Whether any of `names` is used on the bus by something other than
+    /// `me` (a node, track or control id).
+    fn taken(&self, me: Option<Id>, names: &[String]) -> bool {
+        let own = |id: Id| me.is_some_and(|m| m == id || self.control(id).is_some_and(|(_, c)| c.id == m));
+        let names: Vec<String> = names.iter().map(|n| norm(n)).collect();
+        self.names()
+            .iter()
+            .any(|(id, n, _)| !own(*id) && names.contains(&norm(n)))
+            || self
+                .controls()
+                .any(|c| Some(c.id) != me && names.contains(&norm(&c.name)))
+    }
+
+    /// Add a control of `kind` to panel `id`, at a free place, with a free
+    /// name; its id. `None` if there's no such panel or no room.
+    pub fn add_control(&mut self, ids: &mut IdGen, id: Id, kind: panel::Kind) -> Option<Id> {
+        let (w, h) = panel::Panel::default_size(kind);
+        let cells = self.panel_mut(id)?.make_room(w, h)?;
+        let control = panel::Control {
+            id: ids.alloc(),
+            name: String::new(),
+            cells,
+            formula: None,
+            body: panel::Body::new(ids, kind),
+            outs: Vec::new(),
+            rt: NodeRuntime::default(),
+        };
+        Some(self.insert_control(id, control, kind.stem()))
+    }
+
+    /// Put `c` on panel `id` as `<stem> <n>`.
+    fn insert_control(&mut self, id: Id, mut c: panel::Control, stem: &str) -> Id {
+        c.name = (1..)
+            .map(|i| format!("{stem} {i}"))
+            .find(|s| !self.taken(None, &c.names_as(s)))
+            .unwrap_or_default();
+        let cid = c.id;
+        if let Some(p) = self.panel_mut(id) {
+            p.controls.push(c);
+        }
+        cid
+    }
+
+    /// A copy of control `id` on the same panel (its values and formula,
+    /// not what it follows); the copy's id. `None` when there's no room.
+    pub fn duplicate_control(&mut self, ids: &mut IdGen, id: Id) -> Option<Id> {
+        let (panel, c) = self.control(id)?;
+        let mut c = c.clone();
+        c.cells = self.panel_mut(panel)?.make_room(c.cells.w, c.cells.h)?;
+        c.renew(ids);
+        let stem = c
+            .name
+            .trim_end_matches(|x: char| x.is_ascii_digit())
+            .trim_end()
+            .to_owned();
+        Some(self.insert_control(panel, c, &stem))
+    }
+
+    /// Give multi-slider `id` `n` faders (their names must be free).
+    pub fn set_control_sliders(&mut self, ids: &mut IdGen, id: Id, n: u32) -> Result<(), NameError> {
+        let Some((_, c)) = self.control(id) else {
+            return Err(NameError::Empty);
+        };
+        let mut c = c.clone();
+        let mut next = ids.clone();
+        c.set_sliders(&mut next, n);
+        if self.taken(Some(c.id), &c.names_as(&c.name)) {
+            return Err(NameError::Taken);
+        }
+        if let Some(slot) = self.control_mut(id) {
+            *slot = c;
+            *ids = next;
+        }
+        Ok(())
+    }
+
+    /// Panel `id` as a file. What its controls follow (signals, drives)
+    /// belongs to this composition and stays behind.
+    pub fn export_panel(&self, id: Id) -> Option<panel::PanelFile> {
+        let mut p = self.panel(id)?.clone();
+        let mut ids = IdGen::new();
+        for c in &mut p.controls {
+            c.renew(&mut ids);
+        }
+        Some(panel::PanelFile {
+            lavmfx_panel: panel::PanelFile::VERSION,
+            name: self.node(id)?.name.clone(),
+            panel: p,
+        })
+    }
+
+    /// Add panel `f` (an imported file, or a copy) with fresh ids. Names in
+    /// use here get a number, and the panel's formulas follow the new names.
+    pub fn import_panel(&mut self, ids: &mut IdGen, f: panel::PanelFile) -> Id {
+        let name = if !valid_name(&f.name) {
+            None // an odd name in the file: the usual "Panel n"
+        } else if self.taken(None, std::slice::from_ref(&f.name)) {
+            let stem = f.name.trim_end_matches(|x: char| x.is_ascii_digit()).trim_end();
+            Some(self.free_name(stem))
+        } else {
+            Some(f.name.trim().to_owned())
+        };
+        let id = self.add(ids, NodeKind::Panel(Box::default()));
+        if let (Some(name), Some(n)) = (name, self.node_mut(id)) {
+            n.name = name;
+        }
+        if let Some(p) = self.panel_mut(id) {
+            (p.cols, p.rows) = (f.panel.cols, f.panel.rows);
+        }
+        let mut renamed: Vec<(String, String)> = Vec::new();
+        for mut c in f.panel.controls {
+            c.renew(ids);
+            let old: Vec<String> = c.signals().map(|(_, n)| n).collect();
+            let wanted = c.name.clone();
+            let cid = if self.taken(None, &c.names_as(&wanted)) {
+                let stem = wanted
+                    .trim_end_matches(|x: char| x.is_ascii_digit())
+                    .trim_end()
+                    .to_owned();
+                self.insert_control(id, c, &stem)
+            } else {
+                let cid = c.id;
+                if let Some(p) = self.panel_mut(id) {
+                    p.controls.push(c);
+                }
+                cid
+            };
+            if let Some((_, c)) = self.control(cid) {
+                renamed.extend(old.into_iter().zip(c.signals().map(|(_, n)| n)));
+            }
+        }
+        renamed.retain(|(a, b)| a != b);
+        if !renamed.is_empty()
+            && let Some(p) = self.panel_mut(id)
+        {
+            for f in p.controls.iter_mut().filter_map(|c| c.formula.as_mut()) {
+                *f = expr::rename_refs(f, &renamed);
+            }
+        }
+        id
+    }
+
     /// A free name `"<stem> <n>"` with the lowest n ≥ 1 (unused by nodes
     /// and tracks).
     pub fn free_name(&self, stem: &str) -> String {
         (1..)
             .map(|i| format!("{stem} {i}"))
-            .find(|s| self.id_by_name(s).is_none())
+            .find(|s| !self.taken(None, std::slice::from_ref(s)))
             .unwrap_or_default()
     }
 
@@ -455,9 +726,12 @@ impl Signals {
         track
     }
 
-    /// The colour track a colour parameter takes from signal `id`: the
-    /// track itself, or a sequencer's first colour track.
+    /// The colour a colour parameter takes from signal `id`: a colour track
+    /// or colour control itself, or a sequencer's first colour track.
     pub fn colour_track(&self, id: Id) -> Option<Id> {
+        if let Some((_, c)) = self.control(id) {
+            return c.rgba().and(c.body.part_id(0));
+        }
         if let Some((_, t)) = self.track(id) {
             return (t.kind == seq::TrackKind::Colour).then_some(id);
         }
@@ -526,8 +800,24 @@ impl Signals {
                 NodeKind::Lfo(l) => vec![&mut l.length, &mut l.phase, &mut l.width],
                 NodeKind::Sequencer(q) => vec![&mut q.length, &mut q.position],
                 NodeKind::Looper(l) => vec![&mut l.input],
+                NodeKind::Panel(p) => p.controls.iter_mut().flat_map(|c| c.body.ranges_mut()).collect(),
             }
         })
+    }
+
+    /// Every panel's colour parameters, for the drive.
+    pub fn color_params_mut(&mut self) -> impl Iterator<Item = &mut crate::param::ColorParam> {
+        self.nodes
+            .iter_mut()
+            .filter_map(|n| match &mut n.kind {
+                NodeKind::Panel(p) => Some(&mut p.controls),
+                _ => None,
+            })
+            .flatten()
+            .filter_map(|c| match &mut c.body {
+                panel::Body::Colour { colour } => Some(colour),
+                _ => None,
+            })
     }
 
     /// Parameters the loopers record (for [`Taps`]).
@@ -552,7 +842,7 @@ impl Signals {
         }
     }
 
-    /// Remove node or sequencer track `id`; `false` if there's none.
+    /// Remove node, sequencer track or panel control `id`; `false` if there's none.
     pub fn remove(&mut self, id: Id) -> bool {
         let before = self.nodes.len();
         self.nodes.retain(|n| n.id != id);
@@ -566,11 +856,17 @@ impl Signals {
                 q.tracks.remove(i);
                 return true;
             }
+            if let NodeKind::Panel(p) = &mut n.kind
+                && let Some(cid) = p.control(id).map(|c| c.id)
+            {
+                p.controls.retain(|c| c.id != cid);
+                return true;
+            }
         }
         false
     }
 
-    /// Rename node or track `id` (trimmed). Its own current name is allowed.
+    /// Rename node, track or panel control `id` (trimmed). Its own current name is allowed.
     pub fn rename(&mut self, id: Id, name: &str) -> Result<(), NameError> {
         let name = name.trim();
         if name.is_empty() {
@@ -579,7 +875,16 @@ impl Signals {
         if !valid_name(name) {
             return Err(NameError::Invalid);
         }
-        if self.id_by_name(name).is_some_and(|other| other != id) {
+        if let Some((_, c)) = self.control(id) {
+            if self.taken(Some(c.id), &c.names_as(name)) {
+                return Err(NameError::Taken);
+            }
+            if let Some(c) = self.control_mut(id) {
+                c.name = name.to_owned();
+            }
+            return Ok(());
+        }
+        if self.taken(Some(id), &[name.to_owned()]) {
             return Err(NameError::Taken);
         }
         if let Some(node) = self.node_mut(id) {
@@ -610,9 +915,32 @@ impl Signals {
             dt: ctx.dt,
             ..Env::default()
         };
-        // Up to this many referenced values live on the stack.
-        let mut buf = [0.0f64; 32];
-        for i in order {
+        for (i, control) in order {
+            if let NodeKind::Panel(p) = &mut self.nodes[i].kind {
+                // The panel comes before its controls: every hand-set value
+                // is there when their formulas run.
+                let Some(k) = control else {
+                    p.controls.iter_mut().for_each(|c| c.read(ctx));
+                    continue;
+                };
+                let c = &p.controls[k];
+                if c.formula.is_none() || c.rt.error.is_some() || c.rgba().is_some() {
+                    continue;
+                }
+                for part in 0..c.outs.len() {
+                    let NodeKind::Panel(p) = &self.nodes[i].kind else { break };
+                    let c = &p.controls[k];
+                    let env = Env {
+                        val: c.out(part),
+                        ..env
+                    };
+                    let v = self.eval(&c.rt, &env);
+                    if let NodeKind::Panel(p) = &mut self.nodes[i].kind {
+                        p.controls[k].outs[part] = v;
+                    }
+                }
+                continue;
+            }
             // A recording LFO reads its source's latest output (this frame's
             // if it came first, else last frame's).
             let rec_src = match &self.nodes[i].kind {
@@ -644,33 +972,10 @@ impl Signals {
             }
             let out = match &self.nodes[i].kind {
                 NodeKind::Value { value } => value.value,
-                NodeKind::Lfo(_) | NodeKind::Sequencer(_) | NodeKind::Looper(_) => unreachable!("stepped above"),
-                NodeKind::Expr { .. } => {
-                    let n = &self.nodes[i];
-                    match (&n.rt.compiled, &n.rt.error) {
-                        (Some((_, Ok(p))), None) => {
-                            let k = n.rt.deps.len();
-                            let read = |d: &Option<(usize, Option<usize>)>| match *d {
-                                None => 0.0,
-                                Some((j, None)) => self.nodes[j].out,
-                                Some((j, Some(t))) => match &self.nodes[j].kind {
-                                    NodeKind::Sequencer(q) => q.tracks.get(t).map_or(0.0, |t| t.out),
-                                    _ => 0.0,
-                                },
-                            };
-                            if k <= buf.len() {
-                                for (b, d) in buf.iter_mut().zip(&n.rt.deps) {
-                                    *b = read(d);
-                                }
-                                p.eval(&env, &buf[..k])
-                            } else {
-                                let vals: Vec<f64> = n.rt.deps.iter().map(read).collect();
-                                p.eval(&env, &vals)
-                            }
-                        }
-                        _ => 0.0,
-                    }
+                NodeKind::Lfo(_) | NodeKind::Sequencer(_) | NodeKind::Looper(_) | NodeKind::Panel(_) => {
+                    unreachable!("stepped above")
                 }
+                NodeKind::Expr { .. } => self.eval(&self.nodes[i].rt, &env),
             };
             self.nodes[i].out = out;
         }
@@ -682,6 +987,16 @@ impl Signals {
             if let NodeKind::Looper(l) = &n.kind
                 && !l.ready()
             {
+                continue;
+            }
+            if let NodeKind::Panel(p) = &n.kind {
+                for c in &p.controls {
+                    for k in 0..c.outs.len() {
+                        let Some(id) = c.body.part_id(k) else { continue };
+                        values.push((id, c.out(k)));
+                        colours.extend(c.rgba().map(|rgba| (id, rgba)));
+                    }
+                }
                 continue;
             }
             values.push((n.id, n.out));
@@ -699,91 +1014,174 @@ impl Signals {
         SignalFrame { values, colours }
     }
 
-    /// Compile changed formulas and find the nodes (and tracks) they read.
-    fn resolve(&mut self) {
-        let mut index: std::collections::HashMap<String, (usize, Option<usize>)> = Default::default();
-        for (i, n) in self.nodes.iter().enumerate() {
-            index.insert(norm(&n.name), (i, None));
-            if let NodeKind::Sequencer(q) = &n.kind {
-                for (k, t) in q.tracks.iter().enumerate() {
-                    index.insert(norm(&t.name), (i, Some(k)));
-                }
+    /// Result of a resolved formula, 0 when it can't run.
+    fn eval(&self, rt: &NodeRuntime, env: &Env) -> f64 {
+        let (Some((_, Ok(p))), None) = (&rt.compiled, &rt.error) else {
+            return 0.0;
+        };
+        let read = |d: &Option<Dep>| {
+            let Some((j, sub)) = *d else { return 0.0 };
+            match (&self.nodes[j].kind, sub) {
+                (_, Sub::Node) => self.nodes[j].out,
+                (NodeKind::Sequencer(q), Sub::Track(t)) => q.tracks.get(t).map_or(0.0, |t| t.out),
+                (NodeKind::Panel(p), Sub::Control(c, k)) => p.controls.get(c).map_or(0.0, |c| c.out(k)),
+                _ => 0.0,
             }
+        };
+        // Up to this many referenced values live on the stack.
+        let mut buf = [0.0f64; 32];
+        let k = rt.deps.len();
+        if k <= buf.len() {
+            for (b, d) in buf.iter_mut().zip(&rt.deps) {
+                *b = read(d);
+            }
+            p.eval(env, &buf[..k])
+        } else {
+            let vals: Vec<f64> = rt.deps.iter().map(read).collect();
+            p.eval(env, &vals)
         }
-        for n in &mut self.nodes {
-            let NodeKind::Expr { formula } = &n.kind else {
-                n.rt = NodeRuntime::default();
-                continue;
-            };
-            if n.rt.compiled.as_ref().is_none_or(|(src, _)| src != formula) {
-                n.rt.compiled = Some((formula.clone(), Program::compile(formula)));
-            }
-            n.rt.error = None;
-            n.rt.deps.clear();
-            match &n.rt.compiled {
-                Some((_, Ok(p))) => {
-                    for r in p.refs() {
-                        let d = index.get(r).copied();
-                        if d.is_none() && n.rt.error.is_none() {
-                            n.rt.error = Some(format!("no signal called '{r}'"));
+    }
+
+    /// Compile changed formulas and find the signals they read.
+    fn resolve(&mut self) {
+        let mut index: std::collections::HashMap<String, Dep> = Default::default();
+        for (i, n) in self.nodes.iter().enumerate() {
+            match &n.kind {
+                // A panel has no value of its own.
+                NodeKind::Panel(p) => {
+                    for (c, ctl) in p.controls.iter().enumerate() {
+                        for (k, (_, name)) in ctl.signals().enumerate() {
+                            index.insert(norm(&name), (i, Sub::Control(c, k)));
                         }
-                        n.rt.deps.push(d);
+                    }
+                    continue;
+                }
+                NodeKind::Sequencer(q) => {
+                    for (k, t) in q.tracks.iter().enumerate() {
+                        index.insert(norm(&t.name), (i, Sub::Track(k)));
                     }
                 }
-                Some((_, Err(e))) => n.rt.error = Some(e.to_string()),
-                None => {}
+                _ => {}
+            }
+            index.insert(norm(&n.name), (i, Sub::Node));
+        }
+        for n in &mut self.nodes {
+            if let NodeKind::Panel(p) = &mut n.kind {
+                for c in &mut p.controls {
+                    match &c.formula {
+                        Some(f) => c.rt.resolve(f, &index),
+                        None => c.rt = NodeRuntime::default(),
+                    }
+                }
+            }
+            match &n.kind {
+                NodeKind::Expr { formula } => n.rt.resolve(formula, &index),
+                _ => n.rt = NodeRuntime::default(),
             }
         }
     }
 
-    /// Evaluation order: every node after the nodes its formula reads.
-    /// Nodes in a cycle get an error (and output 0).
-    fn order(&mut self) -> Vec<usize> {
+    /// Evaluation order: every node, and every panel control on its own
+    /// (`Some(k)`), after what its formula reads; a panel before its
+    /// controls. What is in a cycle gets an error.
+    fn order(&mut self) -> Vec<(usize, Option<usize>)> {
         #[derive(Clone, Copy, PartialEq)]
         enum Mark {
             New,
             Open,
             Done,
         }
-        fn visit(
-            i: usize,
-            nodes: &[SignalNode],
-            mark: &mut [Mark],
-            stack: &mut Vec<usize>,
-            out: &mut Vec<usize>,
-            cyc: &mut Vec<usize>,
-        ) {
-            match mark[i] {
+        struct Walk<'a> {
+            deps: &'a [Vec<usize>],
+            mark: Vec<Mark>,
+            stack: Vec<usize>,
+            out: Vec<usize>,
+            cyc: Vec<usize>,
+        }
+        fn visit(w: &mut Walk<'_>, i: usize) {
+            match w.mark[i] {
                 Mark::Done => return,
                 Mark::Open => {
                     // Everyone from `i` up the stack is in the loop.
-                    if let Some(p) = stack.iter().position(|&s| s == i) {
-                        cyc.extend_from_slice(&stack[p..]);
+                    if let Some(p) = w.stack.iter().position(|&s| s == i) {
+                        w.cyc.extend_from_slice(&w.stack[p..]);
                     }
                     return;
                 }
                 Mark::New => {}
             }
-            mark[i] = Mark::Open;
-            stack.push(i);
-            for (d, _) in nodes[i].rt.deps.iter().flatten() {
-                visit(*d, nodes, mark, stack, out, cyc);
+            w.mark[i] = Mark::Open;
+            w.stack.push(i);
+            let deps = w.deps;
+            for &d in &deps[i] {
+                visit(w, d);
             }
-            stack.pop();
-            mark[i] = Mark::Done;
-            out.push(i);
+            w.stack.pop();
+            w.mark[i] = Mark::Done;
+            w.out.push(i);
         }
-        let n = self.nodes.len();
-        let mut mark = vec![Mark::New; n];
-        let (mut stack, mut out, mut cyc) = (Vec::new(), Vec::with_capacity(n), Vec::new());
-        for i in 0..n {
-            visit(i, &self.nodes, &mut mark, &mut stack, &mut out, &mut cyc);
+        // Units: each node, a panel's controls right after it.
+        let mut units: Vec<(usize, Option<usize>)> = Vec::with_capacity(self.nodes.len());
+        let mut first = Vec::with_capacity(self.nodes.len());
+        for (i, n) in self.nodes.iter().enumerate() {
+            first.push(units.len());
+            units.push((i, None));
+            if let NodeKind::Panel(p) = &n.kind {
+                units.extend((0..p.controls.len()).map(|k| (i, Some(k))));
+            }
         }
-        for i in cyc {
-            let me = self.nodes[i].name.clone();
-            self.nodes[i].rt.error = Some(format!("'{me}' depends on itself"));
+        let unit = |d: &Dep| match d.1 {
+            Sub::Control(c, _) => first[d.0] + 1 + c,
+            _ => first[d.0],
+        };
+        let deps: Vec<Vec<usize>> = units
+            .iter()
+            .map(|&(i, k)| match (&self.nodes[i].kind, k) {
+                (NodeKind::Panel(p), Some(k)) => std::iter::once(first[i])
+                    .chain(p.controls[k].rt.deps.iter().flatten().map(unit))
+                    .collect(),
+                _ => self.nodes[i].rt.deps.iter().flatten().map(unit).collect(),
+            })
+            .collect();
+        let mut w = Walk {
+            deps: &deps,
+            mark: vec![Mark::New; units.len()],
+            stack: Vec::new(),
+            out: Vec::with_capacity(units.len()),
+            cyc: Vec::new(),
+        };
+        for i in 0..units.len() {
+            visit(&mut w, i);
         }
-        out
+        for &u in &w.cyc {
+            let n = &mut self.nodes[units[u].0];
+            let (name, rt) = match (&mut n.kind, units[u].1) {
+                (NodeKind::Panel(p), Some(k)) => {
+                    let c = &mut p.controls[k];
+                    (&c.name, &mut c.rt)
+                }
+                _ => (&n.name, &mut n.rt),
+            };
+            rt.error = Some(format!("'{name}' depends on itself"));
+        }
+        w.out.into_iter().map(|u| units[u]).collect()
+    }
+
+    /// Would control `id` with `formula` work? As
+    /// [`check_formula`](Self::check_formula).
+    pub fn check_control_formula(&self, id: Id, formula: &str) -> Result<(), String> {
+        let mut t = self.clone();
+        let c = t.control_mut(id).ok_or("no such control")?;
+        if c.rgba().is_some() {
+            return Err("colour controls take no formula".into());
+        }
+        c.formula = Some(formula.to_owned());
+        t.resolve();
+        t.order();
+        match t.control(id).and_then(|(_, c)| c.error()) {
+            Some(e) => Err(e.to_owned()),
+            None => Ok(()),
+        }
     }
 
     /// Would node `id` with `formula` work? The error the node would show
@@ -1231,9 +1629,9 @@ mod tests {
             panic!("a sequencer")
         };
         let t1 = sq.tracks[0].id;
-        assert_eq!(c.signals.name_of(t1), Some("Track 1"));
+        assert_eq!(c.signals.name_of(t1).as_deref(), Some("Track 1"));
         let t2 = c.signals.add_track(&mut c.ids, q, TrackKind::Bool).unwrap();
-        assert_eq!(c.signals.name_of(t2), Some("Track 2"));
+        assert_eq!(c.signals.name_of(t2).as_deref(), Some("Track 2"));
         assert_eq!(c.signals.add_track(&mut c.ids, 999, TrackKind::Bool), None);
         // One name space: a value can't take a track's name, and the other way.
         let v = c.signals.add_value(&mut c.ids, 0.5);
@@ -1298,7 +1696,7 @@ mod tests {
         assert_eq!(sq.position.value, 0.5);
         // Save and load.
         let back: Composition = serde_json::from_str(&serde_json::to_string(&c).unwrap()).unwrap();
-        assert_eq!(back.signals.name_of(t1), Some("Kick"));
+        assert_eq!(back.signals.name_of(t1).as_deref(), Some("Kick"));
         assert_eq!(
             serde_json::to_string(&back.signals).unwrap(),
             serde_json::to_string(&c.signals).unwrap()
