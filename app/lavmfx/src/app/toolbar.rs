@@ -256,6 +256,13 @@ impl LavmfxApp {
                 self.prefs.ableton_link = link;
                 self.prefs_dirty = Some(Instant::now());
             }
+            // MIDI clock in: a lamp, only with an input chosen for it.
+            if let Some((on, hover)) = self.midi_clock_lamp() {
+                let pal = theme::cur();
+                let c = if on { pal.accent } else { pal.text_weak };
+                ui.label(RichText::new("MIDI CLOCK").small().strong().color(c))
+                    .on_hover_text(hover);
+            }
             // Record: click to start, again to stop → clip in the deck.
             let mut rec = self.recording();
             let label = self.recording_label().map_or("REC".to_owned(), |l| l.replace("● ", ""));

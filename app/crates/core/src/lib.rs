@@ -32,6 +32,7 @@ pub mod id;
 pub mod ilda;
 pub mod isf;
 pub mod media;
+pub mod midiclock;
 pub mod mix;
 pub mod model;
 pub mod object3d;

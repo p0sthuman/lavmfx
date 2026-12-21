@@ -27,6 +27,7 @@ mod dock;
 mod effects_ui;
 mod live;
 mod media_ui;
+mod midi_clock;
 pub(crate) mod prefs;
 mod presets;
 pub(crate) mod prof;
@@ -279,6 +280,7 @@ pub struct LavmfxApp {
     tl_view: timeline_ui::TimelineView,
     /// SMPTE 1 / 2 timecode inputs.
     smpte: smpte::SmpteState,
+    midi_clock: midi_clock::MidiClockState,
     /// Shortcuts › Edit Keyboard / MIDI (learn mode) when on.
     learn: Option<shortcuts::Learn>,
     /// Ableton Link (created the first time it is switched on).
@@ -470,6 +472,7 @@ impl LavmfxApp {
             proxies: Default::default(),
             tl_view: Default::default(),
             smpte: Default::default(),
+            midi_clock: Default::default(),
             learn: None,
             link: None,
             tap_flash: None,
@@ -949,7 +952,7 @@ impl LavmfxApp {
                         log::info!("{}", app.status);
                     }
                     // Debug: `LAVMFX_SCREENSHOT_PREFS=1` opens Preferences (Defaults page).
-                    // `LAVMFX_SCREENSHOT_PREFS=audio` / `video` / `dmx` / `appearance` / `schedule` opens that page.
+                    // `LAVMFX_SCREENSHOT_PREFS=audio` / `video` / `dmx` / `midi` / `appearance` / `schedule` opens that page.
                     if let Some(v) = std::env::var_os("LAVMFX_SCREENSHOT_PREFS") {
                         app.prefs_win.open = true;
                         app.prefs_win.page = if v == "audio" {
@@ -958,6 +961,8 @@ impl LavmfxApp {
                             prefs::Page::Video
                         } else if v == "dmx" {
                             prefs::Page::Dmx
+                        } else if v == "midi" {
+                            prefs::Page::Midi
                         } else if v == "appearance" {
                             prefs::Page::Appearance
                         } else if v == "schedule" {
@@ -5669,7 +5674,8 @@ impl eframe::App for LavmfxApp {
         if !self.show_rendering() {
             self.tick_link();
         }
-        prof::mark("link");
+        self.tick_midi_clock();
+        prof::mark("link/midi clock");
         self.tick_smpte();
         prof::mark("midi/link/smpte");
         self.tick_timeline();

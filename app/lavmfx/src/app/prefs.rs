@@ -148,6 +148,14 @@ impl Default for Audio {
 pub struct MidiDevices {
     pub disabled_inputs: Vec<String>,
     pub outputs: Vec<String>,
+    /// Follow the MIDI clock of this input (tempo, beat, Start).
+    pub clock_in: Option<String>,
+    /// The sender's Stop pauses our beat, Start / Continue run it again.
+    pub clock_in_stop: bool,
+    /// Outputs our MIDI clock goes to.
+    pub clock_out: Vec<String>,
+    /// Send no Start / Stop / Continue with it, only the ticks.
+    pub clock_out_ticks_only: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1007,6 +1015,7 @@ fn page(
             }
             let names: std::collections::BTreeSet<&String> = midi_ports.0.iter().chain(&midi_ports.1).collect();
             egui::Grid::new("midi-devs").striped(true).show(ui, |ui| {
+                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
                 ui.label(RichText::new("Device").strong());
                 ui.label(RichText::new("Input").strong());
                 ui.label(RichText::new("Output").strong());
@@ -1054,6 +1063,7 @@ fn page(
                 "Map controls with Shortcuts › Edit MIDI (Ctrl+M): click a control, then move / press the MIDI control. \
                  Soft takeover (faders that wait instead of making a value jump) is set there too.",
             );
+            midi_clock_section(ui, &mut p.midi_devices, midi_ports);
             heading(ui, "MIDI Middle C");
             for (i, t) in ["Legacy", "Middle C = C3", "Middle C = C4"].into_iter().enumerate() {
                 ui.radio_value(&mut p.midi_middle_c, i, t);
@@ -1184,6 +1194,63 @@ fn page(
 }
 
 /// Typed text of a field shown as "NN %": "120", "120 %", "120,5" → 1.2 / 1.205.
+/// Preferences › MIDI › MIDI Clock.
+fn midi_clock_section(ui: &mut egui::Ui, d: &mut MidiDevices, (ins, outs): &(Vec<String>, Vec<String>)) {
+    heading(ui, "MIDI Clock In");
+    egui::ComboBox::from_id_salt("pref-clock-in")
+        .selected_text(d.clock_in.as_deref().unwrap_or("Off"))
+        .width(ui.available_width().min(320.0))
+        .truncate()
+        .show_ui(ui, |ui| {
+            ui.selectable_value(&mut d.clock_in, None, "Off");
+            // A chosen device that isn't plugged in stays in the list.
+            let gone = d.clock_in.clone().filter(|n| !ins.contains(n));
+            for n in ins.iter().chain(&gone) {
+                ui.selectable_value(&mut d.clock_in, Some(n.clone()), n);
+            }
+        });
+    if d.clock_in.as_ref().is_some_and(|n| d.disabled_inputs.contains(n)) {
+        note(
+            ui,
+            "This device's Input is off in the list above: tick it to hear its clock.",
+        );
+    }
+    ui.checkbox(&mut d.clock_in_stop, "Stop pauses the beat").on_hover_text(
+        "On: Stop on the sender pauses our beat, Start / Continue runs it again. Off: only the tempo and Start count",
+    );
+    note(
+        ui,
+        "Tempo and beat follow this device (drum machine, DAW, DJ mixer); its Start is bar 1. Ableton Link goes first while LINK is on.",
+    );
+    heading(ui, "MIDI Clock Out");
+    let gone: Vec<String> = d.clock_out.iter().filter(|n| !outs.contains(n)).cloned().collect();
+    if outs.is_empty() && gone.is_empty() {
+        note(ui, "No MIDI outputs found.");
+    }
+    for n in outs.iter().chain(&gone) {
+        let mut on = d.clock_out.contains(n);
+        let followed = d.clock_in.as_ref() == Some(n);
+        let r = ui
+            .add_enabled(!followed, egui::Checkbox::new(&mut on, n))
+            .on_hover_text("Send our tempo and beat to this device")
+            .on_disabled_hover_text("We follow this device's clock, so it doesn't get ours back");
+        if r.changed() {
+            d.clock_out.retain(|x| x != n);
+            if on {
+                d.clock_out.push(n.clone());
+            }
+        }
+    }
+    let mut transport = !d.clock_out_ticks_only;
+    if ui
+        .checkbox(&mut transport, "Send Start / Stop")
+        .on_hover_text("Start on a bar line (RESYNC: at once), Stop with PAUSE. Off: only the tempo ticks")
+        .changed()
+    {
+        d.clock_out_ticks_only = !transport;
+    }
+}
+
 fn parse_percent(t: &str) -> Option<f64> {
     let n: String = t
         .chars()

@@ -158,7 +158,6 @@ impl Clock {
         bpm.map(|_| self.bpm)
     }
 
-    /// Bar (1-based) and beat in the bar (1–4).
     /// Follow an external clock (Ableton Link): tempo and beat position now.
     pub fn follow(&mut self, bpm: f64, beats: f64) {
         self.bpm = bpm.clamp(20.0, 500.0);
@@ -166,6 +165,26 @@ impl Clock {
         self.beat_anchor = self.now();
     }
 
+    /// Follow a clock that is measured, not known (MIDI clock): small
+    /// differences are eased out and the beat never runs backward; more than
+    /// half a beat is a jump.
+    pub fn follow_smoothly(&mut self, bpm: f64, beats: f64) {
+        self.follow_smoothly_at(bpm, beats, self.now());
+    }
+
+    fn follow_smoothly_at(&mut self, bpm: f64, beats: f64, now: Duration) {
+        let here = self.beats_at(now);
+        let off = beats - here;
+        self.beat_offset = if off.abs() > 0.5 {
+            beats
+        } else {
+            (here + off * 0.15).max(self.beat_offset)
+        };
+        self.beat_anchor = now;
+        self.bpm = bpm.clamp(20.0, 500.0);
+    }
+
+    /// Bar (1-based) and beat in the bar (1–4).
     pub fn bar_beat(&self) -> (i64, i64) {
         let b = self.beats().floor() as i64;
         (b.div_euclid(4) + 1, b.rem_euclid(4) + 1)
@@ -209,6 +228,24 @@ mod tests {
         assert!((c.effective_bpm() - 132.0).abs() < 1e-9);
         c.set_nudge(0.0);
         assert_eq!(c.effective_bpm(), 120.0);
+    }
+
+    #[test]
+    fn a_measured_clock_is_eased_in_and_jumps_when_far() {
+        let ms = Duration::from_millis;
+        let mut c = Clock::new(120.0);
+        let mut last = 0.0;
+        for i in 1..200u64 {
+            // The other clock runs 0.1 beat ahead, with some noise.
+            let there = i as f64 * 0.032 + 0.1 + (i % 3) as f64 * 0.004;
+            c.follow_smoothly_at(120.0, there, ms(i * 16));
+            let b = c.beats_at(ms(i * 16));
+            assert!(b >= last, "never backward");
+            last = b;
+        }
+        assert!((last - (199.0 * 0.032 + 0.104)).abs() < 0.01, "{last}");
+        c.follow_smoothly_at(120.0, 0.0, ms(3200));
+        assert!(c.beats_at(ms(3200)).abs() < 1e-9, "Start: at once");
     }
 
     #[test]

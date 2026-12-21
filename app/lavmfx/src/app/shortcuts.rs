@@ -327,8 +327,8 @@ fn pad_mode_label(m: pad::Mode) -> &'static str {
 
 #[derive(Default)]
 pub struct MidiState {
-    inputs: Option<MidiInputs>,
-    outputs: Option<MidiOutputs>,
+    pub inputs: Option<MidiInputs>,
+    pub outputs: Option<MidiOutputs>,
     /// Ports seen at the last scan (inputs, outputs).
     pub ports: (Vec<String>, Vec<String>),
     scanned: Option<Instant>,
@@ -401,7 +401,8 @@ impl LavmfxApp {
             .filter(|n| !self.prefs.midi_devices.disabled_inputs.contains(n))
             .cloned()
             .collect();
-        let sent_to = super::senders::midi_devices(&self.comp.senders);
+        let mut sent_to = super::senders::midi_devices(&self.comp.senders);
+        sent_to.extend(self.prefs.midi_devices.clock_out.iter().cloned());
         let want_out: Vec<String> = self
             .midi
             .ports
@@ -412,10 +413,15 @@ impl LavmfxApp {
             .collect();
         let want = (want_in, want_out);
         if self.midi.opened.as_ref() != Some(&want) {
-            self.midi.inputs = MidiInputs::open(&want.0, self.smpte.mtc.clone())
-                .map_err(|e| log::warn!("MIDI: {e}"))
-                .ok();
-            self.midi.outputs = MidiOutputs::open(&want.1).map_err(|e| log::warn!("MIDI: {e}")).ok();
+            let mtc = self.smpte.mtc.clone();
+            let ins = self.midi.inputs.get_or_insert_with(|| MidiInputs::new(mtc));
+            if let Err(e) = ins.set_open(&want.0) {
+                log::warn!("MIDI: {e}");
+            }
+            let outs = self.midi.outputs.get_or_insert_default();
+            if let Err(e) = outs.set_open(&want.1, self.midi_clock.sending_to()) {
+                log::warn!("MIDI: {e}");
+            }
             self.midi.sent.clear();
             self.midi.feedback.clear();
             log::info!("MIDI in: {:?}, out: {:?}", want.0, want.1);
