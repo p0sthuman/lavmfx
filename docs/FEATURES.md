@@ -65,6 +65,9 @@ Status words used below:
   path prefix. *stable*
 - Collect Project: copies every file and setting a show needs into one
   folder. *stable*
+- Play grid clips by value: a fader, knob or signal sweeps over a layer's
+  clips (Layer panel › Clips) or over the columns (Composition panel ›
+  Columns); OSC takes a slot number or a clip's name too. *new*
 
 ## Mixing and compositing
 

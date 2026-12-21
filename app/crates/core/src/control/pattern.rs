@@ -114,12 +114,19 @@ const COMP_ACTIONS: &[&[&str]] = &[
     &["connectprevcolumn"],
     &["connectnextcolumn"],
     &["disconnectall"],
+    &["column"],
     &["selectprevdeck"],
     &["selectnextdeck"],
     &["tempocontroller", "tempotap"],
     &["tempocontroller", "resync"],
 ];
-const LAYER_ACTIONS: &[&[&str]] = &[&["select"], &["clear"], &["connectprevclip"], &["connectnextclip"]];
+const LAYER_ACTIONS: &[&[&str]] = &[
+    &["select"],
+    &["clear"],
+    &["connectprevclip"],
+    &["connectnextclip"],
+    &["clip"],
+];
 const CLIP_ACTIONS: &[&[&str]] = &[&["connect"], &["select"], &["clear"]];
 const COLUMN_ACTIONS: &[&[&str]] = &[&["connect"]];
 const DECK_ACTIONS: &[&[&str]] = &[&["select"]];

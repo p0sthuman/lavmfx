@@ -352,6 +352,27 @@ impl LavmfxApp {
                     self.launch_column(c);
                 }
             }
+            // A fader over the slots: each once, gaps passed over. What it
+            // launched last counts, not what plays: a layer cleared (or
+            // given another clip) by hand stays so until the fader is on
+            // another slot.
+            Action::SweepClip { layer, column } => {
+                let Some(l) = self.comp.layers.get(layer) else { return };
+                let Some(clip) = l.clips.get(column).filter(|c| !c.is_empty()).map(|c| c.id) else {
+                    return;
+                };
+                if self.swept_clips.insert(l.id, clip) != Some(clip) {
+                    self.trigger(layer, column);
+                }
+            }
+            Action::SweepColumn(c) => {
+                let Some(id) = self.comp.columns.get(c).map(|c| c.id) else {
+                    return;
+                };
+                if self.swept_column.replace(id) != Some(id) {
+                    self.launch_column(c);
+                }
+            }
             Action::ConnectPrevColumn | Action::ConnectNextColumn => {
                 let deck = self.comp.active_deck();
                 let cur = self.launched_column.filter(|(d, _)| *d == deck).map(|(_, c)| c);

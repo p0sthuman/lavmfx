@@ -113,6 +113,11 @@ for the selected layer), `layers/<n>` (tick layer n), `autopilot` (Off,
 Next, Previous, Random, like `voice`), `autoeject` and `preload` (on / off;
 a press flips them).
 
+Grid clips can be picked by value too: `/composition/layers/<n>/clip` (and
+`/composition/selectedlayer/clip`) takes a column number from 1 or a clip's
+name, 0..1 sweeps over the layer's clips, playing each once as it passes, and
+a bare press plays the next. `/composition/column` does the same for columns.
+
 Two-channel mixers have theirs under `/composition/mixers/<mixer>/` (its
 number or name): `fader` (0 = A, 1 = B), `time`, `autofade`, `curvea`,
 `curveb`, and the presses `cut` and `fade` (to the other side), `cuta`,

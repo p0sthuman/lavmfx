@@ -122,6 +122,7 @@ fn tools() -> Vec<Tool> {
                 '/composition/bins/1/clips/3/connect' (slot 3 of the page bin 1 shows) or \
                 '/composition/bins/1/pages/2/clips/3/connect', '/composition/bins/1/connectnextclip' \
                 (prev, random), '/composition/bins/1/pages/2/select', '/composition/bins/1/selectnextpage'. \
+                '/composition/layers/1/connectnextclip' plays a layer's next clip. \
                 A boolean parameter toggles.",
             read_only: false,
             schema: || {

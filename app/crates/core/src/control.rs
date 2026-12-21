@@ -76,7 +76,15 @@ pub enum Action {
         layer: usize,
         column: usize,
     },
+    /// A fader or signal over the layer's clips stands on this one: launch
+    /// it, unless it launched it last.
+    SweepClip {
+        layer: usize,
+        column: usize,
+    },
     ConnectColumn(usize),
+    /// [`SweepClip`](Self::SweepClip) for columns.
+    SweepColumn(usize),
     ConnectPrevColumn,
     ConnectNextColumn,
     ConnectPrevClip(usize),
@@ -185,6 +193,84 @@ fn pick_option(n: usize, cur: usize, v: &Value, by_name: impl Fn(&str) -> Option
     }
 }
 
+/// What a value sent to a row of slots (`…/clip`, `…/column`) picks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SlotPick {
+    /// This slot (0-based).
+    At(usize),
+    /// The slot a fader stands on: launched once, however often it moves there.
+    Sweep(usize),
+    /// The next (1) / previous (-1) one.
+    Step(isize),
+}
+
+/// An int is a slot number (from 1), a float 0..1 sweeps over the `n` slots,
+/// a step moves to the next / previous (a bare press: the next); text is a
+/// slot number or a name (`by_name`).
+fn pick_slot(n: usize, v: &Value, by_name: impl Fn(&str) -> Option<usize>) -> Option<SlotPick> {
+    match v {
+        Value::Int(i) if *i >= 1 => Some(SlotPick::At(*i as usize - 1)),
+        Value::Float(f) if n > 0 => Some(SlotPick::Sweep(((f.clamp(0.0, 1.0) * n as f64) as usize).min(n - 1))),
+        Value::Step(d) if *d != 0.0 => Some(SlotPick::Step(d.signum() as isize)),
+        Value::Trigger => Some(SlotPick::Step(1)),
+        Value::Str(s) => match s.trim().parse::<usize>() {
+            Ok(i) => i.checked_sub(1),
+            Err(_) => by_name(s),
+        }
+        .map(SlotPick::At),
+        _ => None,
+    }
+}
+
+/// How many slots of layer `l` a fader sweeps over: up to its last clip.
+pub fn clip_slots(l: &crate::model::Layer) -> usize {
+    l.clips.iter().rposition(|c| !c.is_empty()).map_or(0, |i| i + 1)
+}
+
+/// How many columns a fader sweeps over: not the spare one on the right.
+pub fn column_slots(comp: &Composition) -> usize {
+    comp.columns.len().saturating_sub(1).max(1).min(comp.columns.len())
+}
+
+/// `/composition/layers/<l>/clip` and `/composition/column`: a grid clip or
+/// a column picked by value ([`pick_slot`]). `None`: another address.
+fn pick_action(comp: &Composition, segs: &[&str], v: &Value) -> Option<Outcome> {
+    let out = |a| Some(Outcome::Action(a));
+    match segs {
+        ["layers", l, "clip"] => {
+            let layer = index(l)?;
+            let x = comp.layers.get(layer)?;
+            let by_name = |s: &str| {
+                x.clips
+                    .iter()
+                    .position(|c| !c.is_empty() && norm(&c.name.value) == norm(s))
+            };
+            match pick_slot(clip_slots(x), v, by_name) {
+                Some(SlotPick::At(column)) => out(Action::ConnectClip {
+                    layer,
+                    column,
+                    on: true,
+                }),
+                Some(SlotPick::Sweep(column)) => out(Action::SweepClip { layer, column }),
+                Some(SlotPick::Step(1)) => out(Action::ConnectNextClip(layer)),
+                Some(SlotPick::Step(_)) => out(Action::ConnectPrevClip(layer)),
+                None => Some(Outcome::Ignored),
+            }
+        }
+        ["column"] => {
+            let by_name = |s: &str| comp.columns.iter().position(|c| norm(&c.name.value) == norm(s));
+            match pick_slot(column_slots(comp), v, by_name) {
+                Some(SlotPick::At(c)) => out(Action::ConnectColumn(c)),
+                Some(SlotPick::Sweep(c)) => out(Action::SweepColumn(c)),
+                Some(SlotPick::Step(1)) => out(Action::ConnectNextColumn),
+                Some(SlotPick::Step(_)) => out(Action::ConnectPrevColumn),
+                None => Some(Outcome::Ignored),
+            }
+        }
+        _ => None,
+    }
+}
+
 /// A switch set by a value: on / off as given (a float from 0.5 is on), a
 /// press or step flips `cur`.
 fn switch_value(cur: bool, v: &Value) -> Option<bool> {
@@ -250,47 +336,27 @@ fn bin_action(comp: &Composition, segs: &[&str], v: &Value) -> Option<Outcome> {
         // By value: an int is a slot number (1-based), a float 0..1 sweeps
         // over the shown page's slots, a step moves to the next / previous
         // (a bare press: the next); text (REST) is a slot number or a clip name.
-        ["clip"] => Some(match *v {
-            Value::Str(ref s) => {
-                let page = bin.current()?;
-                let slot = match s.trim().parse::<usize>() {
-                    Ok(n) => n.checked_sub(1),
-                    Err(_) => page
-                        .clips
-                        .iter()
-                        .position(|c| !c.is_empty() && norm(&c.name.value) == norm(s)),
-                };
-                match slot {
-                    Some(slot) => out(Connect {
-                        page: None,
-                        slot,
-                        fresh: false,
-                    }),
-                    None => Outcome::Ignored,
-                }
-            }
-            Value::Int(n) if n >= 1 => out(Connect {
-                page: None,
-                slot: n as usize - 1,
-                fresh: false,
-            }),
-            Value::Float(f) => {
-                let n = bin.current().map_or(0, |p| p.clips.len());
-                if n == 0 {
-                    return Some(Outcome::Ignored);
-                }
-                let slot = ((f.clamp(0.0, 1.0) * n as f64) as usize).min(n - 1);
+        ["clip"] => {
+            let page = bin.current()?;
+            let by_name = |s: &str| {
+                page.clips
+                    .iter()
+                    .position(|c| !c.is_empty() && norm(&c.name.value) == norm(s))
+            };
+            let at = |slot, fresh| {
                 out(Connect {
                     page: None,
                     slot,
-                    fresh: true,
+                    fresh,
                 })
-            }
-            Value::Step(d) if d != 0.0 => out(Step(d.signum() as isize)),
-            // A key or pad learnt here: the next clip.
-            Value::Trigger => out(Step(1)),
-            _ => Outcome::Ignored,
-        }),
+            };
+            Some(match pick_slot(page.clips.len(), v, by_name) {
+                Some(SlotPick::At(slot)) => at(slot, false),
+                Some(SlotPick::Sweep(slot)) => at(slot, true),
+                Some(SlotPick::Step(d)) => out(Step(d)),
+                None => Outcome::Ignored,
+            })
+        }
         ["voice"] => {
             use crate::bin::Voice as V;
             let cur = V::ALL.iter().position(|x| *x == bin.voice).unwrap_or(0);
@@ -580,6 +646,9 @@ pub fn apply(comp: &mut Composition, sel: &Selection, address: &str, v: &Value) 
     let refs: Vec<&str> = segs.iter().map(String::as_str).collect();
     if let ["bins", rest @ ..] = refs.as_slice() {
         return bin_action(comp, rest, v).unwrap_or(Outcome::Unknown);
+    }
+    if let Some(out) = pick_action(comp, &refs, v) {
+        return out;
     }
     if let ["mixers", m, cmd] = refs.as_slice()
         && crate::mixer::COMMANDS.iter().any(|(c, _)| c == cmd)
@@ -1625,6 +1694,81 @@ mod tests {
             layer: Some(1),
             clip: Some((0, 2)),
         }
+    }
+
+    #[test]
+    fn clips_and_columns_by_value() {
+        use crate::{FrameRate, VideoFileInfo};
+        let mut c = Composition::new("T", 3, 6);
+        for (l, k, name) in [(0, 0, "Red"), (0, 1, "Blue Sky"), (0, 3, "Green"), (2, 4, "X")] {
+            let info = VideoFileInfo {
+                path: format!("{name}.mov"),
+                exists: true,
+                duration: String::new(),
+                duration_ms: 1000.0,
+                framerate: FrameRate { num: 30, denom: 1 },
+                width: 2,
+                height: 2,
+            };
+            let ids = &mut c.ids;
+            c.layers[l].clips[k].load_video(ids, name, info);
+        }
+        let mut go = |a: &str, v: Value| apply(&mut c, &sel(), a, &v);
+        let a = "/composition/layers/1/clip";
+        let clip = |column| {
+            Outcome::Action(Action::ConnectClip {
+                layer: 0,
+                column,
+                on: true,
+            })
+        };
+        let sweep = |column| Outcome::Action(Action::SweepClip { layer: 0, column });
+        assert_eq!(go(a, Value::Int(2)), clip(1));
+        assert_eq!(go(a, Value::Int(0)), Outcome::Ignored);
+        assert_eq!(go(a, Value::Str("blue sky".into())), clip(1));
+        assert_eq!(go(a, Value::Str("4".into())), clip(3));
+        assert_eq!(go(a, Value::Str("nope".into())), Outcome::Ignored);
+        // Four slots: up to the last clip, the gap counts.
+        for (f, k) in [(0.0, 0), (0.24, 0), (0.25, 1), (0.6, 2), (0.75, 3), (1.0, 3)] {
+            assert_eq!(go(a, Value::Float(f)), sweep(k), "{f}");
+        }
+        assert_eq!(go(a, Value::Trigger), Outcome::Action(Action::ConnectNextClip(0)));
+        assert_eq!(go(a, Value::Bool(true)), Outcome::Ignored, "as for a bin's clip");
+        assert_eq!(go(a, Value::Step(-1.0)), Outcome::Action(Action::ConnectPrevClip(0)));
+        // An empty layer has nothing to sweep; `selectedlayer` is layer 2.
+        let empty = go("/composition/selectedlayer/clip", Value::Float(0.5));
+        assert_eq!(empty, Outcome::Ignored);
+        assert_eq!(go("/composition/layers/9/clip", Value::Float(0.5)), Outcome::Unknown);
+        // Columns: five and the spare one.
+        let a = "/composition/column";
+        assert_eq!(go(a, Value::Int(3)), Outcome::Action(Action::ConnectColumn(2)));
+        assert_eq!(go(a, Value::Float(1.0)), Outcome::Action(Action::SweepColumn(4)));
+        assert_eq!(go(a, Value::Float(0.2)), Outcome::Action(Action::SweepColumn(1)));
+        assert_eq!(
+            go(a, Value::Str("Column 2".into())),
+            Outcome::Action(Action::ConnectColumn(1))
+        );
+        assert_eq!(go(a, Value::Trigger), Outcome::Action(Action::ConnectNextColumn));
+        assert_eq!(
+            expand(&mut c, &sel(), "/composition/layers/*/clip"),
+            [
+                "/composition/layers/1/clip",
+                "/composition/layers/2/clip",
+                "/composition/layers/3/clip"
+            ]
+        );
+        // A signal dropped there sweeps, one on a button presses.
+        use crate::signal::links::LinkMode;
+        let s = c.signals.add_value(&mut c.ids, 0.0);
+        for a in [
+            "/composition/layers/1/clip",
+            "/composition/column",
+            "/composition/layers/1/clear",
+        ] {
+            crate::signal::api::connect(&mut c, &sel(), a, s).unwrap();
+        }
+        let modes: Vec<LinkMode> = c.signal_links.iter().map(|l| l.mode).collect();
+        assert_eq!(modes, [LinkMode::Follow, LinkMode::Follow, LinkMode::Press]);
     }
 
     /// `/composition/bins/<b>/…`: by number or name, presses, values, lamps.

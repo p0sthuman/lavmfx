@@ -144,6 +144,10 @@ pub struct LavmfxApp {
     resume: HashMap<Id, f64>,
     /// Last launched column (deck, column), highlighted in the header.
     launched_column: Option<(usize, usize)>,
+    /// Per layer: the clip a fader or signal over its clips launched last,
+    /// and the same for columns (`…/layers/<l>/clip`, `…/column`).
+    swept_clips: std::collections::HashMap<lavmfx_core::Id, lavmfx_core::Id>,
+    swept_column: Option<lavmfx_core::Id>,
     thumbs: Thumbs,
     /// Audio waveforms of clip files (grid slots, clip banner).
     waves: crate::waves::Waves,
@@ -415,6 +419,8 @@ impl LavmfxApp {
             grid_view: egui::Rect::NOTHING,
             resume: HashMap::new(),
             launched_column: None,
+            swept_clips: Default::default(),
+            swept_column: None,
             thumbs: Thumbs::new(),
             waves: crate::waves::Waves::new(),
             clipboard: Default::default(),
@@ -4670,6 +4676,7 @@ impl LavmfxApp {
             ui.label(RichText::new("Name").weak());
             ui.text_edit_singleline(&mut self.comp.name.value);
         });
+        let mut launch = None;
         // Drag or right-click a section's band to put it elsewhere (saved with the composition).
         let mut srt = widgets::Sorted::begin(ui, "Composition");
         srt.item(ui, "Dashboard", |ui| {
@@ -4708,6 +4715,23 @@ impl LavmfxApp {
                  (None: they start at once). Clips set to \"Composition Determined\" (the default) and \
                  Media Bins on Trigger: Composition follow it.",
                 );
+                let deck = self.comp.active_deck();
+                let cells: Vec<_> = self.comp.columns[..lavmfx_core::control::column_slots(&self.comp)]
+                    .iter()
+                    .enumerate()
+                    .map(|(i, c)| widgets::SlotCell {
+                        name: &c.name.value,
+                        empty: false,
+                        on: self.launched_column == Some((deck, i)),
+                    })
+                    .collect();
+                launch = widgets::slot_strip(
+                    ui,
+                    "Columns",
+                    &cells,
+                    "Click: launch it. Drop a signal here, or map a fader (shortcut learn), to sweep over the columns",
+                    LearnTarget::Address("/composition/column".into()),
+                );
             })
         });
         if let Some(a) = self.comp.audio.as_mut().filter(|_| self.view.audio_controls) {
@@ -4742,6 +4766,9 @@ impl LavmfxApp {
             effects_ui::effects_section(ui, &mut self.comp, FxTarget::Composition)
         });
         srt.end(ui);
+        if let Some(ci) = launch {
+            self.launch_column(ci);
+        }
     }
 
     /// "Rename…" dialog for a layer, group or deck.
@@ -5046,6 +5073,14 @@ impl LavmfxApp {
             ui.add(egui::Label::new(RichText::new("Click a layer name to see its settings.").weak()).wrap());
             return;
         };
+        let deck = self.comp.active_deck();
+        let playing = self
+            .playing
+            .get(li)
+            .and_then(Option::as_ref)
+            .filter(|p| p.slot.deck == deck)
+            .map(|p| p.slot.col);
+        let mut launch = None;
         let mixers = self.mixer_notes(self.comp.layers[li].id);
         let mixer = &mut self.mixer;
         let ids = &mut self.comp.ids;
@@ -5071,6 +5106,26 @@ impl LavmfxApp {
                     },
                 );
                 mixer.notes(ui, &mixers);
+                let n = lavmfx_core::control::clip_slots(layer);
+                if n > 0 {
+                    let cells: Vec<_> = layer.clips[..n]
+                        .iter()
+                        .enumerate()
+                        .map(|(i, c)| widgets::SlotCell {
+                            name: &c.name.value,
+                            empty: c.is_empty(),
+                            on: playing == Some(i),
+                        })
+                        .collect();
+                    launch = widgets::slot_strip(
+                        ui,
+                        "Clips",
+                        &cells,
+                        "Click: play it. Drop a signal here, or map a fader (shortcut learn), to sweep over this \
+                         layer's clips",
+                        LearnTarget::Address(format!("/composition/layers/{}/clip", li + 1)),
+                    );
+                }
                 // Video opacity is the V fader in the grid; here only while
                 // something moves it (this row has the cogwheel to stop that).
                 if let Some(o) = layer.video.as_mut().map(|v| &mut v.track.opacity)
@@ -5155,6 +5210,9 @@ impl LavmfxApp {
             effects_ui::effects_section(ui, &mut self.comp, FxTarget::Layer(li))
         });
         srt.end(ui);
+        if let Some(ci) = launch {
+            self.trigger(li, ci);
+        }
     }
 
     fn preview(&mut self, ui: &mut egui::Ui) {
@@ -6179,14 +6237,14 @@ fn layer_header(
                         }
                     }
                     ui.add_space(4.0);
-                    for (fwd, icon, hover) in [
-                        (false, widgets::Icon::PrevClip, "Previous clip (←)"),
-                        (true, widgets::Icon::NextClip, "Next clip (→)"),
+                    for (fwd, icon, hover, a) in [
+                        (false, widgets::Icon::PrevClip, "Previous clip (←)", "connectprevclip"),
+                        (true, widgets::Icon::NextClip, "Next clip (→)", "connectnextclip"),
                     ] {
-                        if widgets::icon_button(ui, icon, false, vec2(18.0, 16.0), true)
-                            .on_hover_text(hover)
-                            .clicked()
-                        {
+                        let r = widgets::icon_button(ui, icon, false, vec2(18.0, 16.0), true).on_hover_text(hover);
+                        let target = LearnTarget::Address(format!("/composition/layers/{}/{a}", li + 1));
+                        signals_ui::button_target(ui, &r, target);
+                        if r.clicked() {
                             out.skip = Some(fwd);
                         }
                     }
