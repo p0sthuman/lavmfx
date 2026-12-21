@@ -189,6 +189,8 @@ pub enum LearnTarget {
     Address(String),
     /// A parameter, by id (address looked up when needed).
     Param(Id),
+    /// A parameter's snap mark n (from 0).
+    Mark(Id, usize),
 }
 
 pub struct Learn {
@@ -946,6 +948,7 @@ impl LavmfxApp {
             .filter_map(|t| match t.to {
                 LearnTarget::Address(a) => Some((t.rect, a)),
                 LearnTarget::Param(id) => l.addresses.get(&id).map(|a| (t.rect, a.clone())),
+                LearnTarget::Mark(id, n) => l.addresses.get(&id).map(|a| (t.rect, format!("{a}/marks/{}", n + 1))),
             })
             .collect();
         // Labels of existing shortcuts per address.

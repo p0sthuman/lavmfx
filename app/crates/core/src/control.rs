@@ -573,6 +573,11 @@ pub fn apply(comp: &mut Composition, sel: &Selection, address: &str, v: &Value) 
         }
         return if pressed { Outcome::Action(a) } else { Outcome::Ignored };
     }
+    if let Some((path, mark)) = mark_path(&refs)
+        && let Some(found) = with_mark(comp, &path, mark, v.pressed())
+    {
+        return if found { Outcome::Changed } else { Outcome::Ignored };
+    }
     let r = with_param(comp, &refs, true, |p| write(p, v));
     match r {
         Some(true) => Outcome::Changed,
@@ -649,7 +654,69 @@ pub fn with_color<R>(
 pub fn read(comp: &mut Composition, sel: &Selection, address: &str) -> Option<Value> {
     let segs = segments(address, sel)?;
     let refs: Vec<&str> = segs.iter().map(String::as_str).collect();
+    if let Some((path, Mark::At(n))) = mark_path(&refs)
+        && let Some(on) = with_param(comp, &path, false, |p| {
+            let p = serde_json::from_value::<crate::RangeParam>(J::Object(p.clone())).ok();
+            (
+                p.filter(|p| n < p.marks.len()).map(|p| p.mark_at(p.value) == Some(n)),
+                false,
+            )
+        })
+        .flatten()
+    {
+        return Some(Value::Bool(on));
+    }
     with_param(comp, &refs, false, |p| (read_param(p), false))?
+}
+
+/// Snap marks of a range parameter: `<parameter>/marks/<n>` (from 1),
+/// `<parameter>/nextmark`, `<parameter>/prevmark` jump to one when pressed.
+/// Reading `marks/<n>` says whether the parameter stands on it.
+#[derive(Clone, Copy)]
+enum Mark {
+    At(usize),
+    Next,
+    Prev,
+}
+
+/// The parameter's path and the mark, if `segs` name one.
+fn mark_path<'a>(segs: &[&'a str]) -> Option<(Vec<&'a str>, Mark)> {
+    let (path, mark) = match segs {
+        [path @ .., "marks", n] => (path, Mark::At(index(n)?)),
+        [path @ .., "nextmark"] => (path, Mark::Next),
+        [path @ .., "prevmark"] => (path, Mark::Prev),
+        _ => return None,
+    };
+    let mut path = path.to_vec();
+    // The short form of a value signal, as in [`segments`].
+    if path.len() == 2 && path[0] == "signals" {
+        path.push("value");
+    }
+    Some((path, mark))
+}
+
+/// Jump to `mark` of the range parameter at `path` when `pressed`. `None`:
+/// no range parameter there, or no such mark.
+fn with_mark(comp: &mut Composition, path: &[&str], mark: Mark, pressed: bool) -> Option<bool> {
+    with_param(comp, path, true, |m| {
+        if m.get("valuetype").and_then(J::as_str) != Some("ParamRange") {
+            return (None, false);
+        }
+        let Ok(p) = serde_json::from_value::<crate::RangeParam>(J::Object(m.clone())) else {
+            return (None, false);
+        };
+        let to = match mark {
+            Mark::At(n) => p.marks.get(n).copied(),
+            Mark::Next => p.step_mark(true),
+            Mark::Prev => p.step_mark(false),
+        };
+        let Some(to) = to else { return (None, false) };
+        if pressed {
+            m.insert("value".into(), J::from(to.clamp(p.min, p.max)));
+        }
+        (Some(pressed), pressed)
+    })
+    .flatten()
 }
 
 /// The id of the param (a value, a switch, a button) at `address`.
@@ -1482,6 +1549,47 @@ fn read_param(p: &mut Map<String, J>) -> Option<Value> {
 mod tests {
     use super::*;
     use crate::drive::Source;
+
+    #[test]
+    fn snap_marks() {
+        let mut c = Composition::new("T", 2, 1);
+        let a = "/composition/layers/1/master";
+        c.layers[0].master.set(0.1);
+        let go = |c: &mut Composition, end: &str, v: Value| apply(c, &sel(), &format!("{a}/{end}"), &v);
+        assert_eq!(go(&mut c, "marks/1", Value::Trigger), Outcome::Unknown, "no marks yet");
+        for m in [0.75, 0.25, 0.25] {
+            c.layers[0].master.add_mark(m);
+        }
+        assert_eq!(c.layers[0].master.marks, [0.25, 0.75]);
+        assert_eq!(go(&mut c, "marks/2", Value::Trigger), Outcome::Changed);
+        assert_eq!(c.layers[0].master.value, 0.75);
+        assert_eq!(read(&mut c, &sel(), &format!("{a}/marks/2")), Some(Value::Bool(true)));
+        assert_eq!(read(&mut c, &sel(), &format!("{a}/marks/1")), Some(Value::Bool(false)));
+        assert_eq!(go(&mut c, "marks/1", Value::Bool(false)), Outcome::Ignored, "a release");
+        go(&mut c, "nextmark", Value::Trigger);
+        assert_eq!(c.layers[0].master.value, 0.25, "round to the first");
+        go(&mut c, "prevmark", Value::Trigger);
+        assert_eq!(c.layers[0].master.value, 0.75);
+        assert_eq!(go(&mut c, "marks/3", Value::Trigger), Outcome::Unknown);
+        // The parameter itself is as before, and marks are saved with it.
+        assert_eq!(read(&mut c, &sel(), a), Some(Value::Float(0.75)));
+        let j = serde_json::to_string(&c).unwrap();
+        assert_eq!(
+            serde_json::from_str::<Composition>(&j).unwrap().layers[0].master.marks,
+            [0.25, 0.75]
+        );
+        // A value signal's short address too.
+        let id = c.signals.add_value(&mut c.ids, 0.0);
+        c.signals.rename(id, "Fader").unwrap();
+        with_range(&mut c, &sel(), "/composition/signals/fader", |p| {
+            (p.add_mark(0.5), true)
+        });
+        assert_eq!(
+            apply(&mut c, &sel(), "/composition/signals/fader/marks/1", &Value::Trigger),
+            Outcome::Changed
+        );
+        assert_eq!(c.signals.value_of(id), Some(0.5));
+    }
 
     fn sel() -> Selection {
         Selection {

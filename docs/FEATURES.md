@@ -205,6 +205,8 @@ Status words used below:
   where the fader stands, it can wait to be picked up (Pickup) or move along
   until the two meet (Fade) instead of jumping. For all mappings, or one by
   one in the learn windows. *new*
+- **Snap marks** on sliders (cogwheel › Marks): dragging stops at them, and a
+  pad, key, signal or OSC message can jump to one, or to the next. *new*
 - **Senders** (View › Panels): send any signal or slider out as OSC, a MIDI
   CC, note or pitch bend, or a DMX channel (Art-Net / sACN, 8 or 16 bit), each
   with its own range. MIDI senders can learn their control. *new*

@@ -696,6 +696,15 @@ impl LavmfxApp {
                         // `=senders`: the Senders panel with one of each kind (OSC off, MIDI
                         // to no output, DMX to this computer).
                         Ok("senders") => app.debug_senders(),
+                        // `=marks`: layer 1's master with three snap marks, in MIDI learn mode.
+                        Ok("marks") => {
+                            dock::focus_tab(&mut app.dock, dock::Tab::Layer);
+                            app.selected_layer = Some(0);
+                            for m in [0.25, 0.5, 0.75] {
+                                app.comp.layers[0].master.add_mark(m);
+                            }
+                            app.start_learn(shortcuts::LearnKind::Midi);
+                        }
                         // `=layers`: the Layer panel plus a second one pinned to layer 2.
                         Ok("layers") => {
                             dock::focus_tab(&mut app.dock, dock::Tab::Layer);
