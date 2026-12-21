@@ -92,6 +92,10 @@ pub struct Track {
     /// each parameter that follows it.
     #[serde(default = "default_gain")]
     pub gain: f64,
+    /// Evens out its level, on the scale of [`smooth_time`]; the Smooth of
+    /// each parameter that follows it comes on top.
+    #[serde(default)]
+    pub smooth: f64,
 }
 
 /// A track the user added.
@@ -155,6 +159,7 @@ impl Default for Tracks {
             centre,
             width,
             gain: 1.0,
+            smooth: 0.0,
         };
         Self {
             low: t(0.12, 0.48),
@@ -205,7 +210,8 @@ impl Tracks {
         }
     }
 
-    /// What track `p` hears in `s`, as a drive with plain settings reads it.
+    /// What track `p` hears in `s`, as a drive with plain settings reads it
+    /// (before the track's Smooth).
     pub fn level(&self, p: TrackId, s: &Spectrum) -> f64 {
         let mut b = FftBand::default();
         b.set_track(p);
@@ -238,10 +244,11 @@ impl crate::Composition {
             centre: tracks.free_spot(),
             width: Tracks::NEW_WIDTH,
             gain: 1.0,
+            smooth: 0.0,
         };
         tracks.custom.push(CustomTrack { id, name, track });
         // On the bus at once, so its name is taken.
-        self.signals.set_fft(tracks, &SILENT);
+        self.signals.set_fft(tracks, &TrackLevels::default());
         Some(TrackId::Custom(id))
     }
 
@@ -263,6 +270,8 @@ impl crate::Composition {
                     if let Some(d) = p.drive.as_mut().filter(|d| d.fft.track == Some(id)) {
                         d.fft.set_band(lo, hi);
                         d.fft.gain = (d.fft.gain * t.gain).min(GAIN_MAX);
+                        // One after the other their times add up; the scale is quadratic.
+                        d.fft.smooth = d.fft.smooth.hypot(t.smooth).min(SMOOTH_UI_MAX);
                     }
                     ((), true)
                 });
@@ -272,7 +281,7 @@ impl crate::Composition {
         self.signal_links.retain(|l| l.signal != signal);
         if let Some(t) = &mut self.fft_tracks {
             t.custom.retain(|c| c.id != n);
-            self.signals.set_fft(t, &SILENT);
+            self.signals.set_fft(t, &TrackLevels::default());
         }
     }
 }
@@ -312,23 +321,24 @@ pub fn smoothed(prev: f64, target: f64, smooth: f64, dt: f64) -> f64 {
     prev + (target - prev) * (1.0 - (-dt.max(0.0) / t).exp())
 }
 
-/// Smooths whole spectra over time (the global Smooth), one state per source.
+/// The tracks' levels over time, each through its own Smooth: what their
+/// signals give out.
 #[derive(Debug, Default)]
-pub struct Smoother {
-    state: Vec<Spectrum>,
-}
+pub struct TrackLevels(Vec<(TrackId, f64)>);
 
-impl Smoother {
-    /// Source `k`'s spectrum this frame, smoothed.
-    pub fn step(&mut self, k: usize, s: &Spectrum, smooth: f64, dt: f64) -> Spectrum {
-        if self.state.len() <= k {
-            self.state.resize(k + 1, SILENT);
-        }
-        let st = &mut self.state[k];
-        for (a, b) in st.iter_mut().zip(s) {
-            *a = smoothed(f64::from(*a), f64::from(*b), smooth, dt) as f32;
-        }
-        *st
+impl TrackLevels {
+    /// `dt` seconds on, with the tracks hearing `s`.
+    pub fn step(&mut self, tracks: &Tracks, s: &Spectrum, dt: f64) {
+        self.0 = tracks
+            .list()
+            .into_iter()
+            .map(|(id, _, t)| (id, smoothed(self.get(id), tracks.level(id, s), t.smooth, dt)))
+            .collect();
+    }
+
+    /// 0 for a track it hasn't seen yet.
+    pub fn get(&self, id: TrackId) -> f64 {
+        self.0.iter().find(|l| l.0 == id).map_or(0.0, |l| l.1)
     }
 }
 
@@ -523,6 +533,7 @@ mod tests {
             centre: 0.5,
             width: 0.4,
             gain: 1.0,
+            smooth: 0.0,
         };
         assert_eq!((t.weight(0.59), t.weight(0.71)), (1.0, 0.0));
         assert!((t.weight(0.65) - 0.5).abs() < 1e-9);
@@ -557,12 +568,13 @@ mod tests {
         s[16] = 0.3;
         assert!((tr.level(id, &s) - 0.6).abs() < 1e-6, "its gain");
         tr.mid.gain = 0.5;
+        tr.get_mut(b2).unwrap().smooth = 0.25;
         assert!((tr.level(TrackId::Mid, &s) - 0.15).abs() < 1e-6, "each its own");
         // Saved; files with only the three tracks and no gains load too.
         let back: Tracks = serde_json::from_value(serde_json::to_value(&*tr).unwrap()).unwrap();
         assert_eq!(&back, tr);
         let old: Tracks = serde_json::from_str(r#"{"low":{"centre":0.1,"width":0.2}}"#).unwrap();
-        assert_eq!((old.low.gain, old.custom.len()), (1.0, 0));
+        assert_eq!((old.low.gain, old.low.smooth, old.custom.len()), (1.0, 0.0, 0));
 
         // Removed: a follower keeps the band and the gain, a link goes.
         c.layers[0].master.follow_signal(sig);
@@ -582,9 +594,12 @@ mod tests {
         assert!((c.layers[0].master.normalized() - 0.6).abs() < 1e-6);
         let n = n.into_list();
         assert_eq!(n, [(id, pid)]);
+        c.layers[0].master.drive.as_mut().unwrap().fft.smooth = 0.3;
+        c.fft_tracks.as_mut().unwrap().get_mut(id).unwrap().smooth = 0.4;
         c.remove_fft_track(id, &n);
         let f = c.layers[0].master.drive.as_ref().unwrap().fft;
         assert_eq!((f.track, f.gain), (None, 2.0));
+        assert!((f.smooth - 0.5).abs() < 1e-9, "both smooths");
         assert!((f.lo - 0.44).abs() < 1e-9 && (f.hi - 0.6).abs() < 1e-9);
         assert!(c.signal_links.is_empty());
         assert_eq!(c.signals.id_by_name("band_1"), None);
@@ -608,12 +623,17 @@ mod tests {
         // The frame rate doesn't change it.
         let two = smoothed(smoothed(0.0, 1.0, 0.5, 0.05), 1.0, 0.5, 0.05);
         assert!((two - up).abs() < 1e-9);
-        let mut sm = Smoother::default();
+        // Every track its own.
+        let mut tr = Tracks::default();
+        tr.low.smooth = 0.5;
         let loud = [1.0; BANDS];
-        assert_eq!(sm.step(3, &loud, 0.0, 0.1), loud, "off");
-        let v = sm.step(3, &SILENT, 0.5, 0.1)[0];
-        assert!((f64::from(v) - down).abs() < 1e-6);
-        assert_eq!(sm.step(0, &SILENT, 0.5, 0.1), SILENT, "sources apart");
+        let mut l = TrackLevels::default();
+        l.step(&tr, &loud, 0.1);
+        assert!((l.get(TrackId::Low) - up).abs() < 1e-6);
+        assert_eq!((l.get(TrackId::Mid), l.get(TrackId::Custom(5))), (1.0, 0.0));
+        l.step(&tr, &SILENT, 0.0);
+        assert!((l.get(TrackId::Low) - up).abs() < 1e-6, "no time passed");
+        assert_eq!(l.get(TrackId::Mid), 0.0);
     }
 
     #[test]

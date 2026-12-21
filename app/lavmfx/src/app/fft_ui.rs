@@ -6,6 +6,7 @@ use eframe::egui::{self, Color32, RichText, pos2, vec2};
 use std::sync::Arc;
 
 use lavmfx_core::fft::{self, Spectrum, Track, TrackId, Tracks};
+use lavmfx_core::signal::{Signals, fft_id};
 
 use super::{prefs, theme};
 
@@ -20,7 +21,23 @@ const AXIS_LABEL_GAP: f32 = 26.0;
 /// Spectrum bars in `rect`; bands below `thr` (the global threshold) are dim.
 pub fn spectrum(ui: &egui::Ui, rect: egui::Rect, s: &Spectrum, thr: f64) {
     ui.painter_at(rect).rect_filled(rect, 2.0, theme::cur().field);
+    columns(&ui.painter_at(rect), rect);
     bars(ui, rect, s, thr);
+}
+
+/// The bands as faint columns, full height, for the bars to rise in. Left out
+/// where they'd be too thin to tell apart (the toolbar's meter).
+pub fn columns(painter: &egui::Painter, rect: egui::Rect) {
+    let w = rect.width() / fft::BANDS as f32;
+    if w < 4.0 {
+        return;
+    }
+    let col = theme::cur().accent.gamma_multiply(0.12);
+    for i in 0..fft::BANDS {
+        let x = rect.left() + i as f32 * w;
+        let column = egui::Rect::from_x_y_ranges(x + 0.5..=x + w - 0.5, rect.top() + 1.0..=rect.bottom() - 1.0);
+        painter.rect_filled(column, 0.0, col);
+    }
 }
 
 /// The bars and threshold line of [`spectrum`], without its background.
@@ -162,7 +179,7 @@ fn grabbed(tracks: &Tracks, x: f64) -> TrackId {
 /// The spectrum with the tracks on it, `height` high: drag a
 /// track left / right to tune it, up / down to make it wider / narrower
 /// (Shift: fine), double-click or right-click it to reset it.
-pub fn track_editor(ui: &mut egui::Ui, height: f32, s: &Spectrum, thr: f64, tracks: &mut Tracks) {
+pub fn track_editor(ui: &mut egui::Ui, height: f32, s: &Spectrum, thr: f64, tracks: &mut Tracks, bus: &Signals) {
     let pal = theme::cur();
     let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), height), egui::Sense::click_and_drag());
     let x_at = |p: egui::Pos2| f64::from((p.x - rect.left()) / rect.width().max(1.0)).clamp(0.0, 1.0);
@@ -191,18 +208,23 @@ pub fn track_editor(ui: &mut egui::Ui, height: f32, s: &Spectrum, thr: f64, trac
             );
         } else if r.double_clicked() || r.secondary_clicked() {
             // Low, Mid and High: back to their place; one of the user's own:
-            // its first width. The gain has its own slider.
+            // its first width. Gain and Smooth have their own sliders.
             let to = Tracks::default().get(p).copied().unwrap_or(Track {
                 width: Tracks::NEW_WIDTH,
                 ..*t
             });
-            *t = Track { gain: t.gain, ..to };
+            *t = Track {
+                gain: t.gain,
+                smooth: t.smooth,
+                ..to
+            };
         }
         ui.ctx().set_cursor_icon(egui::CursorIcon::Move);
     }
 
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, 2.0, pal.field);
+    columns(&painter, rect);
     for (p, _, t) in tracks.list() {
         let on = hot == Some(p);
         let tone = if on { 0.34 } else { 0.16 };
@@ -213,12 +235,11 @@ pub fn track_editor(ui: &mut egui::Ui, height: f32, s: &Spectrum, thr: f64, trac
     // Each track's level (what a parameter following it reads) as a line
     // across its middle half, like the output line under a parameter, and
     // its name on top.
-    let gated = fft::gate_spectrum(s, thr);
     let mut names: Vec<egui::Rect> = Vec::new();
     for (p, name, t) in tracks.list() {
         let x = |v: f64| rect.left() + v.clamp(0.0, 1.0) as f32 * rect.width();
         let (a, b) = (x(t.centre - t.width / 4.0), x(t.centre + t.width / 4.0));
-        let y = rect.bottom() - 1.0 - tracks.level(p, &gated) as f32 * (rect.height() - 2.0);
+        let y = rect.bottom() - 1.0 - bus.output(fft_id(p)).unwrap_or(0.0) as f32 * (rect.height() - 2.0);
         painter.line_segment([pos2(a, y), pos2(b, y)], egui::Stroke::new(2.0, pal.text_strong));
         let g = painter.layout_no_wrap(name.into(), egui::FontId::proportional(12.0), pal.text_strong);
         let half = g.size().x / 2.0 + 3.0;
@@ -262,20 +283,34 @@ pub enum TrackEdit {
     Remove(TrackId),
 }
 
-/// A row per track: its ≡ to drag onto parameters, name (the user's own:
-/// double-click renames), level now, gain, and how many controls follow it;
-/// then "+ Track".
+/// "+ Track", then a row per track: its ≡ to drag onto parameters, name (the
+/// user's own: double-click renames), level now, gain, smooth, and how many
+/// controls follow it.
 pub fn track_rows(
     ui: &mut egui::Ui,
     tracks: &mut Tracks,
-    bus: &lavmfx_core::signal::Signals,
+    bus: &Signals,
     used: impl Fn(TrackId) -> usize,
 ) -> Option<TrackEdit> {
     let pal = theme::pal(ui);
     let mut edit = None;
+    let room = tracks.custom.len() < Tracks::MAX_CUSTOM;
+    let add = ui.horizontal(|ui| {
+        ui.set_min_height(ROW_H);
+        ui.add_enabled(room, egui::Button::new(RichText::new("+ Track").small()))
+            .on_hover_text("Add a track of your own, e.g. for the kick or the voice: drag it on the spectrum")
+            .on_disabled_hover_text(format!("{} is the most", Tracks::MAX_CUSTOM))
+            .clicked()
+    });
+    if add.inner {
+        edit = Some(TrackEdit::Add);
+    }
+    // The names over the sliders go in once the rows show where those are.
+    let head = add.response.rect;
+    let mut columns = None;
     let ids: Vec<(TrackId, String)> = tracks.list().iter().map(|t| (t.0, t.1.to_owned())).collect();
     for (id, name) in ids {
-        let signal = lavmfx_core::signal::fft_id(id);
+        let signal = fft_id(id);
         let users = used(id);
         ui.horizontal(|ui| {
             ui.set_min_height(ROW_H);
@@ -302,14 +337,21 @@ pub fn track_rows(
                 let label = egui::Label::new(RichText::new(&name).strong()).selectable(false);
                 super::signals_ui::left_cell(ui, NAME_W, label);
             }
-            // What's right of the level: gain, users, ×.
-            const GAIN_W: f32 = 64.0;
-            const VALUE_W: f32 = 48.0;
-            let room = (ui.available_width() - GAIN_W - VALUE_W - 2.0 * 16.0 - 4.0 * 4.0).max(24.0);
-            super::signals_ui::meter(ui, bus.output(signal).unwrap_or(0.0), false, room);
+            // What's right of the name: level, gain, smooth, users, ×.
+            const GAIN_W: f32 = 48.0;
+            const SMOOTH_W: f32 = 58.0;
+            let room = ui.available_width() - GAIN_W - SMOOTH_W - 2.0 * 16.0 - 7.0 * 4.0;
+            // A narrow panel leaves the level to the line on the spectrum.
+            let slider_w = if room >= 3.0 * 40.0 {
+                let w = (room / 3.0).min(110.0);
+                super::signals_ui::meter(ui, bus.output(signal).unwrap_or(0.0), false, room - 2.0 * w);
+                w
+            } else {
+                (room / 2.0).max(24.0)
+            };
             if let Some(t) = tracks.get_mut(id) {
-                ui.spacing_mut().slider_width = GAIN_W;
-                ui.spacing_mut().interact_size.x = VALUE_W;
+                ui.spacing_mut().slider_width = slider_w;
+                ui.spacing_mut().interact_size.x = GAIN_W;
                 let slider = egui::Slider::new(&mut t.gain, 0.0..=fft::GAIN_MAX)
                     .custom_formatter(|v, _| format!("{v:.2}×"))
                     .custom_parser(number);
@@ -317,8 +359,20 @@ pub fn track_rows(
                     "Gain of {name}, for everything that follows it (each parameter's own Gain comes on top)\n\
                      Right-click: reset"
                 );
-                if ui.add(slider).on_hover_text(hover).secondary_clicked() {
+                let r = ui.add(slider).on_hover_text(hover);
+                let gain_x = r.rect.left();
+                if r.secondary_clicked() {
                     t.gain = 1.0;
+                }
+                ui.spacing_mut().interact_size.x = SMOOTH_W;
+                let hover = format!(
+                    "Smooth of {name}: evens out its level, up and down alike, for everything that follows it \
+                     (each parameter's own Smooth comes on top)\nRight-click: off"
+                );
+                let r = ui.add(Setting::Smooth.slider(&mut t.smooth)).on_hover_text(hover);
+                columns = Some((gain_x, r.rect.left()));
+                if r.secondary_clicked() {
+                    t.smooth = 0.0;
                 }
             }
             let n = if users > 0 { users.to_string() } else { String::new() };
@@ -338,14 +392,13 @@ pub fn track_rows(
             }
         });
     }
-    let room = tracks.custom.len() < Tracks::MAX_CUSTOM;
-    if ui
-        .add_enabled(room, egui::Button::new(RichText::new("+ Track").small()))
-        .on_hover_text("Add a track of your own, e.g. for the kick or the voice: drag it on the spectrum")
-        .on_disabled_hover_text(format!("{} is the most", Tracks::MAX_CUSTOM))
-        .clicked()
-    {
-        edit = Some(TrackEdit::Add);
+    if let Some((gain, smooth)) = columns {
+        for (x, text) in [(gain, "Gain"), (smooth, "Smooth")] {
+            let font = egui::TextStyle::Small.resolve(ui.style());
+            let at = pos2(x, head.center().y);
+            ui.painter()
+                .text(at, egui::Align2::LEFT_CENTER, text, font, pal.text_weak);
+        }
     }
     edit
 }
@@ -391,7 +444,7 @@ impl Setting {
 }
 
 /// The FFT input settings as rows: input device, channel, gain, threshold,
-/// and with `tuning` smooth and fan noise. True when Refresh was clicked.
+/// and with `tuning` fan noise. True when Refresh was clicked.
 pub fn settings(
     ui: &mut egui::Ui,
     salt: &str,
@@ -462,15 +515,6 @@ pub fn settings(
             }
             row(
                 ui,
-                "Smooth",
-                &mut a.fft_smooth,
-                0.0,
-                Setting::Smooth,
-                "Evens out every FFT spectrum, up and down alike (a parameter's Fall only slows the way down); \
-                 its own Smooth adds to it",
-            );
-            row(
-                ui,
                 "Fan noise",
                 &mut a.fan_noise,
                 0.0,
@@ -497,6 +541,7 @@ mod tests {
             centre: 0.5,
             width: 0.06,
             gain: 1.0,
+            smooth: 0.0,
         };
         t.high.width = 1.2;
         assert_eq!(grabbed(&t, 0.6), TrackId::High);
@@ -535,7 +580,9 @@ mod tests {
                 events,
                 ..Default::default()
             };
-            let mut out = ctx.run_ui(input, |ui| track_editor(ui, 150.0, &fft::SILENT, 0.0, tracks));
+            let mut out = ctx.run_ui(input, |ui| {
+                track_editor(ui, 150.0, &fft::SILENT, 0.0, tracks, &Signals::default())
+            });
             out.textures_delta.clear();
         };
         let (a, b) = (pos2(60.0, 100.0), pos2(140.0, 80.0));

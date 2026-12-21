@@ -2198,6 +2198,7 @@ fn fft_controls(ui: &mut egui::Ui, d: &mut lavmfx_core::drive::Drive, pid: lavmf
         let (rect, strip) = ui.allocate_exact_size(vec2(w, 34.0), egui::Sense::hover());
         let painter = ui.painter_at(rect.expand(1.0));
         painter.rect_filled(rect, 2.0, pal.field);
+        super::fft_ui::columns(&painter, rect);
         let x_of = |t: f64| rect.left() + t.clamp(0.0, 1.0) as f32 * rect.width();
         let (lo, hi) = d.fft.range(&tracks);
         let band = egui::Rect::from_x_y_ranges(x_of(lo)..=x_of(hi).max(x_of(lo) + 2.0), rect.y_range());
@@ -2316,7 +2317,7 @@ fn fft_controls(ui: &mut egui::Ui, d: &mut lavmfx_core::drive::Drive, pid: lavmf
     });
     value_knob(ui, "Gain", &mut d.fft.gain, (0.0, GAIN_MAX), 1.0).on_hover_text(format!("Gain {:.2}×", d.fft.gain));
     value_knob(ui, "Smooth", &mut d.fft.smooth, (0.0, fft::SMOOTH_UI_MAX), 0.0).on_hover_text(format!(
-        "Smooth: {:.3} s, evens out the level up and down alike (soft, no jumps); 0 = off",
+        "Smooth: {:.3} s, evens out the level up and down alike (soft, no jumps), on top of its track's; 0 = off",
         fft::smooth_time(d.fft.smooth)
     ));
     value_knob(ui, "Fall", &mut d.fft.fall, (0.0, 1.0), 0.3).on_hover_text(format!(

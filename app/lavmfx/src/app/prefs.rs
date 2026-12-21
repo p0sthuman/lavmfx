@@ -83,10 +83,6 @@ pub struct Audio {
     /// Global FFT threshold 0..0.95 of the meter (all FFT sources; each
     /// drive's own Thresh comes after it).
     pub fft_threshold: f64,
-    /// Global FFT smoothing 0 (off) … 1 (all FFT sources, before the
-    /// threshold; each drive's own Smooth comes after it).
-    pub fft_smooth: f64,
-    /// The Low / Mid / High tracks FFT drives follow.
     /// Where the tracks were kept before compositions had their own: only
     /// read, to fill in those of a composition saved back then.
     pub fft_tracks: lavmfx_core::fft::Tracks,
@@ -138,7 +134,6 @@ impl Default for Audio {
             buffer_size: 480,
             fft_gain: 1.0,
             fft_threshold: 0.0,
-            fft_smooth: 0.0,
             fft_tracks: Default::default(),
             fan_noise: 0.0,
             fft_input: 0,
@@ -1716,7 +1711,7 @@ fn audio_page(ui: &mut egui::Ui, view: &mut AudioPage, a: &mut Audio) {
     ui.ctx().request_repaint();
     if ui
         .button("Tune in the External FFT panel")
-        .on_hover_text("Low, Mid and High, Smooth and Fan noise; drag a track onto a parameter from there")
+        .on_hover_text("Low, Mid, High and tracks of your own, and Fan noise; drag a track onto a parameter from there")
         .clicked()
     {
         view.tune = true;

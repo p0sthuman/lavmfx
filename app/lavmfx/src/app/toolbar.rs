@@ -11,7 +11,7 @@ use super::{LavmfxApp, dock, theme, widgets};
 /// Toolbar button height.
 const H: f32 = 26.0;
 /// External FFT panel: height of the settings and the status line.
-const SETTINGS_H: f32 = 190.0;
+const SETTINGS_H: f32 = 166.0;
 
 fn gain_to_knob(g: f64) -> f64 {
     ((g.max(GAIN_MIN) / GAIN_MIN).ln() / (GAIN_MAX / GAIN_MIN).ln()).clamp(0.0, 1.0)
@@ -308,7 +308,7 @@ impl LavmfxApp {
         let rows = fft_ui::rows_height(ui, tracks.list().len());
         let h = (ui.available_height() - fft_ui::AXIS_H - rows - 3.0 * gap - SETTINGS_H).max(90.0);
         let thr = self.prefs.audio.fft_threshold;
-        fft_ui::track_editor(ui, h, &self.fft_external, thr, &mut tracks);
+        fft_ui::track_editor(ui, h, &self.fft_external, thr, &mut tracks, &self.comp.signals);
         fft_ui::axis(ui);
         let edit = fft_ui::track_rows(ui, &mut tracks, &self.comp.signals, |t| self.fft_users(t));
         if self.comp.fft_tracks.as_ref() != Some(&tracks) {

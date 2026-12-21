@@ -241,11 +241,11 @@ pub struct LavmfxApp {
     preview_opening: Option<Opening>,
     /// Composition-time step of the last tick (for the preview).
     last_dt: f64,
-    /// The audio input's spectrum this frame after the global Smooth (not
-    /// the threshold), mixed and per channel.
+    /// The audio input's spectrum this frame (before the threshold), mixed and per channel.
     fft_external: lavmfx_core::fft::Spectrum,
     fft_channels: lavmfx_core::fft::ChannelSpectra,
-    fft_smoother: lavmfx_core::fft::Smoother,
+    /// The FFT tracks' levels, each through its Smooth.
+    fft_levels: lavmfx_core::fft::TrackLevels,
     /// The parameters that followed an FFT track last frame.
     fft_followers: Vec<(lavmfx_core::fft::TrackId, lavmfx_core::Id)>,
     /// The External FFT panel is in front in its panel group.
@@ -538,7 +538,7 @@ impl LavmfxApp {
             last_dt: 0.0,
             fft_external: lavmfx_core::fft::SILENT,
             fft_channels: [lavmfx_core::fft::SILENT; lavmfx_core::fft::MAX_CHANNELS],
-            fft_smoother: Default::default(),
+            fft_levels: Default::default(),
             fft_followers: Vec::new(),
             fft_panel_shown: false,
             layer_rows: Vec::new(),
@@ -1063,7 +1063,7 @@ impl LavmfxApp {
                                 && let Some(c) = app.comp.fft_tracks.as_mut().and_then(|t| t.custom.first_mut())
                             {
                                 c.name = "Kick".into();
-                                (c.track.centre, c.track.gain) = (0.15, 1.2);
+                                (c.track.centre, c.track.gain, c.track.smooth) = (0.15, 1.2, 0.25);
                                 app.comp.speed.follow_signal(fft_id(kick));
                             }
                             if let Some(d) = app.comp.master.drive.as_mut() {
@@ -5856,20 +5856,12 @@ impl eframe::App for LavmfxApp {
         if std::mem::take(&mut self.prefs_win.audio.retry) {
             self.audio.retry();
         }
-        // Global FFT smoothing and threshold first; each drive's own come after.
-        use lavmfx_core::fft::MAX_CHANNELS;
-        let (thr, smooth, dt) = (
-            self.prefs.audio.fft_threshold,
-            self.prefs.audio.fft_smooth,
-            self.last_dt,
-        );
-        let sm = &mut self.fft_smoother;
-        self.fft_external = sm.step(0, &self.audio.external(), smooth, dt);
-        self.fft_channels = std::array::from_fn(|ch| sm.step(1 + ch, &self.audio.external_channel(ch), smooth, dt));
-        let fft_composition = sm.step(1 + MAX_CHANNELS, &self.audio.composition(), smooth, dt);
-        let fft_layers: Vec<_> = (self.audio.layers(self.comp.layers.len()).iter().enumerate())
-            .map(|(k, s)| sm.step(2 + MAX_CHANNELS + k, s, smooth, dt))
-            .collect();
+        // Global FFT threshold first; each drive's own comes after.
+        let thr = self.prefs.audio.fft_threshold;
+        self.fft_external = self.audio.external();
+        self.fft_channels = std::array::from_fn(|ch| self.audio.external_channel(ch));
+        let fft_composition = self.audio.composition();
+        let fft_layers = self.audio.layers(self.comp.layers.len());
         widgets::set_fft_channels(self.audio.external_channels());
         self.tick_beat();
         let gate = |s: &lavmfx_core::fft::Spectrum| lavmfx_core::fft::gate_spectrum(s, thr);
@@ -5881,7 +5873,8 @@ impl eframe::App for LavmfxApp {
         self.sync_layer_toggles();
         let external = gate(&self.fft_external);
         let tracks = self.comp.fft_tracks.get_or_insert_default();
-        self.comp.signals.set_fft(tracks, &external);
+        self.fft_levels.step(tracks, &external, self.last_wall_dt);
+        self.comp.signals.set_fft(tracks, &self.fft_levels);
         self.signal_frame = self.comp.signals.step(&lavmfx_core::signal::SignalCtx {
             dt: self.last_dt,
             beats: self.clock.beats(),
@@ -5897,6 +5890,7 @@ impl eframe::App for LavmfxApp {
         let followers = lavmfx_core::fft::Followers::default();
         self.comp.drive(&lavmfx_core::drive::DriveFrame {
             dt: self.last_dt,
+            wall_dt: Some(self.last_wall_dt),
             beats: self.clock.beats(),
             transitions,
             external,

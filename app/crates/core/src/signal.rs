@@ -54,7 +54,7 @@ use serde::{Deserialize, Serialize};
 use self::expr::{Env, ExprError, Program};
 
 use crate::control::{norm, skip_runtime};
-use crate::fft::{Spectrum, TrackId, Tracks};
+use crate::fft::{TrackId, TrackLevels, Tracks};
 use crate::id::{Id, IdGen};
 use crate::param::RangeParam;
 
@@ -84,19 +84,19 @@ struct FftLevels(Vec<FftSignal>);
 
 impl Default for FftLevels {
     fn default() -> Self {
-        Self::new(&Tracks::default(), &crate::fft::SILENT)
+        Self::new(&Tracks::default(), &TrackLevels::default())
     }
 }
 
 impl FftLevels {
-    fn new(tracks: &Tracks, s: &Spectrum) -> Self {
+    fn new(tracks: &Tracks, levels: &TrackLevels) -> Self {
         let signal = |(t, name, _): (TrackId, &str, _)| FftSignal {
             id: fft_id(t),
             name: match t {
                 TrackId::Custom(_) => name.to_owned(),
                 _ => format!("FFT {name}"),
             },
-            out: tracks.level(t, s),
+            out: levels.get(t),
         };
         Self(tracks.list().into_iter().map(signal).collect())
     }
@@ -413,10 +413,10 @@ impl Signals {
         self.nodes.iter_mut().find(|n| n.id == id)
     }
 
-    /// The FFT tracks and what they hear in `s`, before
+    /// The FFT tracks and their levels now, before
     /// [`step`](Self::step) each frame.
-    pub fn set_fft(&mut self, tracks: &Tracks, s: &Spectrum) {
-        self.fft = FftLevels::new(tracks, s);
+    pub fn set_fft(&mut self, tracks: &Tracks, levels: &TrackLevels) {
+        self.fft = FftLevels::new(tracks, levels);
     }
 
     /// The node called `name` (case, spaces and `_` ignored).
@@ -1430,7 +1430,9 @@ mod tests {
         let before = c.signals.clone();
         let mut heard = crate::fft::SILENT;
         (heard[3], heard[30]) = (0.25, 0.75);
-        c.signals.set_fft(&Tracks::default(), &heard);
+        let mut levels = TrackLevels::default();
+        levels.step(&Tracks::default(), &heard, 0.0);
+        c.signals.set_fft(&Tracks::default(), &levels);
         assert_eq!(c.signals, before, "a level isn't an edit");
         let fr = c.signals.step(&SignalCtx::default());
         assert_eq!((fr.get(high), fr.get(f)), (Some(0.75), Some(0.5)));
