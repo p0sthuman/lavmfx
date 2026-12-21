@@ -49,6 +49,8 @@ pub enum Tab {
     /// Media Bin n of the composition (by index: layouts are kept apart from
     /// compositions). Not in [`Tab::ALL`]: View › Panels lists the bins.
     Bin(u8),
+    /// A control panel view (0: the Control Panel, then Control Panel 2…).
+    Surface(u8),
     /// Another preview monitor (n = 0 is "Preview Monitor 2"); each shows
     /// what its picker says ([`PreviewSource`]). Not in [`Tab::ALL`].
     PreviewMore(u8),
@@ -145,6 +147,16 @@ impl Tab {
             Tab::ControlMonitor => "Control Monitor",
             Tab::SignalEditor => "Signal Editor",
             Tab::Bin(_) => "Media Bin",
+            Tab::Surface(n) => match n {
+                0 => "Control Panel",
+                1 => "Control Panel 2",
+                2 => "Control Panel 3",
+                3 => "Control Panel 4",
+                4 => "Control Panel 5",
+                5 => "Control Panel 6",
+                6 => "Control Panel 7",
+                _ => "Control Panel 8",
+            },
             Tab::PreviewMore(n) => match n {
                 0 => "Preview Monitor 2",
                 1 => "Preview Monitor 3",
@@ -511,6 +523,37 @@ pub fn open_bin_tab(dock: &mut DockState<Tab>, n: u8) {
     focus_tab(dock, tab);
 }
 
+/// Bring the Control Panel to the front. One that isn't open gets a column
+/// right of the clip grid (with the Media Bin, if that's there), so both are
+/// in reach while playing.
+pub fn open_surface_tab(dock: &mut DockState<Tab>) {
+    let tab = Tab::Surface(0);
+    if !is_open(dock, tab) {
+        let bin = dock
+            .iter_all_tabs()
+            .find(|(_, t)| matches!(t, Tab::Bin(_)))
+            .map(|(p, _)| p);
+        match (bin, dock.find_tab(&Tab::Clips)) {
+            (Some(p), _) => dock[p.surface][p.node].append_tab(tab),
+            (None, Some(p)) if p.surface == egui_dock::SurfaceIndex::main() => {
+                dock.main_surface_mut().split_right(p.node, 0.6, vec![tab]);
+            }
+            _ => toggle_tab(dock, tab),
+        }
+    }
+    focus_tab(dock, tab);
+}
+
+/// Open another Control Panel tab beside an open one. None when all are open.
+pub fn open_new_surface(dock: &mut DockState<Tab>) -> Option<Tab> {
+    if !is_open(dock, Tab::Surface(0)) {
+        open_surface_tab(dock);
+        return Some(Tab::Surface(0));
+    }
+    let more = |n: u8| Tab::Surface(n + 1);
+    open_new_panel(dock, more, |t| matches!(t, Tab::Surface(_)), Tab::Clips)
+}
+
 /// Open a new preview monitor (the first free number) next to an open
 /// one, else beside the composition monitor. None when all are open.
 pub fn open_new_preview(dock: &mut DockState<Tab>) -> Option<Tab> {
@@ -751,6 +794,7 @@ impl TabViewer for Viewer<'_> {
             Tab::ControlMonitor => self.app.control_monitor_panel(ui),
             Tab::SignalEditor => self.app.signal_editor_panel(ui),
             Tab::Bin(n) => self.app.bin_panel(ui, usize::from(*n)),
+            Tab::Surface(n) => self.app.surface_panel(ui, *n),
             // Also shows a Media Bin clip, and takes effects dropped on it.
             Tab::Clip => self.app.clip_tab(ui, rect),
         }
@@ -780,6 +824,7 @@ impl TabViewer for Viewer<'_> {
             Tab::ControlMonitor => "tab: control monitor",
             Tab::SignalEditor => "tab: signal editor",
             Tab::Bin(_) => "tab: bin",
+            Tab::Surface(_) => "tab: control panel",
             Tab::PreviewMore(_) => "tab: preview",
             Tab::LayerMore(_) => "tab: layer",
             Tab::GroupMore(_) => "tab: group",
@@ -814,7 +859,8 @@ impl TabViewer for Viewer<'_> {
             | Tab::Effects
             | Tab::Sources
             | Tab::Slices
-            | Tab::Bin(_) => [false, false],
+            | Tab::Bin(_)
+            | Tab::Surface(_) => [false, false],
             _ => [false, true],
         }
     }
@@ -884,6 +930,21 @@ mod tests {
             let json = to_json(&d, ViewOptions::default());
             let back: LayoutFile = serde_json::from_str(&json).unwrap();
             assert_eq!(to_json(&back.dock, back.view), json);
+        }
+    }
+
+    #[test]
+    fn control_panels_open_beside_the_grid_and_each_other() {
+        for name in PRESETS {
+            let mut d = preset(name);
+            assert_eq!(open_new_surface(&mut d), Some(Tab::Surface(0)));
+            assert!(is_visible(&d, Tab::Surface(0)) && is_visible(&d, Tab::Clips), "{name}");
+            for n in 1..=MORE_PREVIEWS {
+                assert_eq!(open_new_surface(&mut d), Some(Tab::Surface(n)));
+            }
+            assert_eq!(open_new_surface(&mut d), None);
+            let back: LayoutFile = serde_json::from_str(&to_json(&d, ViewOptions::default())).unwrap();
+            assert!(is_open(&back.dock, Tab::Surface(3)));
         }
     }
 

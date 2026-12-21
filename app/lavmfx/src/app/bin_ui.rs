@@ -264,7 +264,7 @@ pub(super) fn source_badge(src: &lavmfx_core::sources::ClipSource) -> &'static s
 }
 
 /// One line of text cut to `width` with "…".
-fn fit(
+pub(super) fn fit(
     painter: &egui::Painter,
     text: &str,
     size: f32,

@@ -1172,6 +1172,12 @@ fn page(
                  controllers that support it list every address with its type and range. With \
                  the announcement on they find this app by themselves on the local network.",
             );
+            note(
+                ui,
+                "Your control panels are a web page at http://this-computer:port/panels, for a phone or \
+                 tablet on the same network. Listen Address 0.0.0.0 lets other devices in, 127.0.0.1 only \
+                 this computer.",
+            );
         }
     }
 }
