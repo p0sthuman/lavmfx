@@ -56,7 +56,8 @@ Status words used below:
   clip of the page on the same layer once a clip has played its Loops
   (a layer's own Autopilot works on bin clips too). Removed clips leave empty slots, so pads mapped to
   slots (MIDI, keys, OSC, REST, MCP) stay on the same clips, with LED
-  feedback. The bar's layer, voice, trigger, autopilot, < > ? ×, Auto-eject and Preload
+  feedback. A bin plays on the selected layer, or is
+  fixed to one. The bar's layer, trigger, autopilot, < > ? ×, Auto-eject and Preload
   take MIDI / key learn, OSC, and signals: drop a signal on < > ? and each
   rise presses it; on a switch or list its value sets it. Drag clips
   between the bin, the grid and layer headers. *new*
