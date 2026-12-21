@@ -425,8 +425,8 @@ fn tools() -> Vec<Tool> {
         Tool {
             name: "get_signals",
             title: "Signals",
-            description: "The signal bus: named values, formulas, LFOs, step sequencers and gesture loopers that \
-                parameters can follow. Each has a name, type (value, formula, lfo, sequencer or looper), its value (0..1) or formula, \
+            description: "The signal bus: named values, formulas, LFOs, step sequencers, gesture loopers and control panels that \
+                parameters can follow. Each has a name, type (value, formula, lfo, sequencer, looper or panel), its value (0..1) or formula, \
                 this frame's output 'out', an 'error' when a formula can't run (it outputs 0), and for values, \
                 LFOs and sequencers the control address (set_parameter works on a value's address, an LFO's \
                 <address>/length, /phase, /width and a sequencer's <address>/length, /position; trigger \
@@ -438,7 +438,9 @@ fn tools() -> Vec<Tool> {
                 address), input (own fader), bars (0 = until the next press), quantise, state (Stopped, \
                 Recording, Playing, Overdub, Replace), waiting {action, at_beat} while a press waits for its \
                 line, and length_beats; their presses are <address>/record, /play, /playonce, /overdub, \
-                /replace, /stop (trigger) and the fader <address>/input.",
+                /replace, /stop (trigger) and the fader <address>/input. Panels list cols, rows and controls {name, \
+                kind, at, size, address (set_parameter works on it; pads: <address>/x, /y; multi-sliders: \
+                <address>/sliders/<n>), value(s), expression, signals: the signals it gives with their out}.",
             read_only: true,
             schema: no_args,
         },
@@ -446,10 +448,17 @@ fn tools() -> Vec<Tool> {
             name: "edit_signals",
             title: "Edit signals and bind them to parameters",
             description: "Edit the signal bus (undoable). Signals are named by name (case, spaces and _ ignored).\n\
-                add {type: value | formula | lfo | sequencer | looper, name?, value? (0..1), formula?, LFO keys?, \
+                add {type: value | formula | lfo | sequencer | looper | panel, name?, value? (0..1), formula?, LFO keys?, \
                 sequencer keys?, looper keys?} → {name} (a sequencer starts with one number track);\n\
                 add {type: track, sequencer, kind? (number, bool, index, colour), name?, track keys?} → {name};\n\
-                remove {name} (a track too); set {name, value? | formula?, rename?, LFO, sequencer, track or \
+                add {type: control, panel, kind? (slider, button, toggle, xy pad, colour, multi slider), name?, \
+                control keys?} → {name}: a control on a panel; it is a signal (a pad gives '<name> x' and \
+                '<name> y', a multi-slider '<name> s1'…); a panel's own keys are cols, rows (grid cells);\n\
+                control keys: value (slider, toggle), x, y (pad), values (multi-slider), colour (\"#rrggbb\"), \
+                sliders (2..32), at [column, row] from 0, size [columns, rows], expression ($VAL is the \
+                hand-set value, other signals by name; \"\" removes it);\n\
+                export {name} → {panel}: a control panel as a file; import {panel} → {name};\n\
+                remove {name} (a track or control too); set {name, value? | formula?, rename?, LFO, sequencer, track, control or \
                 looper keys?};\n\
                 looper keys: source (\"input\": its own fader; a signal name; a parameter address starting with \
                 /), bars (take length, 0..64; 0 = until the next press), quantise (off, beat, bar: starts and \
@@ -481,8 +490,9 @@ fn tools() -> Vec<Tool> {
             read_only: false,
             schema: || {
                 let mut j = json!({ "type": "object", "required": ["action"], "properties": {
-                    "action": { "type": "string", "enum": ["add", "remove", "set", "bind", "unbind"] },
-                    "type": { "type": "string", "enum": ["value", "formula", "lfo", "sequencer", "track", "looper"] },
+                    "action": { "type": "string", "enum": ["add", "remove", "set", "bind", "unbind", "export", "import"] },
+                    "type": { "type": "string", "enum": ["value", "formula", "lfo", "sequencer", "track", "looper",
+                        "panel", "control"] },
                     "sequencer": { "type": "string" },
                     "advance": { "type": "string", "enum": ["beats", "seconds", "position", "manual"] },
                     "direction": { "type": "string", "enum": ["forward", "backward", "ping-pong", "random"] },
@@ -491,7 +501,8 @@ fn tools() -> Vec<Tool> {
                     "skip": { "type": "array", "items": { "type": "integer", "minimum": 1 } },
                     "next": { "type": "boolean" },
                     "prev": { "type": "boolean" },
-                    "kind": { "type": "string", "enum": ["number", "bool", "index", "colour"] },
+                    "kind": { "type": "string", "enum": ["number", "bool", "index", "colour",
+                        "slider", "button", "toggle", "xy pad", "multi slider"] },
                     "glide": { "type": "string", "enum": ["hold", "linear", "smooth", "ease in", "ease out"] },
                     "count": { "type": "integer", "minimum": 2, "maximum": 64 },
                     "gate": { "type": "number", "minimum": 0, "maximum": 1 },
@@ -514,6 +525,28 @@ fn tools() -> Vec<Tool> {
                     "combine": { "type": "string", "enum": ["Last Changed", "Add", "Multiply", "Max", "Min"] },
                     "transform": { "type": "object" }
                 }});
+                // Panel and control keys.
+                for (k, s) in [
+                    // A panel's name, or (import) an exported panel.
+                    ("panel", json!({ "type": ["string", "object"] })),
+                    ("cols", json!({ "type": "integer", "minimum": 1, "maximum": 32 })),
+                    ("rows", json!({ "type": "integer", "minimum": 1, "maximum": 32 })),
+                    ("x", json!({ "type": "number", "minimum": 0, "maximum": 1 })),
+                    ("y", json!({ "type": "number", "minimum": 0, "maximum": 1 })),
+                    ("colour", json!({ "type": "string" })),
+                    ("sliders", json!({ "type": "integer", "minimum": 2, "maximum": 32 })),
+                    (
+                        "at",
+                        json!({ "type": "array", "items": { "type": "integer", "minimum": 0 } }),
+                    ),
+                    (
+                        "size",
+                        json!({ "type": "array", "items": { "type": "integer", "minimum": 1 } }),
+                    ),
+                    ("expression", json!({ "type": "string" })),
+                ] {
+                    j["properties"][k] = s;
+                }
                 // Looper keys (apart: one json! this big passes the macro's recursion limit).
                 j["properties"]["source"] = json!({ "type": "string" });
                 j["properties"]["bars"] = json!({ "type": "integer", "minimum": 0, "maximum": 64 });

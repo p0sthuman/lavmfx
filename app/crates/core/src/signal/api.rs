@@ -41,18 +41,36 @@
 //! `press` (record, play, once, overdub, replace, stop: like the
 //! parameters; clear: throws the take away). To make a parameter play the
 //! loop it records, `bind` it to the looper.
+//!
+//! Control panels: `add {"type": "panel", "cols"?, "rows"?}` makes an empty
+//! one, `add {"type": "control", "panel", "kind"?, "name"?, control keys?}`
+//! puts a control on it. Kinds: slider, button, toggle, xy pad, colour,
+//! multi slider. Controls are signals (an XY pad gives `<name> x` and
+//! `<name> y`, a multi-slider `<name> s1`…); `set` and `remove` take the
+//! control's name. Control keys: `value` (slider 0..1, toggle on from 0.5),
+//! `x`, `y` (pad), `values` (multi-slider, from the first), `colour`
+//! (`"#rrggbb"`), `sliders` (how many), `at` (`[column, row]`, from 0),
+//! `size` (`[columns, rows]`), `expression` (`$VAL` is the hand-set value,
+//! other signals by name; `""` removes it). `export {"name"}` answers
+//! `{"panel"}`, the panel as a file; `import {"panel"}` adds one.
 
 use serde_json::{Value as J, json};
 
 use super::inputs::{Combine, ParamInputs, Transform};
 use super::lfo::{Lfo, LoopMode, Unit, Wave};
 use super::looper::{self, Looper, Quantise};
+use super::panel::{Body, Cells, Kind, PanelFile};
 use super::seq::{Advance, TrackKind};
 use super::{NodeKind, Signals};
 use crate::chase::Direction;
 use crate::control::{self, Selection, norm};
 use crate::drive::Curve;
 use crate::model::Composition;
+
+/// Shown for a signal that isn't there any more.
+fn gone() -> String {
+    "(deleted)".into()
+}
 
 /// (HTTP status, message) of a refused request.
 pub type ApiError = (u16, String);
@@ -146,11 +164,26 @@ pub fn view(s: &Signals) -> J {
                             .collect::<Vec<_>>()
                             .into();
                     }
+                    NodeKind::Panel(p) => {
+                        o["type"] = "panel".into();
+                        if let Some(o) = o.as_object_mut() {
+                            o.remove("out"); // only its controls are signals
+                        }
+                        o["cols"] = p.cols.into();
+                        o["rows"] = p.rows.into();
+                        o["address"] = format!("/composition/signals/{}", norm(&n.name)).into();
+                        o["controls"] = p
+                            .controls
+                            .iter()
+                            .map(|c| control_json(&n.name, c))
+                            .collect::<Vec<_>>()
+                            .into();
+                    }
                     NodeKind::Looper(l) => {
                         o["type"] = "looper".into();
                         o["source"] = match &l.source {
                             looper::Source::Input => "input".into(),
-                            looper::Source::Signal(id) => s.name_of(*id).unwrap_or("(deleted)").into(),
+                            looper::Source::Signal(id) => s.name_of(*id).unwrap_or_else(gone).into(),
                             looper::Source::Param { label, .. } => label.clone().into(),
                         };
                         o["input"] = l.input.value.into();
@@ -189,7 +222,37 @@ pub fn view(s: &Signals) -> J {
     )
 }
 
-/// The signal (node or sequencer track) called `name`.
+/// A panel control over the API.
+fn control_json(panel: &str, c: &super::panel::Control) -> J {
+    let mut j = json!({
+        "name": c.name,
+        "kind": c.body.kind().name(),
+        "at": [c.cells.x, c.cells.y],
+        "size": [c.cells.w, c.cells.h],
+        "address": format!("/composition/signals/{}/{}", norm(panel), norm(&c.name)),
+        "signals": c.signals().enumerate().map(|(k, (_, n))| json!({ "name": n, "out": c.out(k) })).collect::<Vec<_>>(),
+    });
+    match &c.body {
+        Body::Slider { value } => j["value"] = value.value.into(),
+        Body::Toggle { value } => j["value"] = value.value.into(),
+        Body::Button { .. } => {}
+        Body::Pad { x, y } => {
+            j["x"] = x.value.into();
+            j["y"] = y.value.into();
+        }
+        Body::Colour { colour } => j["colour"] = colour.value.clone().into(),
+        Body::Multi { sliders } => j["values"] = sliders.iter().map(|p| p.value).collect::<Vec<_>>().into(),
+    }
+    if let Some(f) = &c.formula {
+        j["expression"] = f.clone().into();
+    }
+    if let Some(e) = c.error() {
+        j["error"] = e.into();
+    }
+    j
+}
+
+/// The signal (node, sequencer track or panel control) called `name`.
 fn find(s: &Signals, name: &str) -> Result<crate::Id, ApiError> {
     s.id_by_name(name)
         .ok_or_else(|| missing(format!("no signal called '{name}'")))
@@ -206,6 +269,20 @@ pub fn edit(comp: &mut Composition, sel: &Selection, path: &str, body: &J) -> Re
         }
         "set" => set(comp, sel, body),
         "bind" => bind(comp, sel, body),
+        "export" => {
+            let id = find(&comp.signals, need(body, "name")?)?;
+            let f = comp
+                .signals
+                .export_panel(id)
+                .ok_or_else(|| bad("only control panels are exported"))?;
+            Ok(json!({ "panel": f }))
+        }
+        "import" => {
+            let f = body.get("panel").ok_or_else(|| bad("'panel' is needed"))?;
+            let f = PanelFile::parse(&f.to_string()).map_err(bad)?;
+            let id = comp.signals.import_panel(&mut comp.ids, f);
+            Ok(json!({ "name": comp.signals.name_of(id) }))
+        }
         "unbind" => unbind(comp, sel, body),
         _ => Err(missing(format!("unknown signals edit '{path}'"))),
     }
@@ -238,9 +315,24 @@ fn add(comp: &mut Composition, sel: &Selection, body: &J) -> Result<J, ApiError>
                 .ok_or_else(|| bad("'sequencer' must name a sequencer"))?;
             return finish_add(comp, s, ids, id, body, src);
         }
+        "panel" => NodeKind::Panel(Box::default()),
+        "control" => {
+            let p = find(&s, need(body, "panel")?)?;
+            if s.panel(p).is_none() {
+                return Err(bad("'panel' must name a control panel"));
+            }
+            let kind = match text(body, "kind")? {
+                Some(k) => by_name(&Kind::ALL, "kind", k)?,
+                None => Kind::Slider,
+            };
+            let id = s
+                .add_control(&mut ids, p, kind)
+                .ok_or_else(|| bad("no room left on the panel"))?;
+            return finish_add(comp, s, ids, id, body, src);
+        }
         t => {
             return Err(bad(format!(
-                "unknown type '{t}' (value, formula, lfo, sequencer, track, looper)"
+                "unknown type '{t}' (value, formula, lfo, sequencer, track, looper, panel, control)"
             )));
         }
     };
@@ -260,6 +352,8 @@ fn finish_add(
     lfo_keys(&mut s, id, body)?;
     seq_keys(&mut s, id, body)?;
     track_keys(&mut s, id, body)?;
+    let mut ids = ids;
+    panel_keys(&mut s, &mut ids, id, body)?;
     let press = looper_keys(&mut s, id, body, src)?;
     if let Some(name) = text(body, "name")? {
         s.rename(id, name).map_err(|e| bad(format!("name '{name}': {e}")))?;
@@ -267,7 +361,7 @@ fn finish_add(
     if let Some(NodeKind::Expr { formula }) = s.node(id).map(|n| &n.kind) {
         s.check_formula(id, formula).map_err(bad)?;
     }
-    let name = s.name_of(id).unwrap_or_default().to_owned();
+    let name = s.name_of(id).unwrap_or_default();
     comp.signals = s;
     comp.ids = ids;
     if let Some(ev) = press {
@@ -343,7 +437,12 @@ fn set(comp: &mut Composition, sel: &Selection, body: &J) -> Result<J, ApiError>
     let id = find(&comp.signals, need(body, "name")?)?;
     let src = looper_source(comp, sel, body)?;
     let mut s = comp.signals.clone();
-    if let Some(v) = num(body, "value")?
+    let mut ids = comp.ids.clone();
+    if s.control(id).is_some() && body.get("kind").is_some() {
+        return Err(bad("a control keeps its kind; remove it and add another"));
+    }
+    if s.control(id).is_none()
+        && let Some(v) = num(body, "value")?
         && !s.set_value(id, v)
     {
         return Err(bad("'value' is only for value signals"));
@@ -358,6 +457,7 @@ fn set(comp: &mut Composition, sel: &Selection, body: &J) -> Result<J, ApiError>
     lfo_keys(&mut s, id, body)?;
     seq_keys(&mut s, id, body)?;
     track_keys(&mut s, id, body)?;
+    panel_keys(&mut s, &mut ids, id, body)?;
     let press = looper_keys(&mut s, id, body, src)?;
     if let Some(name) = text(body, "rename")? {
         s.rename(id, name).map_err(|e| bad(format!("name '{name}': {e}")))?;
@@ -365,7 +465,7 @@ fn set(comp: &mut Composition, sel: &Selection, body: &J) -> Result<J, ApiError>
     if let Some(ev) = press {
         crate::trigger::fire(ev);
     }
-    let name = s.name_of(id).unwrap_or_default().to_owned();
+    let name = s.name_of(id).unwrap_or_default();
     if body.get("restart").and_then(J::as_bool) == Some(true)
         && let Some(NodeKind::Lfo(l)) = s.node(id).map(|n| &n.kind)
     {
@@ -380,6 +480,7 @@ fn set(comp: &mut Composition, sel: &Selection, body: &J) -> Result<J, ApiError>
         }
     }
     comp.signals = s;
+    comp.ids = ids;
     Ok(json!({ "name": name }))
 }
 
@@ -492,9 +593,119 @@ fn seq_keys(s: &mut Signals, id: crate::Id, body: &J) -> Result<(), ApiError> {
     Ok(())
 }
 
-/// The track keys of `body` onto track `id` (refused on nodes).
+/// A `[a, b]` pair of whole numbers.
+fn pair(body: &J, key: &str) -> Result<Option<(u32, u32)>, ApiError> {
+    match body.get(key) {
+        None | Some(J::Null) => Ok(None),
+        Some(v) => {
+            let n = |i: usize| v.get(i).and_then(J::as_u64).and_then(|n| u32::try_from(n).ok());
+            match (v.as_array().map(Vec::len), n(0), n(1)) {
+                (Some(2), Some(a), Some(b)) => Ok(Some((a, b))),
+                _ => Err(bad(format!("'{key}' must be two whole numbers"))),
+            }
+        }
+    }
+}
+
+/// The panel (`cols`, `rows`) or control keys of `body` onto `id`.
+fn panel_keys(s: &mut Signals, ids: &mut crate::IdGen, id: crate::Id, body: &J) -> Result<(), ApiError> {
+    if body.get("cols").is_some() || body.get("rows").is_some() {
+        let (cols, rows) = (num(body, "cols")?, num(body, "rows")?);
+        let p = s
+            .panel_mut(id)
+            .ok_or_else(|| bad("cols, rows are only for control panels"))?;
+        let n = |v: Option<f64>, old: u32| v.map_or(old, |v| v.round().clamp(1.0, 32.0) as u32);
+        p.set_grid(n(cols, p.cols), n(rows, p.rows));
+    }
+    const KEYS: [&str; 7] = ["x", "y", "colour", "sliders", "at", "size", "expression"];
+    let Some((panel, cid)) = s.control(id).map(|(p, c)| (p, c.id)) else {
+        return if KEYS.iter().any(|k| body.get(*k).is_some()) {
+            Err(bad(format!("{} are only for panel controls", KEYS.join(", "))))
+        } else {
+            Ok(())
+        };
+    };
+    if let Some(n) = num(body, "sliders")? {
+        if !matches!(s.control(cid).map(|(_, c)| &c.body), Some(Body::Multi { .. })) {
+            return Err(bad("'sliders' is only for multi-sliders"));
+        }
+        s.set_control_sliders(ids, cid, n.round().clamp(2.0, 32.0) as u32)
+            .map_err(|e| bad(format!("sliders: {e}")))?;
+    }
+    let (at, size) = (pair(body, "at")?, pair(body, "size")?);
+    if let Some(p) = s.panel_mut(panel).filter(|_| at.is_some() || size.is_some())
+        && let Some(old) = p.control(cid).map(|c| c.cells)
+    {
+        let (x, y) = at.unwrap_or((old.x, old.y));
+        let (w, h) = size.unwrap_or((old.w, old.h));
+        if !p.place(cid, Cells { x, y, w, h }) {
+            return Err(bad("the control doesn't fit there (another one, or the panel's edge)"));
+        }
+    }
+    if let Some(f) = text(body, "expression")? {
+        if !f.trim().is_empty() {
+            s.check_control_formula(cid, f).map_err(bad)?;
+        }
+        if let Some(c) = s.control_mut(cid) {
+            c.formula = Some(f.to_owned()).filter(|f| !f.trim().is_empty());
+        }
+    }
+    let Some(c) = s.control_mut(cid) else { return Ok(()) };
+    let wrong = |key: &str| Err(bad(format!("this control has no '{key}'")));
+    if let Some(v) = body.get("value").filter(|v| !v.is_null()) {
+        let v = v
+            .as_f64()
+            .or_else(|| v.as_bool().map(|b| f64::from(u8::from(b))))
+            .ok_or_else(|| bad("'value' must be a number"))?;
+        match &mut c.body {
+            Body::Slider { value } => value.set(v),
+            Body::Toggle { value } => value.value = v >= 0.5,
+            _ => return wrong("value"),
+        }
+    }
+    for key in ["x", "y"] {
+        if let Some(v) = num(body, key)? {
+            match &mut c.body {
+                Body::Pad { x, y } => if key == "x" { x } else { y }.set(v),
+                _ => return wrong(key),
+            }
+        }
+    }
+    if let Some(v) = text(body, "colour")? {
+        match &mut c.body {
+            Body::Colour { colour } => colour.value = crate::effects::format_color(crate::effects::parse_color(v)),
+            _ => return wrong("colour"),
+        }
+    }
+    if let Some(v) = body.get("values").filter(|v| !v.is_null()) {
+        let Body::Multi { sliders } = &mut c.body else {
+            return wrong("values");
+        };
+        let v = v.as_array().ok_or_else(|| bad("'values' must be a list"))?;
+        if v.len() > sliders.len() {
+            return Err(bad(format!(
+                "'values' has {} numbers for {} sliders",
+                v.len(),
+                sliders.len()
+            )));
+        }
+        for (p, v) in sliders.iter_mut().zip(v) {
+            p.set(v.as_f64().ok_or_else(|| bad("'values' must be numbers"))?);
+        }
+    }
+    Ok(())
+}
+
+/// The track keys of `body` onto track `id` (refused on nodes; `kind` and
+/// `values` are control keys too).
 fn track_keys(s: &mut Signals, id: crate::Id, body: &J) -> Result<(), ApiError> {
     const KEYS: [&str; 5] = ["kind", "glide", "count", "gate", "values"];
+    if s.control(id).is_some() {
+        return match ["glide", "count", "gate"].iter().find(|k| body.get(**k).is_some()) {
+            Some(k) => Err(bad(format!("'{k}' is only for sequencer tracks"))),
+            None => Ok(()),
+        };
+    }
     if !KEYS.iter().any(|k| body.get(*k).is_some()) {
         return Ok(());
     }
@@ -554,7 +765,7 @@ fn inputs_json(s: &Signals, inp: Option<&ParamInputs>) -> J {
             .iter()
             .map(|b| {
                 json!({
-                    "signal": s.name_of(b.signal).unwrap_or("(deleted)"),
+                    "signal": s.name_of(b.signal).unwrap_or_else(gone),
                     "enabled": b.enabled,
                     "transform": serde_json::to_value(&b.transform).unwrap_or_default(),
                     "combine": inp.combine.name(),
@@ -572,7 +783,7 @@ fn color_inputs_json(s: &Signals, inp: Option<&super::inputs::ColorInputs>) -> J
             .iter()
             .map(|b| {
                 json!({
-                    "signal": s.name_of(b.signal).unwrap_or("(deleted)"),
+                    "signal": s.name_of(b.signal).unwrap_or_else(gone),
                     "enabled": b.enabled,
                 })
             })
@@ -595,6 +806,15 @@ fn combine_by_name(name: &str) -> Result<Combine, ApiError> {
 fn bind(comp: &mut Composition, sel: &Selection, body: &J) -> Result<J, ApiError> {
     let address = need(body, "address")?;
     let signal = find(&comp.signals, need(body, "signal")?)?;
+    if comp.signals.output(signal).is_none() {
+        return Err(bad(match comp.signals.control(signal) {
+            Some((_, c)) => {
+                let n: Vec<String> = c.signals().map(|(_, n)| n).collect();
+                format!("'{}' gives several signals: {}", c.name, n.join(", "))
+            }
+            None => "a control panel isn't a signal; name one of its controls".into(),
+        }));
+    }
     let combine = text(body, "combine")?.map(combine_by_name).transpose()?;
     let transform = match body.get("transform") {
         None | Some(J::Null) => None,
@@ -608,7 +828,7 @@ fn bind(comp: &mut Composition, sel: &Selection, body: &J) -> Result<J, ApiError
     };
     let signals = comp.signals.clone();
     if let Some(r) = control::with_color(comp, sel, address, |p| {
-        if signals.track(signal).is_none_or(|(_, t)| t.kind != TrackKind::Colour) {
+        if signals.colour_track(signal) != Some(signal) {
             return (None, false);
         }
         p.inputs.get_or_insert_with(Default::default).bind(signal);
@@ -616,7 +836,7 @@ fn bind(comp: &mut Composition, sel: &Selection, body: &J) -> Result<J, ApiError
     }) {
         return r
             .map(|inputs| json!({ "inputs": inputs }))
-            .ok_or_else(|| bad("a colour parameter follows colour tracks only"));
+            .ok_or_else(|| bad("a colour parameter follows colour tracks and colour controls only"));
     }
     if control::with_range(comp, sel, address, |_| ((), false)).is_none() {
         return link(comp, sel, address, signal, body);
@@ -733,6 +953,69 @@ mod tests {
         assert_eq!(view(&c.signals)[1]["out"], 0.8);
         ok(&mut c, "remove", json!({ "name": "Double" }));
         assert_eq!(c.signals.nodes.len(), 1);
+    }
+
+    #[test]
+    fn panels() {
+        let mut c = Composition::new("T", 1, 1);
+        let r = ok(&mut c, "add", json!({ "type": "panel", "cols": 8, "rows": 4 }));
+        assert_eq!(r["name"], "Panel 1");
+        ok(
+            &mut c,
+            "add",
+            json!({ "type": "control", "panel": "panel 1", "name": "Speed", "value": 0.25, "at": [0, 0] }),
+        );
+        ok(
+            &mut c,
+            "add",
+            json!({ "type": "control", "panel": "panel 1", "kind": "xy pad", "x": 0.2, "y": 0.9 }),
+        );
+        ok(
+            &mut c,
+            "add",
+            json!({ "type": "control", "panel": "panel 1", "kind": "colour", "colour": "#00ff00" }),
+        );
+        ok(
+            &mut c,
+            "set",
+            json!({ "name": "speed", "expression": "$VAL * 2", "rename": "Rate" }),
+        );
+        c.signals.step(&SignalCtx::default());
+        let v = &view(&c.signals)[0];
+        assert_eq!(v["type"], "panel");
+        assert!(v.get("out").is_none());
+        assert_eq!(v["controls"][0]["name"], "Rate");
+        assert_eq!(v["controls"][0]["address"], "/composition/signals/panel1/rate");
+        assert_eq!(v["controls"][0]["signals"][0]["out"], 0.5);
+        assert_eq!(v["controls"][1]["signals"][1]["name"], "Pad 1 y");
+        // Refused requests change nothing.
+        let before = c.clone();
+        err(&mut c, "set", json!({ "name": "rate", "x": 0.5 }));
+        err(&mut c, "set", json!({ "name": "rate", "kind": "button" }));
+        err(&mut c, "set", json!({ "name": "rate", "at": [7, 0] }));
+        err(&mut c, "set", json!({ "name": "rate", "expression": "nope * 2" }));
+        err(&mut c, "set", json!({ "name": "rate", "rename": "pad 1 x" }));
+        err(&mut c, "add", json!({ "type": "control", "panel": "rate" }));
+        err(
+            &mut c,
+            "add",
+            json!({ "type": "control", "panel": "panel 1", "value": "x" }),
+        );
+        assert_eq!(c, before);
+        // Binding: single values, a pad's axes, colours to colours.
+        let master = "/composition/layers/1/master";
+        ok(&mut c, "bind", json!({ "address": master, "signal": "pad 1 y" }));
+        let e = err(&mut c, "bind", json!({ "address": master, "signal": "pad 1" }));
+        assert!(e.1.contains("Pad 1 x"), "{e:?}");
+        err(&mut c, "bind", json!({ "address": master, "signal": "panel 1" }));
+        // Export, import: a second panel with names of its own.
+        let f = ok(&mut c, "export", json!({ "name": "panel 1" }))["panel"].clone();
+        assert_eq!(ok(&mut c, "import", json!({ "panel": f }))["name"], "Panel 2");
+        assert_eq!(view(&c.signals)[1]["controls"][1]["name"], "Pad 2");
+        err(&mut c, "import", json!({ "panel": { "lavmfx_panel": 1 } }));
+        err(&mut c, "export", json!({ "name": "rate" }));
+        ok(&mut c, "remove", json!({ "name": "pad 2" }));
+        assert_eq!(view(&c.signals)[1]["controls"].as_array().unwrap().len(), 2);
     }
 
     #[test]

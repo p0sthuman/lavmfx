@@ -188,6 +188,9 @@ pub struct EventParam {
     pub valuetype: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub view: Option<ParameterView>,
+    /// Stays pressed until its release ([`crate::trigger::hold`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub holds: bool,
 }
 
 /// Any parameter, as stored in a [`ParameterCollection`].
@@ -391,6 +394,17 @@ impl EventParam {
             id,
             valuetype: vt_event(),
             view: None,
+            holds: false,
+        }
+    }
+}
+
+impl EventParam {
+    /// A button that is held from press to release.
+    pub fn holding(id: Id) -> Self {
+        Self {
+            holds: true,
+            ..Self::new(id)
         }
     }
 }

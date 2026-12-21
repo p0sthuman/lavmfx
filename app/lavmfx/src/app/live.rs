@@ -512,6 +512,21 @@ impl LavmfxApp {
 
     /// Keyboard shortcuts (not while a text field has focus or keys are being learnt).
     pub(super) fn key_shortcuts(&mut self, ctx: &egui::Context) {
+        // Panel buttons held by a key let go with it (also when a text field
+        // took the keyboard meanwhile, or the window lost it).
+        let up = ctx.input(|i| {
+            let up = |k: &Key| {
+                !i.focused
+                    || i.events.iter().any(|e| {
+                        matches!(e, egui::Event::Key { key, physical_key, pressed: false, .. }
+                            if physical_key.unwrap_or(*key) == *k)
+                    })
+            };
+            self.held_keys.extract_if(.., |(k, _)| up(k)).collect::<Vec<_>>()
+        });
+        for (_, address) in up {
+            self.control(&address, Value::Bool(false));
+        }
         if ctx.egui_wants_keyboard_input() || self.learn.is_some() {
             return;
         }
@@ -545,7 +560,11 @@ impl LavmfxApp {
         });
         for n in hits {
             let s = self.shortcuts.keys[n].clone();
-            let v = self.shortcut_value(&s.address, s.kind, 1.0);
+            let mut v = self.shortcut_value(&s.address, s.kind, 1.0);
+            if v == Value::Trigger && super::shortcuts::holds(&s.address) {
+                v = Value::Bool(true);
+                self.held_keys.push((s.key, s.address.clone()));
+            }
             self.control(&s.address, v);
         }
     }

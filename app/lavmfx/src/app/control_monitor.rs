@@ -194,7 +194,10 @@ impl LavmfxApp {
                             .iter()
                             .any(|n| n.id == id && matches!(n.kind, lavmfx_core::signal::NodeKind::Expr { .. }))
                     };
-                    for n in self.comp.signals.outputs().into_iter().filter(|o| !formula(o.id)) {
+                    // Panel controls are in the tree already.
+                    let on_panel = |p: Option<_>| p.is_some_and(|p| self.comp.signals.panel(p).is_some());
+                    let outputs = self.comp.signals.outputs();
+                    for n in outputs.iter().filter(|o| !formula(o.id) && !on_panel(o.parent)) {
                         let a = format!("/composition/signals/{}", lavmfx_core::control::norm(&n.name));
                         if !list.iter().any(|(p, _)| *p == a) {
                             list.push((a, format!("Signal {}", n.name)));

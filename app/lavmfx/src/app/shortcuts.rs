@@ -218,6 +218,26 @@ pub fn learn_target(ui: &egui::Ui, rect: egui::Rect, t: LearnTarget) {
     ctx.data_mut(|d| d.get_temp_mut_or_default::<LearnFrame>(frame_id()).targets.push((r, t)));
 }
 
+/// A control panel button: held from press to release.
+pub(super) fn holds(address: &str) -> bool {
+    address.ends_with("/press")
+}
+
+/// Addresses a release is sent to as well (clips: piano style).
+fn wants_release(address: &str) -> bool {
+    address.ends_with("/connect") || holds(address)
+}
+
+/// A press as `address` takes it: "on" for a button that is held, a plain
+/// trigger for the rest.
+fn press_value(address: &str, v: Value) -> Value {
+    if v == Value::Bool(true) && !holds(address) {
+        Value::Trigger
+    } else {
+        v
+    }
+}
+
 /// Message for a learnt address: commands trigger, ranges follow a
 /// fader / flip on a note, the rest trigger.
 fn midi_action(is_range: bool, kind: MidiKind) -> KeyKind {
@@ -375,10 +395,10 @@ impl LavmfxApp {
                 } else {
                     self.shortcut_value(&s.address, s.action, m.msg.value)
                 };
-                if v == Value::Bool(false) && !s.address.ends_with("/connect") {
+                if v == Value::Bool(false) && !wants_release(&s.address) {
                     continue;
                 }
-                let v = if v == Value::Bool(true) { Value::Trigger } else { v };
+                let v = press_value(&s.address, v);
                 self.control(&s.address, v);
             }
         }
@@ -548,8 +568,10 @@ impl LavmfxApp {
                     .collect();
                 for s in hits {
                     let rising = prev < 128 && v >= 128;
+                    let falling = prev >= 128 && v < 128;
                     let value = match s.action {
                         KeyKind::Absolute => Value::Float(f64::from(v) / 255.0),
+                        _ if holds(&s.address) && (rising || falling) => Value::Bool(rising),
                         _ if !rising => continue,
                         a => match self.shortcut_value(&s.address, a, 1.0) {
                             Value::Bool(true) => Value::Trigger,
@@ -624,8 +646,9 @@ impl LavmfxApp {
                     Some(pad::Send::Toggle) => {
                         self.shortcut_value(&s.address, KeyKind::Toggle { min: 0.0, max: 1.0 }, 1.0)
                     }
-                    // A press is a trigger; a release only reaches clips (piano style).
-                    Some(pad::Send::Value(Value::Bool(true))) if !s.address.ends_with("/connect") => Value::Trigger,
+                    // A press is a trigger; a release only reaches clips (piano style)
+                    // and panel buttons.
+                    Some(pad::Send::Value(Value::Bool(true))) if !wants_release(&s.address) => Value::Trigger,
                     Some(pad::Send::Value(v)) => v,
                 };
                 self.control(&s.address, v);
