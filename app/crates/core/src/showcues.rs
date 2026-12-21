@@ -429,6 +429,15 @@ pub fn edit_values(comp: &Composition) -> HashMap<String, serde_json::Value> {
         m.remove("timeline");
         m.remove("bins");
     }
+    // Undo leaves the mixers' faders out, a cue wants them.
+    if let Some(list) = v.get_mut("mixers").and_then(serde_json::Value::as_array_mut) {
+        for (j, m) in list.iter_mut().zip(&comp.mixers) {
+            let moves = m.fader.drive.is_some() || m.fader.inputs.as_ref().is_some_and(|i| i.is_active());
+            if !moves && let Some(f) = j.get_mut("fader").and_then(serde_json::Value::as_object_mut) {
+                f.insert("value".into(), m.fader.value.into());
+            }
+        }
+    }
     let mut out = HashMap::new();
     control::walk_params(&v, "/composition".to_owned(), &mut |path, p| {
         if recordable(p) && !canvas_size(&path) {

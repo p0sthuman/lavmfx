@@ -28,6 +28,7 @@ mod effects_ui;
 mod live;
 mod media_ui;
 mod midi_clock;
+mod mixer_ui;
 pub(crate) mod prefs;
 mod presets;
 pub(crate) mod prof;
@@ -267,6 +268,7 @@ pub struct LavmfxApp {
     gamepad: shortcuts::GamepadState,
     takeover: takeover::TakeoverState,
     senders: senders::SendersState,
+    mixer: mixer_ui::MixerState,
     lasers: laser::Lasers,
     /// Show cues: armed cue, running fade.
     cue_state: cues_ui::CueState,
@@ -466,6 +468,7 @@ impl LavmfxApp {
             gamepad: Default::default(),
             takeover: Default::default(),
             senders: Default::default(),
+            mixer: Default::default(),
             lasers: Default::default(),
             cue_state: Default::default(),
             tl_run: Default::default(),
@@ -702,6 +705,8 @@ impl LavmfxApp {
                         // `=senders`: the Senders panel with one of each kind (OSC off, MIDI
                         // to no output, DMX to this computer).
                         Ok("senders") => app.debug_senders(),
+                        // `=mixer`: the Mixer panel with layer 1 → layer 2 part way over.
+                        Ok("mixer") => app.debug_mixer(),
                         Ok("smpte") => {
                             dock::toggle_tab(&mut app.dock, dock::Tab::Smpte);
                             dock::focus_tab(&mut app.dock, dock::Tab::Smpte);
@@ -1883,9 +1888,14 @@ impl LavmfxApp {
     /// Trigger the clip at (layer, column) of the active deck, on its Beat
     /// Snap boundary (Composition / Clip › Beat Snap) or now.
     fn trigger(&mut self, li: usize, ci: usize) {
-        let Some(clip) = self.comp.layers.get(li).and_then(|l| l.clips.get(ci)).map(|c| c.id) else {
-            return;
-        };
+        if let Some(clip) = self.launch_clip(li, ci) {
+            self.arm_fades(&[(li, clip)]);
+        }
+    }
+
+    /// [`trigger`](Self::trigger) without the mixers' auto-fade; the clip's id.
+    fn launch_clip(&mut self, li: usize, ci: usize) -> Option<lavmfx_core::Id> {
+        let clip = self.comp.layers.get(li)?.clips.get(ci)?.id;
         if !self.queue_launch(live::Launch::Clip {
             layer: li,
             column: ci,
@@ -1893,6 +1903,7 @@ impl LavmfxApp {
         }) {
             self.trigger_now(li, ci);
         }
+        Some(clip)
     }
 
     /// Trigger the clip at (layer, column) of the active deck on its layer.
@@ -2011,6 +2022,7 @@ impl LavmfxApp {
     }
 
     fn launch_column_now(&mut self, ci: usize) {
+        let mut launched = Vec::new();
         for li in 0..self.comp.layers.len() {
             let layer = &self.comp.layers[li];
             if layer.ignorecolumntrigger.value {
@@ -2018,10 +2030,12 @@ impl LavmfxApp {
             }
             match layer.clips.get(ci) {
                 Some(c) if c.ignorecolumntrigger.value == "On" => {}
-                Some(c) if !c.is_empty() => self.trigger(li, ci),
+                Some(c) if !c.is_empty() => launched.extend(self.launch_clip(li, ci).map(|id| (li, id))),
                 _ => self.stop_layer(li),
             }
         }
+        // As one launch: a column on both sides of a mixer moves nothing.
+        self.arm_fades(&launched);
         self.launched_column = Some((self.comp.active_deck(), ci));
     }
 
@@ -4847,6 +4861,8 @@ impl LavmfxApp {
             return;
         };
         let members = self.comp.group_members(gi);
+        let mixers = self.mixer_notes(self.comp.layergroups[gi].id);
+        let mixer = &mut self.mixer;
         let ids = &mut self.comp.ids;
         let g = &mut self.comp.layergroups[gi];
         ui.horizontal(|ui| {
@@ -4870,6 +4886,7 @@ impl LavmfxApp {
                         ..Default::default()
                     },
                 );
+                mixer.notes(ui, &mixers);
                 param_row(
                     ui,
                     "Speed",
@@ -5029,6 +5046,8 @@ impl LavmfxApp {
             ui.add(egui::Label::new(RichText::new("Click a layer name to see its settings.").weak()).wrap());
             return;
         };
+        let mixers = self.mixer_notes(self.comp.layers[li].id);
+        let mixer = &mut self.mixer;
         let ids = &mut self.comp.ids;
         let layer = &mut self.comp.layers[li];
         ui.horizontal(|ui| {
@@ -5051,6 +5070,7 @@ impl LavmfxApp {
                         ..Default::default()
                     },
                 );
+                mixer.notes(ui, &mixers);
                 // Video opacity is the V fader in the grid; here only while
                 // something moves it (this row has the cogwheel to stop that).
                 if let Some(o) = layer.video.as_mut().map(|v| &mut v.track.opacity)
@@ -5691,6 +5711,7 @@ impl eframe::App for LavmfxApp {
         self.tick_launches();
         self.tick_bins();
         self.poll_openings();
+        self.tick_mixers();
         prof::mark("launches/openings");
         self.sync_resolution();
         // Parameter drive (P menu) before playback, so animated speeds apply this frame.

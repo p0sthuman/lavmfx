@@ -109,6 +109,12 @@ pub fn tree(comp: &Composition) -> J {
             action(&mut root, format!("{base}/select"), "Select this clip");
         }
     }
+    for i in 0..comp.mixers.len() {
+        let base = crate::mixer::address(&comp.mixers, i);
+        for (seg, what) in crate::mixer::COMMANDS {
+            action(&mut root, format!("{base}/{seg}"), what);
+        }
+    }
     for (bi, bin) in comp.bins.iter().enumerate() {
         let base = format!("/composition/bins/{}", bi + 1);
         for (seg, what) in [

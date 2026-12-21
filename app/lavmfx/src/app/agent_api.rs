@@ -36,6 +36,8 @@
 //! | GET  | `bins` | | the Media Bins: settings, pages, clips per slot (`null` = an empty slot), playing |
 //! | POST | `bins/add_files` | `{"bin", "page"?, "files"}` | `{"page", "slots", "skipped"}`; files that can't be read are skipped |
 //! | POST | `bins/<edit>` | see `lavmfx_core::bin_api` (new, remove, set, add_page, remove_page, copy_clip, remove_clips, close_gaps) | `{"bin"}`, `{"page"}`, … |
+//! | GET  | `mixers` | | the two-channel mixers: sides, fader, levels, curves, time |
+//! | POST | `mixers/<edit>` | see `lavmfx_core::mixer` (add, set, remove) | `{"mixer"}` |
 //!
 //! Layers, columns and effect indices are 1-based, as in control addresses.
 //! Every change to the composition goes through the undo history like a
@@ -336,6 +338,16 @@ impl LavmfxApp {
             ("POST", "bins/add_files") => self.api_bin_files(r, &body),
             ("POST", p) if p.starts_with("bins/") => {
                 match lavmfx_core::bin_api::edit(&mut self.comp, &p["bins/".len()..], &body) {
+                    Ok(v) => {
+                        self.changed();
+                        r.json(&v)
+                    }
+                    Err((code, msg)) => r.respond(code, "text/plain", msg.into_bytes()),
+                }
+            }
+            ("GET", "mixers") => r.json(&lavmfx_core::mixer::view(&self.comp)),
+            ("POST", p) if p.starts_with("mixers/") => {
+                match lavmfx_core::mixer::edit(&mut self.comp, &p["mixers/".len()..], &body) {
                     Ok(v) => {
                         self.changed();
                         r.json(&v)

@@ -24,11 +24,13 @@ enum Ahead {
     Ready(lavmfx_media::Player),
 }
 
+/// A launch waiting for its quantise boundary: (beat, bin id, clip id, layer
+/// id when the launch names one, by hand (not autopilot)).
+type Waiting = (f64, Id, Id, Option<Id>, bool);
+
 #[derive(Default)]
 pub struct BinRun {
-    /// Launches waiting for their quantise boundary: (beat, bin id, clip id,
-    /// layer id when the launch names one).
-    queue: Vec<(f64, Id, Id, Option<Id>)>,
+    queue: Vec<Waiting>,
     /// Per bin clip id: when it was last launched (a counter; Poly frees the
     /// layer whose clip started longest ago).
     launched: HashMap<Id, u64>,
@@ -131,7 +133,7 @@ impl LavmfxApp {
         let now = self.clock.beats();
         let at = next_snap(now, snap);
         if snap <= 0.0 || self.clock.paused() || at <= now {
-            self.trigger_bin_now(bin_id, clip, layer);
+            self.trigger_bin_now(bin_id, clip, layer, true);
             return;
         }
         // A press for a named layer, or from a bin that plays one clip at a
@@ -144,7 +146,7 @@ impl LavmfxApp {
             }
             None => {}
         }
-        self.bin_run.queue.push((at, bin_id, clip, layer));
+        self.bin_run.queue.push((at, bin_id, clip, layer, true));
     }
 
     /// Launch the clip `step` places from the bin's last launched one on its
@@ -262,14 +264,19 @@ impl LavmfxApp {
             .collect()
     }
 
+    /// Bin clip `clip` waits for its quantise boundary, in any bin.
+    pub(super) fn bin_clip_waits(&self, clip: Id) -> bool {
+        self.bin_run.queue.iter().any(|q| q.2 == clip)
+    }
+
     /// Ids of the bin clips on layers now.
     pub(crate) fn bin_clips_playing(&self) -> Vec<Id> {
         (0..self.playing.len()).filter_map(|li| self.bin_clip_on(li)).collect()
     }
 
     /// Launch a bin clip now: pick its layer (or take `layer`), stage it,
-    /// start it.
-    pub(crate) fn trigger_bin_now(&mut self, bin_id: Id, clip: Id, layer: Option<Id>) {
+    /// start it. `by_hand`: not by autopilot (mixers auto-fade to it).
+    pub(crate) fn trigger_bin_now(&mut self, bin_id: Id, clip: Id, layer: Option<Id>, by_hand: bool) {
         let layers: Vec<Id> = self.comp.layers.iter().map(|l| l.id).collect();
         let selected = self
             .selected_layer
@@ -308,6 +315,9 @@ impl LavmfxApp {
         self.bin_run.launched.insert(clip, self.bin_run.stamp);
         self.bin_run.last.insert(bin_id, clip);
         self.ensure_layers();
+        if by_hand {
+            self.arm_fades(&[(li, clip)]);
+        }
         let staged = &self.comp.timeline.staged[col];
         if staged.source().is_some() {
             self.start_without_file(li, slot);
@@ -446,8 +456,8 @@ impl LavmfxApp {
             .into_iter()
             .partition(|(at, ..)| *at <= now || paused);
         self.bin_run.queue = wait;
-        for (_, b, c, l) in due {
-            self.trigger_bin_now(b, c, l);
+        for (_, b, c, l, by_hand) in due {
+            self.trigger_bin_now(b, c, l, by_hand);
         }
         // Auto-eject: a clip that has played through leaves its layer.
         for li in 0..self.playing.len() {
@@ -523,9 +533,9 @@ impl LavmfxApp {
             let now = self.clock.beats();
             let at = next_snap(now, snap_beats("1 Bar"));
             if self.clock.paused() || at <= now {
-                self.trigger_bin_now(bin_id, next, Some(lid));
+                self.trigger_bin_now(bin_id, next, Some(lid), false);
             } else {
-                self.bin_run.queue.push((at, bin_id, next, Some(lid)));
+                self.bin_run.queue.push((at, bin_id, next, Some(lid), false));
             }
         }
     }

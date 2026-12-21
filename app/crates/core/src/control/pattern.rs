@@ -206,6 +206,20 @@ fn composition_level(comp: &mut Composition, segs: &[String], out: &mut Vec<Vec<
             owned(comp, &owner, below, actions, out);
         }
     }
+    // The mixers' commands (their params are found by the walk below).
+    if matches(head, "mixers")
+        && let [m, cmd] = rest
+        && segs.iter().any(|s| is_pattern(s))
+    {
+        for (i, x) in comp.mixers.iter().enumerate() {
+            let n = (i + 1).to_string();
+            if matches(m, &n) || matches(m, &norm(&x.name)) {
+                for (c, _) in crate::mixer::COMMANDS.iter().filter(|(c, _)| matches(cmd, c)) {
+                    out.push(vec!["mixers".into(), n.clone(), (*c).to_owned()]);
+                }
+            }
+        }
+    }
     // The composition's own params and commands, unless the head already
     // named one of the lists literally.
     let literal_list =

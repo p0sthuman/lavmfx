@@ -34,6 +34,7 @@ pub mod isf;
 pub mod media;
 pub mod midiclock;
 pub mod mix;
+pub mod mixer;
 pub mod model;
 pub mod object3d;
 pub mod oscquery;

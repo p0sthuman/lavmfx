@@ -264,7 +264,7 @@ impl CrossFader {
 /// How the compositor should draw one layer.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LayerMix {
-    /// Layer master × video opacity × crossfader gain; 0 = hidden.
+    /// Layer master × video opacity × crossfader and mixer gains; 0 = hidden.
     pub opacity: f32,
     pub blend: u32,
     /// Index into `layergroups` (mixed with its group first).
@@ -274,7 +274,7 @@ pub struct LayerMix {
 /// How a layer group is blended (after mixing its layers).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct GroupMix {
-    /// Group master × video opacity × crossfader gain.
+    /// Group master × video opacity × crossfader and mixer gains.
     pub opacity: f32,
     pub blend: u32,
 }
@@ -309,7 +309,7 @@ impl Composition {
                     opacity: if hidden {
                         0.0
                     } else {
-                        l.master.value as f32 * video * gain
+                        l.master.value as f32 * video * gain * self.mixer_gain(l.id)
                     },
                     blend: l.blend_mode(),
                     group: l.group.and_then(|id| self.layergroups.iter().position(|g| g.id == id)),
@@ -333,7 +333,7 @@ impl Composition {
                 };
                 let video = g.video.as_ref().map_or(1.0, |v| v.opacity.value) as f32;
                 GroupMix {
-                    opacity: g.master.value as f32 * video * gain,
+                    opacity: g.master.value as f32 * video * gain * self.mixer_gain(g.id),
                     blend: g.blend_mode(),
                 }
             })
@@ -410,14 +410,14 @@ impl Composition {
                 let (gv, gp) = g.map_or((1.0, 0.0), |g| {
                     let (v, p) = track_gain(g.audio.as_ref());
                     (
-                        v * g.master.value as f32 * side(Side::from_choice(&g.crossfadergroup)),
+                        v * g.master.value as f32 * side(Side::from_choice(&g.crossfadergroup)) * self.mixer_gain(g.id),
                         p,
                     )
                 });
                 let stage = if muted {
                     0.0
                 } else {
-                    l.master.value as f32 * side(Side::of(l)) * lv
+                    l.master.value as f32 * side(Side::of(l)) * self.mixer_gain(l.id) * lv
                 };
                 let layer = stage * gv;
                 AudioMix {
@@ -446,7 +446,7 @@ impl Composition {
                 };
                 let (v, p) = track_gain(g.audio.as_ref());
                 GroupAudioMix {
-                    gain: v * g.master.value as f32 * side,
+                    gain: v * g.master.value as f32 * side * self.mixer_gain(g.id),
                     pan: p,
                 }
             })

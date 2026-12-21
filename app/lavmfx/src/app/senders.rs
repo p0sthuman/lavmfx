@@ -655,7 +655,7 @@ impl LavmfxApp {
 
 /// A text field that applies on Enter or when it's left, so nothing is sent
 /// to the half-typed addresses on the way.
-fn typed_field(ui: &mut egui::Ui, salt: &str, value: &mut String, hint: &str, width: f32) -> egui::Response {
+pub(super) fn typed_field(ui: &mut egui::Ui, salt: &str, value: &mut String, hint: &str, width: f32) -> egui::Response {
     let id = ui.make_persistent_id(salt);
     let mut text = ui.data(|d| d.get_temp::<String>(id)).unwrap_or_else(|| value.clone());
     let r = ui.add(

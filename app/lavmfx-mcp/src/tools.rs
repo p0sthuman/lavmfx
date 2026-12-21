@@ -643,6 +643,50 @@ fn tools() -> Vec<Tool> {
             },
         },
         Tool {
+            name: "get_mixers",
+            title: "Two-channel mixers",
+            description: "The two-channel mixers: each fades between two layers or groups, a and b (null = nothing), \
+                video and audio. Lists number, name, control address, fader (0 = a, 1 = b), level_a and level_b \
+                (what each side is multiplied by now), fading_to while a fade runs, curve_a, curve_b, time \
+                (seconds a fade takes) and auto_fade.",
+            read_only: true,
+            schema: no_args,
+        },
+        Tool {
+            name: "edit_mixers",
+            title: "Edit two-channel mixers",
+            description: "Add, change or remove two-channel mixers (undoable, except the fader). mixer: number \
+                (from 1) or name.\n\
+                add {name?, settings?} → {mixer}; set {mixer, rename?, settings?} → {mixer}; remove {mixer};\n\
+                settings: a, b ({layer: n}, {group: n} or null), curve_a, curve_b (Linear, Gentle: equal power, \
+                Fast: full from the middle, Late: starts in the middle, Cut, Hold: full until the other side is \
+                fully in), time (seconds, 0..60), auto_fade (launching a clip on a side fades to it), fader \
+                (0..1, jumps).\n\
+                To fade, use trigger on '<address>/fade' (to the other side), '/fadea', '/fadeb'; '/cut', \
+                '/cuta', '/cutb' switch at once. set_parameter works on '<address>/fader' and '/time'.",
+            read_only: false,
+            schema: || {
+                let side = json!({ "type": ["object", "null"], "properties": {
+                    "layer": { "type": "integer", "minimum": 1 },
+                    "group": { "type": "integer", "minimum": 1 }
+                }});
+                let curve = json!({ "type": "string", "enum": ["Linear", "Gentle", "Fast", "Late", "Cut", "Hold"] });
+                json!({ "type": "object", "required": ["action"], "properties": {
+                    "action": { "type": "string", "enum": MIXER_EDITS },
+                    "mixer": { "type": ["integer", "string"] },
+                    "name": { "type": "string" },
+                    "rename": { "type": "string" },
+                    "a": side.clone(),
+                    "b": side,
+                    "curve_a": curve.clone(),
+                    "curve_b": curve,
+                    "time": { "type": "number", "minimum": 0, "maximum": 60 },
+                    "auto_fade": { "type": "boolean" },
+                    "fader": { "type": "number", "minimum": 0, "maximum": 1 }
+                }})
+            },
+        },
+        Tool {
             name: "get_timeline",
             title: "Show timeline",
             description: "The show timeline: tracks (each plays on a layer, 1-based) holding clips (id, source: \
@@ -783,6 +827,9 @@ const BIN_EDITS: &[&str] = &[
     "remove_clips",
     "close_gaps",
 ];
+
+/// `edit_mixers` actions, each a `mixers/<action>` endpoint.
+const MIXER_EDITS: &[&str] = &["add", "set", "remove"];
 
 /// `tools/list` result.
 pub fn list() -> J {
@@ -1005,6 +1052,18 @@ fn run(api: &dyn Api, name: &str, args: &J) -> Result<String, String> {
                 o.remove("action");
             }
             lav("POST", &format!("signals/{action}"), Some(&body))
+        }
+        "get_mixers" => lav("GET", "mixers", None),
+        "edit_mixers" => {
+            let action = str_arg(args, "action")?;
+            if !MIXER_EDITS.contains(&action) {
+                return Err(format!("unknown action '{action}' ({})", MIXER_EDITS.join(", ")));
+            }
+            let mut body = args.clone();
+            if let Some(o) = body.as_object_mut() {
+                o.remove("action");
+            }
+            lav("POST", &format!("mixers/{action}"), Some(&body))
         }
         "get_bins" => lav("GET", "bins", None),
         "edit_bins" => {
@@ -1426,6 +1485,24 @@ mod tests {
         let body = seen[1].2.as_ref().unwrap();
         assert!(body.get("action").is_none());
         assert_eq!(body["files"][0], "/m/a.mov");
+    }
+
+    #[test]
+    fn mixer_tools() {
+        let api = fake(|_| (200, r#"{"mixer":1}"#.into()));
+        let add = json!({ "action": "add", "a": { "layer": 1 }, "b": { "group": 1 } });
+        assert_eq!(call(&api, "edit_mixers", &add)["isError"], false);
+        call(&api, "get_mixers", &json!({}));
+        assert_eq!(call(&api, "edit_mixers", &json!({ "action": "zap" }))["isError"], true);
+        let seen = api.seen.borrow();
+        let paths: Vec<(&str, &str)> = seen.iter().map(|(m, p, _)| (m.as_str(), p.as_str())).collect();
+        assert_eq!(
+            paths,
+            [("POST", "/api/v1/lavmfx/mixers/add"), ("GET", "/api/v1/lavmfx/mixers"),]
+        );
+        let body = seen[0].2.as_ref().unwrap();
+        assert!(body.get("action").is_none());
+        assert_eq!(body["b"]["group"], 1);
     }
 
     #[test]

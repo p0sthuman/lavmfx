@@ -671,6 +671,10 @@ impl Composition {
         self.master.drive_step(&i);
         self.speed.drive_step(&i);
         self.crossfader.phase.drive_step(&i);
+        for m in &mut self.mixers {
+            m.fader.drive_step(&i);
+            m.time.drive_step(&i);
+        }
         // Signal settings (an LFO's length…) too; the bus already ran this
         // frame, so they apply from the next one.
         for p in self.signals.range_params_mut() {

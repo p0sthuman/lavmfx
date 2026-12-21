@@ -247,6 +247,7 @@ impl Composition {
             signals: Default::default(),
             signal_links: Vec::new(),
             senders: Vec::new(),
+            mixers: Vec::new(),
             timeline: Default::default(),
             bins: Vec::new(),
             dmx: Vec::new(),
