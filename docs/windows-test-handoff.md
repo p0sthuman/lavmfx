@@ -148,29 +148,86 @@ out of it, make an empty folder `lavmfx-data` next to it (portable mode).
 
 ## Results
 
-Date, Windows version, GPU and driver:
+2026-12-21, Windows 11 Pro 10.0.26300, NVIDIA GeForce RTX 3070 Laptop GPU
+(616.56) next to Intel UHD Graphics (32.0.101.6913), two 2560×1440 displays at
+125 % and 150 %. Rust 1.100.1, FFmpeg 9. Done by Claude Code (Opus 5.5).
+
+Steps 3, 4 (default) and 6 ran on `38271fc`, the last code commit. Step 3 and the
+default run were also done on `65be74c`, before the fixes, with the same results
+(`check-first`, `mcp-default-first` in the report folder). The Vulkan run was on
+`65be74c`, the DirectX 12 run on `3d6c77b`.
 
 | Step | Result | Notes |
 |---|---|---|
-| 3 `tools/check.sh` | | |
-| 3 release build | | |
-| 4 default | | |
-| 4 Vulkan | | |
-| 4 DirectX 12 | | |
-| 5 by hand | | |
-| 6 packages | | |
-| 8 CI | | |
+| 3 `tools/check.sh` | PASS | Render tests ran on the RTX 3070 (Vulkan), none skipped |
+| 3 release build | PASS | |
+| 4 default | PASS: 40 of 40 | The app picks Vulkan. Claude (Sonnet) did its task in 11 turns, 13 s |
+| 4 Vulkan | PASS: 39, 1 not checked | Not checked: the `--claude` task, not asked for in this run |
+| 4 DirectX 12 | PASS: 39, 1 not checked | First try FAILED: starting took longer than the 60 s the script waited. Passes since `51519ca`; starts took 107 s and 78 s |
+| 5 by hand | PASS, with remarks | See below |
+| 6 packages | PASS: 38, 2 not checked | Only the package's own DLLs. Not checked: output windows and `--claude`, not asked for in this run. The setup `.exe` was built, not run. The released 0.3.6 files are back in `dist/`, checksums unchanged |
+| 8 CI | Linux PASS, Windows PASS, **macOS NOT CHECKED** | Run 50884567780 on `38271fc`. It shows red because the macOS job never got a machine from GitHub ("not acquired by Runner"), as in the run before it on `65be74c`. Run that job again before merging |
 
-`tools/check.sh` summary:
+`tools/check.sh` summary (`38271fc`):
 
 ```
+PASS         rustfmt
+PASS         clippy (windows)
+PASS         tests (windows)
+NOT CHECKED  test skipped 1×: skipping: NDI Runtime not found (install NDI Tools / NDI Runtime from ndi.video, or set its folder in Preferences › Video): LoadLibraryExW failed
+NOT CHECKED  test skipped 1×: skipping: no reference/lavmfx-audio-effects.json (kept outside the repo)
+NOT CHECKED  test skipped 1×: skipping: set LAVMFX_FFGL_TEST to a folder of FFGL plugins (tools/ffgl-test-plugins.sh builds some)
+NOT CHECKED  Linux: can't be compiled here; see CI
+NOT CHECKED  macOS: can't be compiled here; see CI
 ```
 
-Decoders per format, effects time (default / Vulkan / DX12):
+Decoders per format, the same in every run: H.264, HEVC and VP9 d3d11va; ProRes,
+MJPEG and GIF software; HAP native BC; the rendered show (DXV) software.
+
+"Every video effect draws" (113 effects), default / Vulkan / DX12: 10.3 s / 10.2 s /
+10.4 s. Black at its defaults: UVMap. Sources black at their defaults: Blank,
+Feedback, Slice Outline, Video Router, ISF/Audio Bars.
+
+Pictures: nothing cut off, missing or in a wrong colour, and the backends look the
+same. Only the timeline's track header is a little too low for its second row: the
+layer list and M button reach a few pixels below it.
 
 Failures and what was done (commit or open):
 
-Things that were unclear or could be better:
+- **DirectX 12 starts slowly: worked around, the cause is open.** Windows' shader
+  compiler (`d3dcompiler_47.dll`) keeps one core busy for 78 to 107 s, at every start
+  and not only the first. `mcp-check.py` now waits 240 s (`51519ca`), and README and
+  KNOWN-ISSUES say "at every start (a minute or two)" (`3d6c77b`). Not tried: wgpu's
+  other compiler (DXC, one more DLL in the package), or splitting `effects.wgsl`.
+- **Microphones were listed as capture devices:** fixed in `662278d`, with a test. This
+  machine listed three sound inputs next to its two cameras.
+- **A colour that isn't hex became white** (`"red"` for a colour track or control):
+  fixed in `38271fc`, with a test; tried again in the app.
+- **`check.sh` missed a skipped test**, because its message said "skipped": fixed in
+  `2630875`.
+- **`mcp-check.py`:** `window-timeline.png` showed the clip grid, and the audio device's
+  name was cut off. Fixed in `51519ca`. So the Vulkan run, made before that, has no
+  picture of the timeline panel; the default, DX12 and package runs do.
+
+Tried by hand (step 5), and worked: a multi select that selects layers, in both
+directions; a colour track on a Solid Color clip; a bin with Autopilot Next through
+two stills, H.264 and HAP. Most wrong arguments got a clear answer. `.avc` import was
+not tried (no file named).
+
+Things that were unclear or could be better (all open):
+
+- `set_parameter` answers only `ignored` for a value it can't use (text for a number,
+  an unknown blend mode), not as an error and without the valid choices.
+- Unknown keys are dropped silently: `{"type": "value", "nme": "typo"}` adds "Value 1".
+- `toggles: 99` is accepted, although the description says 2..32.
+- `cue` with `jump` to a cue point that isn't set answers `action`, as if it had worked.
+- `edit_mixers` accepts the same layer for both sides.
+- `get_signals` shows a layer multi select's labels as "Layer 1"…, not the given
+  `labels`; `export` has the given ones.
+- Bin Autopilot changes on the next bar, so a clip of just over 4 s stays 6 s at
+  120 BPM. The tool's description doesn't say so.
+- For this file: Visual Studio's `cmake` isn't on `PATH` in Git Bash, and `claude` may
+  only exist inside the VS Code extension; both had to be added to `PATH` by hand.
 
 ## Then on Linux
 
