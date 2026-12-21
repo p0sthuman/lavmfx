@@ -23,10 +23,14 @@ pub fn tree(comp: &Composition) -> J {
     c.decks.clear();
     // Bin clips' parameters have no address (bins are listed below by their commands).
     c.bins.clear();
+    let mut marked = Vec::new();
     if let Ok(v) = serde_json::to_value(&c) {
         control::walk_params(&v, "/composition".to_owned(), &mut |path, p| {
             if let Some(leaf) = param_node(&path, p) {
                 insert(&mut root, &path, leaf);
+            }
+            if let Some(n) = p.get("marks").and_then(J::as_array).map(Vec::len) {
+                marked.push((path, n));
             }
         });
     }
@@ -40,6 +44,17 @@ pub fn tree(comp: &Composition) -> J {
         });
         insert(root, &path, leaf);
     };
+    for (path, n) in marked {
+        for i in 1..=n {
+            action(
+                &mut root,
+                format!("{path}/marks/{i}"),
+                &format!("Jump to snap mark {i}"),
+            );
+        }
+        action(&mut root, format!("{path}/nextmark"), "Jump to the next snap mark");
+        action(&mut root, format!("{path}/prevmark"), "Jump to the previous snap mark");
+    }
     for (seg, what) in [
         ("connectprevcolumn", "Launch the previous column"),
         ("connectnextcolumn", "Launch the next column"),
@@ -285,6 +300,17 @@ fn short(x: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn snap_marks_are_listed_below_their_parameter() {
+        let mut c = Composition::new("T", 2, 1);
+        c.layers[0].master.add_mark(0.5);
+        let t = tree(&c);
+        let a = "/composition/layers/1/master";
+        assert_eq!(node(&t, a).unwrap()["TYPE"], "f");
+        assert!(node(&t, &format!("{a}/marks/1")).is_some() && node(&t, &format!("{a}/nextmark")).is_some());
+        assert!(node(&t, "/composition/layers/2/master/nextmark").is_none());
+    }
 
     fn comp() -> Composition {
         let mut c = Composition::new("t", 2, 2);

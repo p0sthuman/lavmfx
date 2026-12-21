@@ -148,6 +148,10 @@ pub struct RangeParam {
     /// Bound signals (signal bus; not in the REST schema).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inputs: Option<Box<crate::signal::inputs::ParamInputs>>,
+    /// Snap marks in the param's units, ascending: the slider stops at them
+    /// and they can be recalled (not in the REST schema).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub marks: Vec<f64>,
 }
 
 /// One of a fixed list of string options.
@@ -263,12 +267,46 @@ impl RangeParam {
             view: None,
             drive: None,
             inputs: None,
+            marks: Vec::new(),
         }
     }
     /// Set the value, clamped to `[min, max]`.
     pub fn set(&mut self, v: f64) {
         self.value = v.clamp(self.min, self.max);
     }
+    /// Two values this close are the same mark.
+    fn mark_eps(&self) -> f64 {
+        (self.max - self.min).abs() * 1e-6
+    }
+
+    /// Which mark `v` sits on.
+    pub fn mark_at(&self, v: f64) -> Option<usize> {
+        self.marks.iter().position(|m| (m - v).abs() <= self.mark_eps())
+    }
+
+    /// Add a mark at `v`; false if there's one already.
+    pub fn add_mark(&mut self, v: f64) -> bool {
+        let v = v.clamp(self.min, self.max);
+        if !v.is_finite() || self.mark_at(v).is_some() {
+            return false;
+        }
+        self.marks.push(v);
+        self.marks.sort_by(f64::total_cmp);
+        true
+    }
+
+    /// The mark after (`forward`) or before the value, going round at the ends.
+    pub fn step_mark(&self, forward: bool) -> Option<f64> {
+        let eps = self.mark_eps();
+        if forward {
+            let next = self.marks.iter().find(|m| **m > self.value + eps);
+            next.or(self.marks.first()).copied()
+        } else {
+            let prev = self.marks.iter().rev().find(|m| **m < self.value - eps);
+            prev.or(self.marks.last()).copied()
+        }
+    }
+
     /// Value mapped to 0..1.
     pub fn normalized(&self) -> f64 {
         if self.max > self.min {

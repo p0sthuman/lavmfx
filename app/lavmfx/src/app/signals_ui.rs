@@ -194,6 +194,8 @@ fn links_to(ctx: &egui::Context, t: &LearnTarget) -> Option<(String, Vec<(Id, Li
     let address = match t {
         LearnTarget::Address(a) => a,
         LearnTarget::Param(id) => links.params.get(id)?,
+        // Not shown: a mark's address isn't looked up every frame.
+        LearnTarget::Mark(..) => return None,
     };
     let mine: Vec<_> = links
         .list
@@ -1391,6 +1393,9 @@ impl LavmfxApp {
         let address = match &hit.to {
             LearnTarget::Address(a) => Some(a.clone()),
             LearnTarget::Param(id) => lavmfx_core::control::param_addresses(&self.comp).remove(id),
+            LearnTarget::Mark(id, n) => lavmfx_core::control::param_addresses(&self.comp)
+                .remove(id)
+                .map(|a| format!("{a}/marks/{}", n + 1)),
         };
         let Some(address) = address else {
             self.status = "This control has no address, so a signal can't drive it".into();

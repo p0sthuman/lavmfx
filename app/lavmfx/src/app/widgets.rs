@@ -860,6 +860,18 @@ mod tests {
     }
 
     #[test]
+    fn drags_stop_at_marks() {
+        let mut p = lavmfx_core::RangeParam::new(1, 0.0, 1.0, 0.0);
+        p.add_mark(0.5);
+        p.add_mark(0.52);
+        let s = |v| snapped(&p, v, (0.0, 1.0), Wheel::Linear, 200.0);
+        assert_eq!(s(0.48), 0.5, "4 points away");
+        assert_eq!(s(0.515), 0.52, "the nearest one");
+        assert_eq!(s(0.47), 0.47, "6 points away");
+        assert_eq!(s(0.6), 0.6);
+    }
+
+    #[test]
     fn slider_drag_is_relative() {
         let mut h = Harness::new();
         h.frame(vec![]);
@@ -1457,8 +1469,11 @@ pub fn param_row(ui: &mut egui::Ui, label: &str, p: &mut lavmfx_core::RangeParam
             let wheel = opts.wheel.unwrap_or(Wheel::Linear);
             let r = wheel_slider_line(ui, &mut v, lo..=hi, wheel, false, opts.line);
             if r.changed() && !driven {
-                p.set(v);
+                // Dragged close to a mark it stops there (Shift: fine, no stops).
+                let snap = r.dragged() && !fine;
+                p.set(if snap { snapped(p, v, (lo, hi), wheel, w) } else { v });
             }
+            draw_marks(ui, r.rect, p, (lo, hi), wheel);
             reset |= r.double_clicked();
             reset_on_right_click(&r, p, None);
             if driven {
@@ -1502,6 +1517,89 @@ pub fn param_row(ui: &mut egui::Ui, label: &str, p: &mut lavmfx_core::RangeParam
     row_separator(ui);
     res.changed |= p.value != before;
     res
+}
+
+/// A slider dragged this close to a snap mark (points) stops on it.
+const SNAP: f32 = 5.0;
+
+/// `v`, or the snap mark of `p` next to it on a slider `width` wide.
+fn snapped(p: &lavmfx_core::RangeParam, v: f64, span: (f64, f64), wheel: Wheel, width: f32) -> f64 {
+    let x = |v: f64| wheel.to_t(v, span.0, span.1) as f32 * width;
+    let near = p.marks.iter().map(|m| (*m, (x(*m) - x(v)).abs()));
+    near.filter(|(_, d)| *d <= SNAP)
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map_or(v, |(m, _)| m)
+}
+
+/// The snap marks of `p` on its slider; learn mode maps shortcuts to them.
+fn draw_marks(ui: &egui::Ui, rect: egui::Rect, p: &lavmfx_core::RangeParam, span: (f64, f64), wheel: Wheel) {
+    let pal = super::theme::pal(ui);
+    for (i, m) in p
+        .marks
+        .iter()
+        .enumerate()
+        .filter(|(_, m)| (span.0..=span.1).contains(*m))
+    {
+        let x = rect.left() + wheel.to_t(*m, span.0, span.1) as f32 * rect.width();
+        let line = [egui::pos2(x, rect.top() + 3.0), egui::pos2(x, rect.bottom() - 3.0)];
+        // None on the value line, which is thicker and would hide it anyway.
+        if p.mark_at(p.value) != Some(i) {
+            ui.painter().line_segment(line, (1.0, pal.text_weak));
+        }
+        let hit = egui::Rect::from_center_size(egui::pos2(x, rect.center().y), vec2(9.0, rect.height()));
+        super::shortcuts::learn_target(ui, hit, super::shortcuts::LearnTarget::Mark(p.id, i));
+    }
+}
+
+/// The cogwheel menu's snap marks: add, jump to, remove.
+fn marks_menu(ui: &mut egui::Ui, p: &mut lavmfx_core::RangeParam) {
+    let text = |p: &lavmfx_core::RangeParam, v: f64| {
+        let mut q = p.clone();
+        q.value = v;
+        fmt_value(&q)
+    };
+    let title = if p.marks.is_empty() { "    Marks" } else { "●  Marks" };
+    ui.menu_button(title, |ui| {
+        ui.set_min_width(150.0);
+        let here = p.mark_at(p.value);
+        match here {
+            Some(i) => {
+                if ui.button(format!("Remove the mark at {}", text(p, p.value))).clicked() {
+                    p.marks.remove(i);
+                    ui.close();
+                }
+            }
+            None => {
+                let r = ui.button(format!("Add a mark at {}", text(p, p.value)));
+                if r.on_hover_text("The slider stops at marks when you drag it (Shift: it doesn't)")
+                    .clicked()
+                {
+                    p.add_mark(p.value);
+                    ui.close();
+                }
+            }
+        }
+        if p.marks.is_empty() {
+            return;
+        }
+        ui.separator();
+        let driven = p.is_driven();
+        for (i, m) in p.marks.clone().into_iter().enumerate() {
+            let dot = if here == Some(i) { "●" } else { "   " };
+            let r = ui.add_enabled(!driven, egui::Button::new(format!("{dot}  {}", text(p, m))));
+            if r.on_hover_text(format!("Jump to it. Address: …/marks/{}", i + 1))
+                .clicked()
+            {
+                p.set(m);
+                ui.close();
+            }
+        }
+        ui.separator();
+        if ui.button("Remove all marks").clicked() {
+            p.marks.clear();
+            ui.close();
+        }
+    });
 }
 
 /// Right-click on a parameter's widget resets it to its default at once.
@@ -1589,6 +1687,7 @@ fn drive_menu(ui: &mut egui::Ui, p: &mut lavmfx_core::RangeParam) {
             d.envelope = if on { None } else { Some(Default::default()) };
             ui.close();
         }
+        marks_menu(ui, p);
         super::signals_ui::inputs_menu(ui, p);
     });
 }
