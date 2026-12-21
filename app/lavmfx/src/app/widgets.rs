@@ -458,6 +458,58 @@ pub fn area_slider(ui: &mut egui::Ui, value: &mut f64, vertical: bool, size: egu
     slider_impl(ui, value, 0.0..=1.0, Wheel::Linear, vertical, size, None, None)
 }
 
+/// One cell of a [`slot_strip`].
+pub struct SlotCell<'a> {
+    pub name: &'a str,
+    /// Nothing in it: dim, not clickable.
+    pub empty: bool,
+    /// Plays now.
+    pub on: bool,
+}
+
+/// `name · strip` row: a row of slots drawn as cells as wide as the panel
+/// (thin ones when there are many); a click picks one. The strip is a control
+/// of its own (`target`): a fader or signal sweeps over the slots.
+pub fn slot_strip(
+    ui: &mut egui::Ui,
+    label: &str,
+    cells: &[SlotCell],
+    hover: &str,
+    target: super::shortcuts::LearnTarget,
+) -> Option<usize> {
+    let mut picked = None;
+    label_row(ui, label, |ui| {
+        let size = vec2(ui.available_width(), ROW_H - 4.0);
+        let (rect, r) = ui.allocate_exact_size(size, egui::Sense::click());
+        let pal = super::theme::pal(ui);
+        let w = rect.width() / cells.len().max(1) as f32;
+        let gap = if w > 6.0 { 1.0 } else { 0.0 };
+        let at = |p: egui::Pos2| (((p.x - rect.left()) / w).max(0.0) as usize).min(cells.len().saturating_sub(1));
+        let over = r.hover_pos().map(at).filter(|&i| i < cells.len());
+        for (i, c) in cells.iter().enumerate() {
+            let x = rect.left() + w * i as f32;
+            let cell = egui::Rect::from_min_max(egui::pos2(x, rect.top()), egui::pos2(x + w - gap, rect.bottom()));
+            let fill = match (c.on, c.empty) {
+                (true, _) => pal.accent,
+                (_, true) => pal.button.gamma_multiply(0.35),
+                _ if over == Some(i) => pal.button.gamma_multiply(1.5),
+                _ => pal.button,
+            };
+            ui.painter().rect_filled(cell, 2.0, fill);
+        }
+        let r = match over.map(|i| (i, &cells[i])) {
+            Some((i, c)) if !c.empty => r.on_hover_text(format!("{}: {}\n{hover}", i + 1, c.name)),
+            Some((i, _)) => r.on_hover_text(format!("{}: empty\n{hover}", i + 1)),
+            None => r,
+        };
+        if r.clicked() {
+            picked = over.filter(|&i| !cells[i].empty);
+        }
+        super::signals_ui::button_target(ui, &r, target);
+    });
+    picked
+}
+
 /// Vertical mixer fader of `size`: the flat slider's rail with the value
 /// line in `color` (`pal.button` = switched off: grey) and `label` (may be
 /// empty) at its foot. Drag / wheel move it like

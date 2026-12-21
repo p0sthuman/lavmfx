@@ -44,6 +44,17 @@ pub fn tree(comp: &Composition) -> J {
         });
         insert(root, &path, leaf);
     };
+    // A command that takes a value: 0..1 over its options.
+    let sweep = |root: &mut J, path: String, what: &str| {
+        let leaf = json!({
+            "FULL_PATH": path,
+            "TYPE": "f",
+            "ACCESS": WRITE,
+            "RANGE": [{"MIN": 0.0, "MAX": 1.0}],
+            "DESCRIPTION": what,
+        });
+        insert(root, &path, leaf);
+    };
     for (path, n) in marked {
         for i in 1..=n {
             action(
@@ -81,6 +92,11 @@ pub fn tree(comp: &Composition) -> J {
         let what = format!("Recall parameter cue {}", cue.name);
         action(&mut root, format!("/composition/cuelist/{}/go", i + 1), &what);
     }
+    sweep(
+        &mut root,
+        "/composition/column".into(),
+        "Launch a column: 0..1 sweeps over them",
+    );
     for ci in 1..=comp.columns.len() {
         action(
             &mut root,
@@ -98,6 +114,11 @@ pub fn tree(comp: &Composition) -> J {
         ] {
             action(&mut root, format!("/composition/layers/{l}/{seg}"), what);
         }
+        sweep(
+            &mut root,
+            format!("/composition/layers/{l}/clip"),
+            "Play one of the layer's clips: 0..1 sweeps over them",
+        );
         // Only slots with something in them (a big grid has thousands of empty ones).
         for (ci, _) in layer.clips.iter().enumerate().filter(|(_, c)| !c.is_empty()) {
             let base = format!("/composition/layers/{l}/clips/{}", ci + 1);
@@ -143,15 +164,7 @@ pub fn tree(comp: &Composition) -> J {
             ("autoeject", "Auto-eject: on from 0.5"),
             ("preload", "Preload: on from 0.5"),
         ] {
-            let path = format!("{base}/{seg}");
-            let leaf = json!({
-                "FULL_PATH": path,
-                "TYPE": "f",
-                "ACCESS": WRITE,
-                "RANGE": [{"MIN": 0.0, "MAX": 1.0}],
-                "DESCRIPTION": what,
-            });
-            insert(&mut root, &path, leaf);
+            sweep(&mut root, format!("{base}/{seg}"), what);
         }
         // Slots of the shown page, as a pad grid plays them (they follow the page).
         if let Some(page) = bin.current() {
@@ -414,6 +427,8 @@ mod tests {
             "/composition/bins/1/clips/1/connect",
             "/composition/bins/1/pages/1/select",
             "/composition/bins/1/clip",
+            "/composition/layers/1/clip",
+            "/composition/column",
             "/composition/bins/1/connectrandomclip",
         ] {
             assert!(leaves.iter().any(|(l, _)| l == p), "{p} listed");

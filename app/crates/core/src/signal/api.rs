@@ -945,7 +945,9 @@ fn drop_mode(comp: &mut Composition, sel: &Selection, address: &str) -> super::l
         Some(control::Value::Bool(_)) => LinkMode::Switch,
         Some(_) => LinkMode::Follow,
         None if last == "press" => LinkMode::Switch,
-        None if address.starts_with("/composition/bins/") && matches!(last, "page" | "clip") => LinkMode::Follow,
+        None if address.starts_with("/composition/bins/") && last == "page" => LinkMode::Follow,
+        // A slot of a bin's page or a layer, a column: swept.
+        None if matches!(last, "clip" | "column") => LinkMode::Follow,
         None => LinkMode::Press,
     }
 }
