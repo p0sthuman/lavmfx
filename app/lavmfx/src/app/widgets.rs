@@ -613,6 +613,94 @@ mod tests {
         assert_eq!(moved(&o, "A", SortMove::Bottom), Some(v(&["B", "C", "A"])));
         assert_eq!(moved(&o, "A", SortMove::Reset), None);
     }
+
+    #[test]
+    fn section_drops() {
+        let o = v(&["A", "B", "C"]);
+        assert_eq!(placed(&o, "A", 0), o);
+        assert_eq!(placed(&o, "A", 1), o, "before its own successor: stays");
+        assert_eq!(placed(&o, "A", 2), v(&["B", "A", "C"]));
+        assert_eq!(placed(&o, "A", 3), v(&["B", "C", "A"]));
+        assert_eq!(placed(&o, "C", 0), v(&["C", "A", "B"]));
+        let h = [20.0, 100.0, 20.0];
+        assert_eq!(drop_slot(10.0, &h, 0.0), (0, 10.0));
+        assert_eq!(drop_slot(10.0, &h, 25.0), (1, 30.0), "lower half of A");
+        assert_eq!(drop_slot(10.0, &h, 90.0), (2, 130.0), "lower half of B");
+        assert_eq!(drop_slot(10.0, &h, 500.0), (3, 150.0));
+    }
+
+    /// Moving a section keeps the places of sections not shown now.
+    #[test]
+    fn hidden_sections_keep_their_place() {
+        let old = v(&["A", "Source", "B", "C"]);
+        assert_eq!(
+            effective_order_all(&v(&["C", "A", "B"]), &old),
+            v(&["C", "A", "Source", "B"])
+        );
+        assert_eq!(effective_order_all(&v(&["B", "A"]), &[]), v(&["B", "A"]));
+    }
+
+    /// Dragging a band down past the next sections reorders the panel; a
+    /// plain click still folds.
+    #[test]
+    fn dragging_a_band_moves_its_section() {
+        let ctx = egui::Context::default();
+        let t = std::cell::Cell::new(0.0);
+        let open = std::cell::Cell::new(true);
+        let run = |pos: egui::Pos2, pressed: Option<bool>| {
+            t.set(t.get() + 1.0 / 60.0);
+            let mut events = vec![egui::Event::PointerMoved(pos)];
+            events.extend(pressed.map(|pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            }));
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(300.0, 600.0))),
+                time: Some(t.get()),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                let mut srt = Sorted::begin(ui, "P");
+                for (name, band) in [("A", "A"), ("Source", "Plasma"), ("C", "C")] {
+                    srt.item_as(ui, name, band, |ui| {
+                        let s = section_header(ui, name, band, true, false);
+                        if name == "A" {
+                            open.set(s.open);
+                        }
+                    });
+                }
+                srt.end(ui);
+            });
+            out.textures_delta.clear();
+        };
+        let drag = |from: f32, to: f32| {
+            let (a, b) = (egui::pos2(40.0, from), egui::pos2(60.0, to));
+            run(a, None);
+            run(a, Some(true));
+            for k in 1..=5 {
+                run(a.lerp(b, k as f32 / 5.0), None);
+            }
+            run(b, Some(false));
+            run(b, None);
+        };
+        let row = |i: f32| ROW_H * (i + 0.5);
+        run(egui::pos2(0.0, 0.0), None);
+        run(egui::pos2(0.0, 0.0), None);
+        drag(row(0.0), row(1.3));
+        assert_eq!(saved_orders(&ctx)["P"], v(&["Source", "A", "C"]));
+        assert!(open.get(), "a drag doesn't fold");
+        drag(row(0.0), row(2.4));
+        assert_eq!(saved_orders(&ctx)["P"], v(&["A", "C", "Source"]), "by its own name");
+        run(egui::pos2(40.0, row(0.0)), Some(true));
+        run(egui::pos2(40.0, row(0.0)), Some(false));
+        run(egui::pos2(40.0, row(0.0)), None);
+        assert!(!open.get(), "a click folds");
+    }
+
     use lavmfx_core::{DisplayUnits, ParameterView, RangeParam};
 
     #[test]
@@ -2452,7 +2540,11 @@ pub fn saved_orders(ctx: &egui::Context) -> Orders {
 #[derive(Clone)]
 struct SortItem {
     panel: String,
+    /// Its name in the saved order.
     title: String,
+    /// Title on its band (differs from `title` when that depends on the
+    /// clip, e.g. a generator's name).
+    band: String,
     /// Order shown this frame, to move from.
     order: Vec<String>,
     menu_done: bool,
@@ -2507,17 +2599,58 @@ pub fn effective_order(saved: &[String], seen: &[String]) -> Vec<String> {
     out
 }
 
-/// Right-click on the band of a sorted item: move it.
+/// `order` with `title` put before the item now at `at` (`order.len()`: last).
+pub fn placed(order: &[String], title: &str, at: usize) -> Vec<String> {
+    let mut o = order.to_vec();
+    let Some(i) = o.iter().position(|t| t == title) else {
+        return o;
+    };
+    let t = o.remove(i);
+    let at = if at > i { at - 1 } else { at };
+    o.insert(at.min(o.len()), t);
+    o
+}
+
+/// Where something dropped at `y` goes among items of these heights stacked
+/// from `top`: the index to insert before, and the line's y.
+fn drop_slot(top: f32, heights: &[f32], y: f32) -> (usize, f32) {
+    let mut t = top;
+    for (i, h) in heights.iter().enumerate() {
+        if y < t + h * 0.5 {
+            return (i, t);
+        }
+        t += h;
+    }
+    (heights.len(), t)
+}
+
+/// A section being dragged by its band.
+#[derive(Debug, Clone, PartialEq)]
+struct SectionDrag {
+    panel: String,
+    title: String,
+}
+
+/// The band of a sorted item: drag it, or right-click, to move the section.
 fn sort_menu(r: &egui::Response, title: &str) {
     let ctx = r.ctx.clone();
     let Some(mut item) = ctx.data(|d| d.get_temp::<SortItem>(sort_item_id())) else {
         return;
     };
-    if item.menu_done || item.title != title {
+    if item.menu_done || item.band != title {
         return;
     }
     item.menu_done = true;
     ctx.data_mut(|d| d.insert_temp(sort_item_id(), item.clone()));
+    let title = item.title.as_str();
+    r.dnd_set_drag_payload(SectionDrag {
+        panel: item.panel.clone(),
+        title: title.to_owned(),
+    });
+    if r.dragged() {
+        super::effects_ui::drag_label(&ctx, &format!("Move {}", item.band));
+        ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
+    }
     let n = item.order.len();
     let i = item.order.iter().position(|t| t == title).unwrap_or(0);
     let mut pick = None;
@@ -2544,22 +2677,46 @@ fn sort_menu(r: &egui::Response, title: &str) {
         }
     });
     let Some(m) = pick else { return };
+    store_order(&ctx, &item.panel, moved(&item.order, title, m));
+}
+
+/// Keep a panel's new section order (`None`: back to the usual one).
+/// Sections the panel doesn't show now (another clip's Source, Audio
+/// while audio controls are hidden) keep their places.
+fn store_order(ctx: &egui::Context, panel: &str, order: Option<Vec<String>>) {
     ctx.data_mut(|d| {
         let orders = d.get_temp_mut_or_default::<Orders>(orders_id());
-        match moved(&item.order, title, m) {
+        match order {
             Some(o) => {
-                orders.insert(item.panel.clone(), o);
+                let old = orders.get(panel).cloned().unwrap_or_default();
+                orders.insert(panel.to_owned(), effective_order_all(&o, &old));
             }
             None => {
-                orders.remove(&item.panel);
+                orders.remove(panel);
             }
         }
     });
     ctx.request_repaint();
 }
 
-/// A run of panel sections the user can put in another order (right-click
-/// a section's band). Sections are drawn in code order, each placed where
+/// `order` plus the titles only `old` has, each after its neighbour there.
+fn effective_order_all(order: &[String], old: &[String]) -> Vec<String> {
+    let mut out = order.to_vec();
+    for (i, t) in old.iter().enumerate() {
+        if out.contains(t) {
+            continue;
+        }
+        let at = old[..i]
+            .last()
+            .and_then(|p| out.iter().position(|x| x == p))
+            .map_or(0, |p| p + 1);
+        out.insert(at, t.clone());
+    }
+    out
+}
+
+/// A run of panel sections the user can put in another order (drag a
+/// section's band, or right-click it). Sections are drawn in code order, each placed where
 /// the saved order puts it, using the heights they had last frame.
 pub struct Sorted {
     panel: String,
@@ -2608,6 +2765,17 @@ impl Sorted {
     /// One sortable item (a section, maybe with what follows it) under
     /// `title`, the title of its first section band.
     pub fn item<R>(&mut self, ui: &mut egui::Ui, title: &str, body: impl FnOnce(&mut egui::Ui) -> R) -> R {
+        self.item_as(ui, title, title, body)
+    }
+
+    /// [`Sorted::item`] whose band says `band` while the order knows it as `title`.
+    pub fn item_as<R>(
+        &mut self,
+        ui: &mut egui::Ui,
+        title: &str,
+        band: &str,
+        body: impl FnOnce(&mut egui::Ui) -> R,
+    ) -> R {
         self.seen.push(title.to_owned());
         let y = match self.order.iter().position(|t| t == title) {
             Some(i) => {
@@ -2633,6 +2801,7 @@ impl Sorted {
                 SortItem {
                     panel: self.panel.clone(),
                     title: title.to_owned(),
+                    band: band.to_owned(),
                     order: self.order.clone(),
                     menu_done: false,
                 },
@@ -2646,6 +2815,52 @@ impl Sorted {
         out
     }
 
+    /// A section of this panel dragged over the run: a line where it would
+    /// land; dropped, it goes there. Near the panel's top / bottom edge the
+    /// panel scrolls.
+    fn drop_target(&self, ui: &mut egui::Ui, bottom: f32) {
+        let ctx = ui.ctx().clone();
+        let Some(drag) = egui::DragAndDrop::payload::<SectionDrag>(&ctx).filter(|d| d.panel == self.panel) else {
+            return;
+        };
+        let view = ui.clip_rect();
+        let area = egui::Rect::from_x_y_ranges(ui.max_rect().x_range(), view.y_range());
+        let Some(pos) = ctx.pointer_latest_pos().filter(|p| area.contains(*p)) else {
+            return;
+        };
+        let released = ctx.input(|i| i.pointer.any_released());
+        if !released {
+            const EDGE: f32 = 24.0;
+            let push = (view.top() + EDGE - pos.y).max(0.0) - (pos.y - (view.bottom() - EDGE)).max(0.0);
+            if push != 0.0 {
+                ui.scroll_with_delta_animation(vec2(0.0, push * 0.5), egui::style::ScrollAnimation::none());
+                ctx.request_repaint();
+            }
+        }
+        let order = effective_order(&self.order, &self.seen);
+        let heights: Vec<f32> = order
+            .iter()
+            .map(|t| self.new_heights.get(t).copied().unwrap_or(0.0))
+            .collect();
+        let (at, y) = drop_slot(self.top, &heights, pos.y.min(bottom));
+        let new = placed(&order, &drag.title, at);
+        // Dropped next to itself it stays: no line.
+        if new == order {
+            return;
+        }
+        if released {
+            store_order(&ctx, &self.panel, Some(new));
+            return;
+        }
+        let y = y - self.gap * 0.5;
+        ctx.layer_painter(egui::LayerId::new(
+            egui::Order::Foreground,
+            egui::Id::unique("section-drop-line"),
+        ))
+        .with_clip_rect(view)
+        .hline(area.x_range(), y, egui::Stroke::new(3.0, super::theme::cur().drop));
+    }
+
     /// End the run: take its room in `ui`.
     pub fn end(self, ui: &mut egui::Ui) {
         let total: f32 = self.new_heights.values().sum();
@@ -2655,6 +2870,7 @@ impl Sorted {
                 .iter()
                 .any(|(t, h)| (self.heights.get(t).copied().unwrap_or(-1.0) - h).abs() > 0.5);
         let bottom = self.bottom.max(self.top + total);
+        self.drop_target(ui, bottom);
         ui.advance_cursor_after_rect(egui::Rect::from_min_max(
             egui::pos2(self.left, self.top),
             egui::pos2(self.left + self.width, bottom - self.gap),
