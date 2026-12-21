@@ -83,6 +83,11 @@ pub struct Audio {
     /// Global FFT threshold 0..0.95 of the meter (all FFT sources; each
     /// drive's own Thresh comes after it).
     pub fft_threshold: f64,
+    /// Global FFT smoothing 0 (off) … 1 (all FFT sources, before the
+    /// threshold; each drive's own Smooth comes after it).
+    pub fft_smooth: f64,
+    /// The Low / Mid / High tracks FFT drives follow.
+    pub fft_tracks: lavmfx_core::fft::Tracks,
     /// Fan Noise Reduction 0 (off) … 1: the input's steady noise floor (laptop
     /// fans) is learned per band and gated out of the External FFT.
     pub fan_noise: f64,
@@ -131,6 +136,8 @@ impl Default for Audio {
             buffer_size: 480,
             fft_gain: 1.0,
             fft_threshold: 0.0,
+            fft_smooth: 0.0,
+            fft_tracks: Default::default(),
             fan_noise: 0.0,
             fft_input: 0,
             smpte_fps: Default::default(),
@@ -1682,55 +1689,21 @@ fn audio_page(ui: &mut egui::Ui, view: &mut AudioPage, a: &mut Audio) {
         ui,
         "Plays clip audio. Clip audio also feeds the Composition / Layer FFT sources.",
     );
-    heading(ui, "Audio Input Device");
-    device_combo(
+    heading(ui, "Audio Input and FFT");
+    if super::fft_ui::settings(ui, "prefs", &devs, a) {
+        view.devices = None;
+        view.retry = true;
+    }
+    ui.label(RichText::new(&view.status).small());
+    super::fft_ui::track_editor(ui, 110.0, &view.spectrum, a.fft_threshold, &mut a.fft_tracks);
+    super::fft_ui::axis(ui);
+    note(
         ui,
-        "pref-in",
-        &devs.inputs,
-        devs.default_input.as_deref(),
-        &mut a.input_device,
+        "Parameters follow this input with the cogwheel › External FFT; Composition and Layer FFT follow clip audio. Low, Mid and High are the bands behind the L, M and H buttons: drag one left / right to tune it, up / down to make it wider or narrower. These are the same settings as in View › Panels › External FFT.",
     );
     note(
         ui,
         "\"Monitor of …\" devices listen to what an output plays (another player, the system mix).",
-    );
-    heading(ui, "External Audio FFT Input");
-    fft_input_combo(ui, "prefs", &devs, a);
-    ui.label(RichText::new(&view.status).small());
-    spectrum_meter(ui, &view.spectrum);
-    note(
-        ui,
-        "Parameters follow this input with the cogwheel › External FFT. Composition and Layer FFT follow clip audio.",
-    );
-    heading(ui, "Audio FFT Input Gain");
-    ui.add(
-        egui::Slider::new(&mut a.fft_gain, 0.0..=40.0)
-            .logarithmic(true)
-            .custom_formatter(|v, _| format!("{v:.2}×")),
-    );
-    heading(ui, "Audio FFT Threshold");
-    ui.horizontal(|ui| {
-        super::widgets::thresh_knob(ui, &mut a.fft_threshold, "Thresh");
-        ui.label(
-            RichText::new("Quieter sound (ambient noise) is ignored by every FFT-driven parameter: External, Composition and Layer FFT. Each parameter's own Thresh adds to it.")
-                .small()
-                .weak(),
-        );
-    });
-    heading(ui, "Fan Noise Reduction");
-    ui.horizontal(|ui| {
-        ui.add(egui::Slider::new(&mut a.fan_noise, 0.0..=1.0).custom_formatter(|v, _| {
-            if v <= 0.0 {
-                "Off".into()
-            } else {
-                format!("{:.0} %", v * 100.0)
-            }
-        }))
-        .on_hover_text("0 = off. Double-click the value to type it.");
-    });
-    note(
-        ui,
-        "Removes the steady hum of laptop fans (or any constant noise) from the External FFT input: the quietest level of each band over the last few seconds is learned as noise and gated out. Higher = stronger. It keeps learning while the input is open (so it works the moment it's on) and follows the input gain. Sounds held steady for longer than ~4 s get weaker.",
     );
     heading(ui, "SMPTE Timecode Framerate");
     egui::ComboBox::from_id_salt("pref-smpte-fps")
@@ -1824,27 +1797,6 @@ pub fn fft_input_combo(ui: &mut egui::Ui, salt: &str, devs: &lavmfx_audio::Devic
                 ui.selectable_value(&mut a.fft_input, n, label(n));
             }
         });
-}
-
-/// Small bar display of a spectrum (Preferences › Audio).
-fn spectrum_meter(ui: &mut egui::Ui, s: &lavmfx_core::fft::Spectrum) {
-    let pal = theme::pal(ui);
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width().min(420.0), 40.0), egui::Sense::hover());
-    ui.painter().rect_filled(rect, 2.0, pal.field);
-    let w = rect.width() / s.len() as f32;
-    for (i, v) in s.iter().enumerate() {
-        let h = v.clamp(0.0, 1.0) * (rect.height() - 2.0);
-        let x = rect.left() + i as f32 * w;
-        ui.painter().rect_filled(
-            egui::Rect::from_min_max(
-                egui::pos2(x + 1.0, rect.bottom() - 1.0 - h),
-                egui::pos2(x + w - 1.0, rect.bottom() - 1.0),
-            ),
-            0.0,
-            pal.accent,
-        );
-    }
-    ui.ctx().request_repaint();
 }
 
 #[cfg(test)]

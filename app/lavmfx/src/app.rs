@@ -46,6 +46,7 @@ pub(crate) use dock::config_dir;
 mod bin_run;
 mod bin_ui;
 mod ffgl_host;
+mod fft_ui;
 mod gpu_check;
 mod help;
 mod isf_host;
@@ -240,6 +241,11 @@ pub struct LavmfxApp {
     preview_opening: Option<Opening>,
     /// Composition-time step of the last tick (for the preview).
     last_dt: f64,
+    /// The audio input's spectrum this frame after the global Smooth (not
+    /// the threshold), mixed and per channel.
+    fft_external: lavmfx_core::fft::Spectrum,
+    fft_channels: lavmfx_core::fft::ChannelSpectra,
+    fft_smoother: lavmfx_core::fft::Smoother,
     /// Pending Composition › Open… dialog.
     comp_picker: Option<mpsc::Receiver<Option<PathBuf>>>,
     /// Pending "Save As…" file dialog.
@@ -526,6 +532,9 @@ impl LavmfxApp {
             preview: None,
             preview_opening: None,
             last_dt: 0.0,
+            fft_external: lavmfx_core::fft::SILENT,
+            fft_channels: [lavmfx_core::fft::SILENT; lavmfx_core::fft::MAX_CHANNELS],
+            fft_smoother: Default::default(),
             layer_rows: Vec::new(),
         };
         if let Some(l) = dock::load_current() {
@@ -3157,7 +3166,7 @@ impl LavmfxApp {
 
     /// External FFT as ISF `audioFFT` inputs see it (after the global threshold).
     fn isf_fft(&self) -> lavmfx_core::fft::Spectrum {
-        lavmfx_core::fft::gate_spectrum(&self.audio.external(), self.prefs.audio.fft_threshold)
+        lavmfx_core::fft::gate_spectrum(&self.fft_external, self.prefs.audio.fft_threshold)
     }
 
     /// Video Router clips list the current layers / groups as inputs.
@@ -5719,7 +5728,7 @@ impl eframe::App for LavmfxApp {
         if self.prefs_win.open {
             self.prefs_win.audio.status = self.audio.status();
             self.prefs_win.audio.out_status = self.audio.out_status();
-            self.prefs_win.audio.spectrum = self.audio.external();
+            self.prefs_win.audio.spectrum = self.fft_external;
         }
         if prefs::ffgl_rescan_wanted(false) {
             let _ = self.ffgl.reload(&self.prefs.folders.ffgl_plugins);
@@ -5801,8 +5810,20 @@ impl eframe::App for LavmfxApp {
         if std::mem::take(&mut self.prefs_win.audio.retry) {
             self.audio.retry();
         }
-        // Global FFT threshold first; each drive's own Thresh comes after.
-        let thr = self.prefs.audio.fft_threshold;
+        // Global FFT smoothing and threshold first; each drive's own come after.
+        use lavmfx_core::fft::MAX_CHANNELS;
+        let (thr, smooth, dt) = (
+            self.prefs.audio.fft_threshold,
+            self.prefs.audio.fft_smooth,
+            self.last_dt,
+        );
+        let sm = &mut self.fft_smoother;
+        self.fft_external = sm.step(0, &self.audio.external(), smooth, dt);
+        self.fft_channels = std::array::from_fn(|ch| sm.step(1 + ch, &self.audio.external_channel(ch), smooth, dt));
+        let fft_composition = sm.step(1 + MAX_CHANNELS, &self.audio.composition(), smooth, dt);
+        let fft_layers: Vec<_> = (self.audio.layers(self.comp.layers.len()).iter().enumerate())
+            .map(|(k, s)| sm.step(2 + MAX_CHANNELS + k, s, smooth, dt))
+            .collect();
         widgets::set_fft_channels(self.audio.external_channels());
         self.tick_beat();
         let gate = |s: &lavmfx_core::fft::Spectrum| lavmfx_core::fft::gate_spectrum(s, thr);
@@ -5827,10 +5848,11 @@ impl eframe::App for LavmfxApp {
             dt: self.last_dt,
             beats: self.clock.beats(),
             transitions,
-            external: gate(&self.audio.external()),
-            external_channels: std::array::from_fn(|ch| gate(&self.audio.external_channel(ch))),
-            composition: gate(&self.audio.composition()),
-            layers: self.audio.layers(self.comp.layers.len()).iter().map(gate).collect(),
+            external: gate(&self.fft_external),
+            external_channels: self.fft_channels.map(|s| gate(&s)),
+            fft_tracks: self.prefs.audio.fft_tracks,
+            composition: gate(&fft_composition),
+            layers: fft_layers.iter().map(gate).collect(),
             beat: self.beat_now,
             signals: Some(&self.signal_frame),
             taps: Some(&taps),

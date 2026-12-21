@@ -2149,18 +2149,19 @@ pub fn value_knob(ui: &mut egui::Ui, label: &str, v: &mut f64, range: (f64, f64)
     r
 }
 
-/// FFT drive (External / Composition / Layer FFT): L·M·H band buttons, the
-/// spectrum this param sees with its band range (drag the edges, or drag
-/// inside to move it), the output meter, Gain and Fall knobs.
+/// FFT drive (External / Composition / Layer FFT): L·M·H buttons to follow a
+/// track, the spectrum this param sees with what it listens to (dragging it
+/// gives the param a band of its own: edges, or inside to move and widen it),
+/// the output meter, Gain, Smooth, Fall and Thresh knobs.
 fn fft_controls(ui: &mut egui::Ui, d: &mut lavmfx_core::drive::Drive, pid: lavmfx_core::Id) {
     use lavmfx_core::fft::{self, GAIN_MAX, Preset};
     let pal = super::theme::cur();
     ui.vertical(|ui| {
         ui.spacing_mut().item_spacing.y = 2.0;
-        let current = d.fft.preset();
+        let current = d.fft.track;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
-            for (p, name, hover) in Preset::ALL {
+            for (p, name, _) in Preset::ALL {
                 let on = current == Some(p);
                 let b =
                     egui::Button::new(
@@ -2170,6 +2171,10 @@ fn fft_controls(ui: &mut egui::Ui, d: &mut lavmfx_core::drive::Drive, pid: lavmf
                     )
                     .fill(if on { pal.accent_dim } else { pal.button })
                     .min_size(vec2(18.0, 16.0));
+                let hover = format!(
+                    "Follow the track {}\nTune the tracks in View › Panels › External FFT",
+                    super::fft_ui::describe(p, d.tracks.get(p))
+                );
                 if ui.add(b).on_hover_text(hover).clicked() {
                     d.fft.set_preset(p);
                 }
@@ -2184,11 +2189,16 @@ fn fft_controls(ui: &mut egui::Ui, d: &mut lavmfx_core::drive::Drive, pid: lavmf
         let painter = ui.painter_at(rect.expand(1.0));
         painter.rect_filled(rect, 2.0, pal.field);
         let x_of = |t: f64| rect.left() + t.clamp(0.0, 1.0) as f32 * rect.width();
-        let (lo, hi) = (d.fft.lo.min(d.fft.hi), d.fft.lo.max(d.fft.hi));
+        let (lo, hi) = d.fft.range(&d.tracks);
         let band = egui::Rect::from_x_y_ranges(x_of(lo)..=x_of(hi).max(x_of(lo) + 2.0), rect.y_range());
-        painter.rect_filled(band, 0.0, pal.accent.gamma_multiply(0.18));
+        let tone = pal.accent.gamma_multiply(0.18);
+        match d.fft.track {
+            Some(p) => super::fft_ui::hump(&painter, rect, d.tracks.get(p), tone, pal.accent),
+            None => {
+                painter.rect_filled(band, 0.0, tone);
+            }
+        }
         let bw = rect.width() / fft::BANDS as f32;
-        let inside = d.fft.bands();
         let hgt = rect.height() - 2.0;
         let thr = d.fft.threshold.clamp(0.0, 0.99) as f32;
         let y_thr = rect.bottom() - 1.0 - thr * hgt;
@@ -2206,7 +2216,7 @@ fn fft_controls(ui: &mut egui::Ui, d: &mut lavmfx_core::drive::Drive, pid: lavmf
                 )
             };
             // Below the threshold = cut (dim); above it = what drives the param.
-            let (on, cut) = if inside.contains(&i) {
+            let (on, cut) = if d.fft.weight(i, &d.tracks) > 0.0 {
                 (pal.accent, pal.accent.gamma_multiply(0.3))
             } else {
                 (pal.text_weak.gamma_multiply(0.6), pal.text_weak.gamma_multiply(0.25))
@@ -2228,7 +2238,7 @@ fn fft_controls(ui: &mut egui::Ui, d: &mut lavmfx_core::drive::Drive, pid: lavmf
                 x += 7.0;
             }
         }
-        // Output level (after gain and fall) as a line across the band.
+        // Output level (after gain, smooth and fall) as a line across the band.
         let y = rect.bottom() - 1.0 - d.phase.clamp(0.0, 1.0) as f32 * (rect.height() - 2.0);
         painter.line_segment(
             [egui::pos2(band.left(), y), egui::pos2(band.right(), y)],
@@ -2251,13 +2261,16 @@ fn fft_controls(ui: &mut egui::Ui, d: &mut lavmfx_core::drive::Drive, pid: lavmf
                 egui::Sense::drag(),
             );
             let dx = r.drag_delta().x as f64 / span;
-            if r.dragged() && dx != 0.0 {
+            // Up = wider, as for the tracks.
+            let grow = -f64::from(r.drag_delta().y / rect.height()) * 0.25;
+            if r.dragged() && r.drag_delta() != egui::Vec2::ZERO {
                 match which {
-                    0 => d.fft.lo = (lo + dx).clamp(0.0, hi),
-                    1 => d.fft.hi = (hi + dx).clamp(lo, 1.0),
+                    0 => d.fft.set_band((lo + dx).clamp(0.0, hi), hi),
+                    1 => d.fft.set_band(lo, (hi + dx).clamp(lo, 1.0)),
                     _ => {
                         let dx = dx.clamp(-lo, 1.0 - hi);
-                        (d.fft.lo, d.fft.hi) = (lo + dx, hi + dx);
+                        let grow = grow.max(-(hi - lo) / 2.0 + 0.01);
+                        d.fft.set_band(lo + dx - grow, hi + dx + grow);
                     }
                 }
             }
@@ -2278,7 +2291,8 @@ fn fft_controls(ui: &mut egui::Ui, d: &mut lavmfx_core::drive::Drive, pid: lavmf
                 painter.line_segment([egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())], (1.5, col));
             }
             r.on_hover_text(format!(
-                "Band {:.0} Hz – {:.0} Hz (drag the edges or the band)",
+                "Band {:.0} Hz – {:.0} Hz (drag the edges, or the band: left / right moves it, up / down widens \
+                 it; it's then this parameter's own band)",
                 fft::freq_at(lo),
                 fft::freq_at(hi)
             ));
@@ -2286,8 +2300,12 @@ fn fft_controls(ui: &mut egui::Ui, d: &mut lavmfx_core::drive::Drive, pid: lavmf
         ui.ctx().request_repaint();
     });
     value_knob(ui, "Gain", &mut d.fft.gain, (0.0, GAIN_MAX), 1.0).on_hover_text(format!("Gain {:.2}×", d.fft.gain));
+    value_knob(ui, "Smooth", &mut d.fft.smooth, (0.0, 1.0), 0.0).on_hover_text(format!(
+        "Smooth: {:.2} s, evens out the level up and down alike (soft, no jumps); 0 = off",
+        fft::smooth_time(d.fft.smooth)
+    ));
     value_knob(ui, "Fall", &mut d.fft.fall, (0.0, 1.0), 0.3).on_hover_text(format!(
-        "Fall: {:.2} s over the full range (right = slower, longer tail)",
+        "Fall: {:.2} s over the full range (jumps up at once; right = slower way down, longer tail)",
         d.fft.fall_time()
     ));
     value_knob(ui, "Thresh", &mut d.fft.threshold, (0.0, 0.95), 0.0).on_hover_text(format!(
