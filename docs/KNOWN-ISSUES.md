@@ -143,7 +143,7 @@ approach. See [CONTRIBUTING.md](../CONTRIBUTING.md).
 ## Platforms
 
 - **Windows:** packages aren't code-signed. The DirectX 12 backend compiles
-  the shaders slowly on first start (up to a minute); Vulkan is the default.
+  the shaders slowly at every start (a minute or two); Vulkan is the default.
   FFGL plugins on Windows haven't been tried by hand.
 - **Linux:** with all screens off (DPMS), the app slows
   to about 16 fps until the screens wake.

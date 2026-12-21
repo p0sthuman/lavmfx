@@ -1,3 +1,7 @@
 # Shell scripts must keep LF line endings: bash can't run CRLF files, which a
 # Windows checkout with core.autocrlf would otherwise produce.
 *.sh text eol=lf
+
+# Signed files are compared byte by byte: no line-ending changes.
+app/crates/update/testdata/* -text
+*.pub -text

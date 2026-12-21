@@ -274,8 +274,10 @@ When a check needs sound, start at a low volume.
   - The build now links the system libudev for game controllers, so check
     that it starts.
 - **Windows 10 / 11:**
-  - The portable zip on different GPUs: Vulkan and DirectX 12, fullscreen on
-    a second display, sound (WASAPI), MIDI and the log file.
+  - The portable zip on AMD and Intel GPUs: Vulkan and DirectX 12, fullscreen
+    on a second display, sound (WASAPI), MIDI and the log file. On an NVIDIA
+    laptop (Windows 11, 2026-12-21) `tools/mcp-check.py` passes with both;
+    DirectX 12 took 78 to 107 s to start.
 - **macOS:**
   - Building from source on Intel and Apple silicon, and reporting what
     fails.

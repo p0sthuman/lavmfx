@@ -158,8 +158,8 @@ outputs (Preferences › NDI).
   or `WGPU_BACKEND=gl` picks another backend, and
   `LAVMFX_PRESENT=vsync|novsync|mailbox|immediate` changes how frames reach the
   screen. On Windows, the `troubleshooting` folder has double-click tests for
-  these that save their own log. DirectX 12 compiles the shaders slowly on the
-  first start (up to a minute).
+  these that save their own log. DirectX 12 compiles the shaders slowly at
+  every start (a minute or two).
 - **Fresh start**: rename the settings folder above.
 
 ## Build from source

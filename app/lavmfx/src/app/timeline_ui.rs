@@ -1040,6 +1040,10 @@ impl LavmfxApp {
                 .max_rect(head.shrink(3.0))
                 .layout(egui::Layout::top_down(egui::Align::Min)),
         );
+        // Two rows have to fit the header.
+        let gap = 2.0;
+        child.spacing_mut().item_spacing.y = gap;
+        child.spacing_mut().interact_size.y = (TRACK_H - 6.0 - gap) / 2.0;
         let tr = &mut self.comp.timeline.tracks[ti];
         child.horizontal(|ui| {
             ui.add(
@@ -1618,6 +1622,7 @@ impl LavmfxApp {
                     .max_rect(Rect::from_min_max(pos2(head.min.x + 3.0, head.min.y + 16.0), head.max))
                     .layout(egui::Layout::left_to_right(egui::Align::Center)),
             );
+            child.spacing_mut().interact_size.y = 16.0;
             let mut mute = lane.mute;
             widgets::toggle_box(
                 &mut child,

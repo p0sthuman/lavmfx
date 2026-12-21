@@ -58,6 +58,13 @@ Report that summary as it is: every FAIL with its output, and every NOT CHECKED
 line. A test that skips still says "ok", so it is not a pass. Never write
 "tests pass" when the summary lists skips that touch your change.
 
+**`tools/mcp-check.py`** (Python 3, Linux and Windows) checks the built app
+itself: it starts a copy with its own settings folder, calls every MCP tool,
+plays test media it makes, takes pictures of the window and writes a report. Run
+it after changes to playback, rendering, the REST API or the MCP server. `serve`
+leaves the app open and `call <tool> '<json>'` tries one tool. A window opens on
+the screen (tell the human first); the test media are silent.
+
 ## Working across Linux, Windows and macOS
 
 The app ships for Linux and Windows; macOS is planned. Each system compiles
@@ -88,6 +95,7 @@ only its own `cfg(...)` code, so a change can build here and break elsewhere.
 |---|---|---|---|
 | Build + tests | here | MSVC; or cross-check from Linux (`tools/check.sh`) | CI only (compile check) |
 | FFGL host test | `tools/ffgl-test-plugins.sh`, then `tools/check.sh` | no test plugins yet: try one plugin by hand | not built |
+| App and MCP check | `tools/mcp-check.py` | `python tools/mcp-check.py`: also closes the window and checks the exit | no |
 | Packages | `packaging/build-linux-*.sh` | `packaging/build-windows-native.sh` (Git Bash) | not yet |
 
 `packaging/*` scripts write into `dist/` under the release's version number.
@@ -107,7 +115,7 @@ and put them back afterwards, so you don't overwrite a published release.
 | `app/crates/update` | Update check, signature check and install |
 | `app/lavmfx` | The app (egui): `src/app.rs` main window, `src/app/*` panels (`panels.html`: the control panels' web page), `src/output.rs` output windows |
 | `app/lavmfx-mcp` | MCP server (stdio) for AI assistants; talks to the app's REST `/api/v1/lavmfx/…` endpoints (`src/app/agent_api.rs`). See `docs/mcp.md` |
-| `tools/` | `check.sh` (the checks before "done"), `ffgl-test-plugins.sh` (FFGL test plugins) |
+| `tools/` | `check.sh` (the checks before "done"), `mcp-check.py` (checks the running app through its MCP server), `ffgl-test-plugins.sh` (FFGL test plugins) |
 | `.github/workflows/` | CI: Linux, Windows, macOS |
 | `packaging/` | Portable build scripts (Linux native, Linux portable + AppImage in a podman container, Windows cross-build, Windows native build + installer) |
 

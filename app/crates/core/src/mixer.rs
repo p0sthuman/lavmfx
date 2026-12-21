@@ -467,6 +467,13 @@ fn settings(comp: &Composition, m: &mut Mixer, body: &J) -> Result<(), ApiError>
             m.set_side(side, source_id(comp, key, v)?);
         }
     }
+    // The same on both sides: `set_side` would leave one of them empty.
+    if let (Some(a), Some(b)) = (body.get("a"), body.get("b"))
+        && let (Some(a), Some(b)) = (source_id(comp, "a", a)?, source_id(comp, "b", b)?)
+        && a == b
+    {
+        return Err(bad("'a' and 'b' must be different layers or groups"));
+    }
     for (key, p) in [("curve_a", &mut m.curve_a), ("curve_b", &mut m.curve_b)] {
         let Some(v) = body.get(key) else { continue };
         let i = v
@@ -768,6 +775,12 @@ mod tests {
         for (path, body, code) in [
             ("add", json!({ "a": { "layer": 9 } }), 404),
             ("add", json!({ "name": "mixer 1" }), 400),
+            ("add", json!({ "a": { "layer": 1 }, "b": { "layer": 1 } }), 400),
+            (
+                "set",
+                json!({ "mixer": "drums", "a": { "layer": 3 }, "b": { "layer": 3 } }),
+                400,
+            ),
             ("set", json!({ "mixer": "drums", "time": 2, "rename": "7" }), 400),
             ("set", json!({ "mixer": "drums", "a": { "layer": 1 }, "fader": 2 }), 400),
             ("set", json!({ "mixer": 3 }), 404),
