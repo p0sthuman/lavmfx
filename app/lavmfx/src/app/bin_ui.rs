@@ -1329,10 +1329,8 @@ impl LavmfxApp {
             return;
         };
         let label = format!("{} · {}", self.comp.bins[b].name, self.comp.bins[b].pages[p].name);
-        let li = (0..self.playing.len())
-            .find(|&l| self.bin_clip_on(l) == Some(id))
-            .filter(|&l| l < self.comp.layers.len())
-            .unwrap_or(0);
+        let on = self.bin_clip_layer(id);
+        let li = on.unwrap_or(0);
         let clip = self.comp.bins[b].pages[p].clips.remove(i);
         let before = clip.clone();
         let ci = self.comp.layers[li].clips.len();
@@ -1346,7 +1344,11 @@ impl LavmfxApp {
         }
         let trigger = self.clip_panel_bin.take().is_some_and(|(_, t)| t);
         self.selected_clip = None;
-        self.selected_layer = selected_layer;
+        // A click in the panel selects the layer the clip plays on, as for a
+        // grid clip. One that isn't playing has no layer: nothing changes.
+        if on.is_none() {
+            self.selected_layer = selected_layer;
+        }
         let clip = match self.comp.layers[li].clips.get(ci).map(|c| c.id) {
             Some(cid) if cid == id => self.comp.layers[li].clips.remove(ci),
             // The panel replaced the clip (a new id): keep what it made.
