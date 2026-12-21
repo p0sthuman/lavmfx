@@ -2236,8 +2236,6 @@ pub struct Section {
     pub open: bool,
     /// The band (put controls at its right with [`band_right`]).
     pub header: egui::Rect,
-    /// The band's title part (click folds; drags can start here).
-    pub title: egui::Response,
 }
 
 /// Section band: grey full-width strip, drawn fold arrow, title;
@@ -2359,18 +2357,32 @@ pub fn store_fold(ui: &egui::Ui, salt: &impl std::fmt::Debug, open: bool, defaul
     }
 }
 
-/// [`section_header_dim`] whose open state is the caller's `open` (kept in
-/// the model, e.g. an effect's fold saved with the project).
-pub fn section_header_state(
-    ui: &mut egui::Ui,
-    id_salt: impl std::hash::Hash + std::fmt::Debug,
-    title: &str,
-    open: &mut bool,
-    accent: bool,
-    dim: bool,
-) -> Section {
-    let id = ui.make_persistent_id(("section", id_salt));
-    section_band(ui, id, title, open, accent, dim)
+/// Fold triangle: pointing down when open, right when folded.
+pub fn fold_arrow(painter: &egui::Painter, c: egui::Pos2, open: bool, color: Color32) {
+    let s = 3.5;
+    let pts = if open {
+        vec![
+            egui::pos2(c.x - s, c.y - s * 0.6),
+            egui::pos2(c.x + s, c.y - s * 0.6),
+            egui::pos2(c.x, c.y + s * 0.8),
+        ]
+    } else {
+        vec![
+            egui::pos2(c.x - s * 0.6, c.y - s),
+            egui::pos2(c.x + s * 0.8, c.y),
+            egui::pos2(c.x - s * 0.6, c.y + s),
+        ]
+    };
+    painter.add(egui::Shape::convex_polygon(pts, color, egui::Stroke::NONE));
+}
+
+/// Drag handle: two columns of three dots.
+pub fn drag_grip(painter: &egui::Painter, c: egui::Pos2, color: Color32) {
+    for x in [-2.0, 2.0] {
+        for y in [-4.0, 0.0, 4.0] {
+            painter.circle_filled(c + vec2(x, y), 1.2, color);
+        }
+    }
 }
 
 /// The section band itself; a click on its title part toggles `open`.
@@ -2395,23 +2407,12 @@ fn section_band(ui: &mut egui::Ui, id: egui::Id, title: &str, open: &mut bool, a
     };
     let painter = ui.painter();
     painter.rect_filled(band, 0.0, fill);
-    // Fold arrow.
-    let c = egui::pos2(band.left() + 9.0, band.center().y);
-    let s = 3.5;
-    let pts = if *open {
-        vec![
-            egui::pos2(c.x - s, c.y - s * 0.6),
-            egui::pos2(c.x + s, c.y - s * 0.6),
-            egui::pos2(c.x, c.y + s * 0.8),
-        ]
-    } else {
-        vec![
-            egui::pos2(c.x - s * 0.6, c.y - s),
-            egui::pos2(c.x + s * 0.8, c.y),
-            egui::pos2(c.x - s * 0.6, c.y + s),
-        ]
-    };
-    painter.add(egui::Shape::convex_polygon(pts, pal.text_weak, egui::Stroke::NONE));
+    fold_arrow(
+        painter,
+        egui::pos2(band.left() + 9.0, band.center().y),
+        *open,
+        pal.text_weak,
+    );
     painter.text(
         egui::pos2(band.left() + 19.0, band.center().y),
         egui::Align2::LEFT_CENTER,
@@ -2423,7 +2424,6 @@ fn section_band(ui: &mut egui::Ui, id: egui::Id, title: &str, open: &mut bool, a
     Section {
         open: *open,
         header: band,
-        title: r,
     }
 }
 

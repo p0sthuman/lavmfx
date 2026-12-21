@@ -239,6 +239,17 @@ pub const PRESETS: &[&str] = &[
     "Monitor Top Left",
 ];
 
+/// `tabs` side by side in equal columns (debug screenshots).
+pub fn columns(tabs: &[Tab]) -> DockState<Tab> {
+    let mut dock = DockState::new(tabs[..1].to_vec());
+    let mut node = egui_dock::NodeIndex::root();
+    for (i, t) in tabs.iter().enumerate().skip(1) {
+        let share = 1.0 / (tabs.len() - i + 1) as f32;
+        [_, node] = dock.main_surface_mut().split_right(node, share, vec![*t]);
+    }
+    dock
+}
+
 /// A built-in layout (unknown names give "Default").
 pub fn preset(name: &str) -> DockState<Tab> {
     let mut d = preset_base(name);
