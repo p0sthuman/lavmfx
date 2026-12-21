@@ -189,6 +189,8 @@ When a check needs sound, start at a low volume.
   - Drag a signal by its ≡ handle onto a parameter row: the parameter
     follows it. Try two signals on one parameter with each Combine mode,
     and the … transform (invert, range, steps, smoothing).
+  - Limit a signal: Min and Max on its row (in the parameter's units), or
+    the two handles on top of the slider (drag, or click to type).
   - A broken formula shows its error and keeps the last good one running.
   - `/composition/signals/<name>` over OSC and REST, and MIDI / key learn
     on a value's slider.

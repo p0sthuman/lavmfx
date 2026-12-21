@@ -688,7 +688,8 @@ impl LavmfxApp {
                             dock::focus_tab(&mut app.dock, dock::Tab::Timeline);
                         }
                         // `=signals`: the Signals panel next to the Clip panel, with a value, a
-                        // formula reading it and a broken formula; layer 1's master follows both.
+                        // formula reading it and a broken formula; layer 1's master follows both
+                        // (the value within 20..75 %).
                         Ok("signals") => {
                             if let Some(p) = app.dock.find_tab(&dock::Tab::Clip) {
                                 app.dock[p.surface][p.node].append_tab(dock::Tab::Signals);
@@ -715,6 +716,8 @@ impl LavmfxApp {
                                 let inp = l.master.inputs.get_or_insert_with(Default::default);
                                 inp.bind(v);
                                 inp.bind(f);
+                                inp.bindings[0].transform.set_low(0.2, 0.0, 1.0);
+                                inp.bindings[0].transform.set_high(0.75, 0.0, 1.0);
                             }
                             app.selected_layer = Some(0);
                         }
