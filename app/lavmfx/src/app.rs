@@ -680,6 +680,10 @@ impl LavmfxApp {
                             log::warn!("LAVMFX_SCREENSHOT_LAYOUT: unknown layout {name}");
                         }
                     }
+                    // Debug: `LAVMFX_SCREENSHOT_NODASH=1` hides the dashboards.
+                    if std::env::var_os("LAVMFX_SCREENSHOT_NODASH").is_some() {
+                        app.view.dashboards = false;
+                    }
                     // Debug: `LAVMFX_SCREENSHOT_SOURCES=1` brings the Sources tab to the front.
                     // `=effects` / `=layer` / `=composition`: that tab instead; `=fft`: the
                     // External FFT panel (added next to the Effects browser).
@@ -3123,6 +3127,10 @@ impl LavmfxApp {
         ui.checkbox(&mut self.view.toolbar, "Toolbar (BPM, FFT gain)");
         ui.checkbox(&mut self.view.audio_controls, "Audio controls")
             .on_hover_text("Show audio controls: M / A faders in the layer headers and the Audio sections of the Composition, Group, Layer and Clip panels");
+        ui.checkbox(&mut self.view.dashboards, "Dashboards").on_hover_text(
+            "Show the Dashboard sections of the Composition, Group, Layer and Clip panels. \
+             Hidden, their knobs keep working",
+        );
         ui.checkbox(&mut self.view.layer_transport, "Layer transport");
         ui.checkbox(&mut self.view.layer_transition, "Layer transition");
         ui.checkbox(&mut self.view.crossfader, "Crossfader")
@@ -3446,10 +3454,13 @@ impl LavmfxApp {
             },
         );
         // Drag or right-click a section's band to put it elsewhere (saved with the composition).
+        let show_dash = widgets::dashboards_shown(ui.ctx());
         let mut srt = widgets::Sorted::begin(ui, "Clip");
-        srt.item(ui, "Dashboard", |ui| {
-            widgets::dashboard_section(ui, &mut clip.dashboard, &mut self.comp.ids, ("clip", clip_id), false)
-        });
+        if show_dash {
+            srt.item(ui, "Dashboard", |ui| {
+                widgets::dashboard_section(ui, &mut clip.dashboard, &mut self.comp.ids, ("clip", clip_id), false)
+            });
+        }
         srt.item(ui, "Clip", |ui| {
             section(ui, "Clip", |ui| {
                 choice_row(ui, "Beat Snap", ("beatsnap", clip_id), &mut clip.beatsnap, |_| true);
@@ -3940,7 +3951,7 @@ impl LavmfxApp {
 
     fn menu_bar(&mut self, ui: &mut egui::Ui) {
         egui::MenuBar::new().ui(ui, |ui| {
-            ui.menu_button("LAVMFX", |ui| {
+            widgets::bar_menu(ui, "LAVMFX", |ui| {
                 ui.label(RichText::new("LAVMFX").strong());
                 ui.label(RichText::new("Live Audio Visual Mapping FX Mixer\nsay \u{201c}love-me-FX\u{201d}").weak());
                 ui.separator();
@@ -3957,7 +3968,7 @@ impl LavmfxApp {
                     ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
                 }
             });
-            ui.menu_button("Composition", |ui| {
+            widgets::bar_menu(ui, "Composition", |ui| {
                 if ui
                     .add_enabled(self.can_undo(), egui::Button::new("Undo    Ctrl+Z"))
                     .clicked()
@@ -4050,21 +4061,21 @@ impl LavmfxApp {
                     ui.close();
                 }
             });
-            ui.menu_button("Layer", |ui| {
+            widgets::bar_menu(ui, "Layer", |ui| {
                 let li = self.selected_layer.filter(|&l| l < self.comp.layers.len());
                 let ctx = self.layer_menu_ctx(li);
                 if let Some(a) = structure::layer_menu(ui, li, &ctx) {
                     self.apply_grid(a);
                 }
             });
-            ui.menu_button("Column", |ui| {
+            widgets::bar_menu(ui, "Column", |ui| {
                 if let Some(a) = structure::column_menu(ui, self.focus_column(), self.comp.columns.len()) {
                     self.apply_grid(a);
                 }
             });
-            ui.menu_button("Clip", |ui| self.clip_menu(ui));
-            ui.menu_button("Output", |ui| self.output_menu(ui));
-            ui.menu_button("Shortcuts", |ui| {
+            widgets::bar_menu(ui, "Clip", |ui| self.clip_menu(ui));
+            widgets::bar_menu(ui, "Output", |ui| self.output_menu(ui));
+            widgets::bar_menu(ui, "Shortcuts", |ui| {
                 if ui.button("Edit Keyboard…    Ctrl+K").clicked() {
                     self.start_learn(shortcuts::LearnKind::Keyboard);
                     ui.close();
@@ -4082,8 +4093,8 @@ impl LavmfxApp {
                     ui.close();
                 }
             });
-            ui.menu_button("View", |ui| self.view_menu(ui));
-            ui.menu_button("Help", |ui| self.help_menu(ui));
+            widgets::bar_menu(ui, "View", |ui| self.view_menu(ui));
+            widgets::bar_menu(ui, "Help", |ui| self.help_menu(ui));
         });
     }
 
@@ -4769,10 +4780,13 @@ impl LavmfxApp {
         });
         let mut launch = None;
         // Drag or right-click a section's band to put it elsewhere (saved with the composition).
+        let show_dash = widgets::dashboards_shown(ui.ctx());
         let mut srt = widgets::Sorted::begin(ui, "Composition");
-        srt.item(ui, "Dashboard", |ui| {
-            widgets::dashboard_section(ui, &mut self.comp.dashboard, &mut self.comp.ids, "comp", true)
-        });
+        if show_dash {
+            srt.item(ui, "Dashboard", |ui| {
+                widgets::dashboard_section(ui, &mut self.comp.dashboard, &mut self.comp.ids, "comp", true)
+            });
+        }
         srt.item(ui, "Composition", |ui| {
             section(ui, "Composition", |ui| {
                 resolution_row(ui, &mut self.comp);
@@ -4988,10 +5002,13 @@ impl LavmfxApp {
             ui.text_edit_singleline(&mut g.name.value);
         });
         // Drag or right-click a section's band to put it elsewhere (saved with the composition).
+        let show_dash = widgets::dashboards_shown(ui.ctx());
         let mut srt = widgets::Sorted::begin(ui, "Group");
-        srt.item(ui, "Dashboard", |ui| {
-            widgets::dashboard_section(ui, &mut g.dashboard, ids, ("group", g.id), true)
-        });
+        if show_dash {
+            srt.item(ui, "Dashboard", |ui| {
+                widgets::dashboard_section(ui, &mut g.dashboard, ids, ("group", g.id), true)
+            });
+        }
         srt.item(ui, "Group", |ui| {
             section(ui, "Group", |ui| {
                 param_row(
@@ -5181,10 +5198,13 @@ impl LavmfxApp {
             ui.text_edit_singleline(&mut layer.name.value);
         });
         // Drag or right-click a section's band to put it elsewhere (saved with the composition).
+        let show_dash = widgets::dashboards_shown(ui.ctx());
         let mut srt = widgets::Sorted::begin(ui, "Layer");
-        srt.item(ui, "Dashboard", |ui| {
-            widgets::dashboard_section(ui, &mut layer.dashboard, ids, ("layer", layer.id), true)
-        });
+        if show_dash {
+            srt.item(ui, "Dashboard", |ui| {
+                widgets::dashboard_section(ui, &mut layer.dashboard, ids, ("layer", layer.id), true)
+            });
+        }
         srt.item(ui, "Layer", |ui| {
             section(ui, "Layer", |ui| {
                 param_row(
@@ -6010,6 +6030,7 @@ impl eframe::App for LavmfxApp {
         );
 
         prof::mark("render");
+        widgets::show_dashboards(ui.ctx(), self.view.dashboards);
         Panel::top("menu").show(ui, |ui| self.menu_bar(ui));
         if self.view.toolbar {
             Panel::top("toolbar").show(ui, |ui| self.toolbar(ui));

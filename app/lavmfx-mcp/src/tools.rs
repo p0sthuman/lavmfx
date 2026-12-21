@@ -619,7 +619,8 @@ fn tools() -> Vec<Tool> {
                 control address, shown page, voice (Selected: the selected layer; Mono: always the first target \
                 layer; Cycle: the target layers in turn; Poly: a free target layer), trigger (Immediately, \
                 Composition, or a beat length the launch waits for), target layers, auto_eject, preload, \
-                autopilot (Off, Next, Previous, Random: what plays when a clip has played its Loops), and \
+                autopilot (Off, Next, Previous, Random: what plays when a clip has played its Loops; the setting of \
+                the layer the bin plays on, so it moves grid clips there too), and \
                 its pages. A page lists its clips by slot (null = an empty slot: removed clips leave one, so \
                 slot numbers stay put for controllers), with name, file and playing. Play a slot with trigger \
                 '/composition/bins/<bin>/clips/<slot>/connect'.",

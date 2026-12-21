@@ -63,11 +63,11 @@ impl Voice {
     }
 }
 
-/// What a bin does when one of its clips has played its Loops (the clip's
-/// Autopilot setting): play another clip of the same page on that layer.
+/// A layer's autopilot as a Media Bin shows it: which clip of the same page
+/// plays when a bin clip on that layer has played its Loops. It's the layer's
+/// own setting ([`Composition::bin_autopilot`]), not one of the bin.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum BinAutoPilot {
-    /// The layer's own autopilot decides (off unless it's on).
     #[default]
     Off,
     Next,
@@ -98,6 +98,17 @@ impl BinAutoPilot {
         let s = s.strip_prefix("play ").unwrap_or(&s);
         let s = s.strip_suffix(" clip").unwrap_or(s);
         Self::ALL.into_iter().find(|v| v.name().eq_ignore_ascii_case(s))
+    }
+
+    /// As shown for a layer's autopilot step.
+    pub fn of_step(step: Option<crate::autopilot::Step>) -> Self {
+        use crate::autopilot::Step;
+        match step {
+            None => BinAutoPilot::Off,
+            Some(Step::Next) => BinAutoPilot::Next,
+            Some(Step::Previous) => BinAutoPilot::Previous,
+            Some(_) => BinAutoPilot::Random,
+        }
     }
 
     /// The autopilot step, `None` when off.
@@ -227,9 +238,10 @@ pub struct MediaBin {
     pub quantise: String,
     /// Open the files of the shown page ahead, so a launch starts at once.
     pub preload: bool,
-    /// Play the next / previous / a random clip of the page when a clip
-    /// has played its Loops.
-    pub autopilot: BinAutoPilot,
+    /// Files from when a bin had an autopilot of its own: moved to its
+    /// layers on load ([`Composition::repair_bins`]) and not written again.
+    #[serde(rename = "autopilot", skip_serializing)]
+    pub old_autopilot: BinAutoPilot,
     /// Next target for [`Voice::Cycle`] (runtime, not saved).
     #[serde(skip)]
     pub cycle: usize,
@@ -247,7 +259,7 @@ impl Default for MediaBin {
             auto_eject: false,
             quantise: CLIP_BEAT_SNAP[0].to_string(),
             preload: false,
-            autopilot: BinAutoPilot::Off,
+            old_autopilot: BinAutoPilot::Off,
             cycle: 0,
         }
     }
@@ -874,8 +886,38 @@ impl Composition {
             .find_map(|(b, bin)| bin.find(id).map(|s| (b, s)))
     }
 
-    /// Drop bin targets whose layer is gone and repair every bin (after a
-    /// load or a layer delete).
+    /// The layers bin `b` plays on: the selected one, the one it's fixed to,
+    /// or all its targets when launches spread over several.
+    pub fn bin_layers(&self, b: &MediaBin, selected: Option<Id>) -> Vec<Id> {
+        let ids: Vec<Id> = self.layers.iter().map(|l| l.id).collect();
+        match b.one_layer(&ids, selected) {
+            Some((one, _)) => one.into_iter().filter(|l| ids.contains(l)).collect(),
+            None => b.targets.iter().copied().filter(|t| ids.contains(t)).collect(),
+        }
+    }
+
+    /// The autopilot bin `b` shows: that of the layer it plays on (the first
+    /// one, of several).
+    pub fn bin_autopilot(&self, b: &MediaBin, selected: Option<Id>) -> BinAutoPilot {
+        let first = self.bin_layers(b, selected).first().copied();
+        let layer = self.layers.iter().find(|l| Some(l.id) == first);
+        BinAutoPilot::of_step(layer.and_then(crate::model::Layer::autopilot_step))
+    }
+
+    /// Set the autopilot of the layers bin `bin` plays on; false when there's
+    /// none.
+    pub fn set_bin_autopilot(&mut self, bin: Id, selected: Option<Id>, a: BinAutoPilot) -> bool {
+        let Some(on) = self.bin(bin).map(|b| self.bin_layers(b, selected)) else {
+            return false;
+        };
+        for l in self.layers.iter_mut().filter(|l| on.contains(&l.id)) {
+            l.set_autopilot(&mut self.ids, a.step());
+        }
+        !on.is_empty()
+    }
+
+    /// Drop bin targets whose layer is gone, repair every bin and move an
+    /// older file's bin autopilot to its layers (after a load).
     pub fn repair_bins(&mut self) {
         let layers: Vec<Id> = self.layers.iter().map(|l| l.id).collect();
         let mut ids = std::mem::take(&mut self.ids);
@@ -884,6 +926,20 @@ impl Composition {
             b.targets.retain(|t| layers.contains(t));
         }
         self.ids = ids;
+        let selected = self.view_state.selected_layer;
+        for i in 0..self.bins.len() {
+            let old = std::mem::take(&mut self.bins[i].old_autopilot);
+            if old == BinAutoPilot::Off {
+                continue;
+            }
+            // A layer with an autopilot of its own keeps it.
+            let on = self.bin_layers(&self.bins[i], selected);
+            for l in self.layers.iter_mut().filter(|l| on.contains(&l.id)) {
+                if l.autopilot_step().is_none() {
+                    l.set_autopilot(&mut self.ids, old.step());
+                }
+            }
+        }
     }
 }
 
@@ -1388,13 +1444,60 @@ mod tests {
             assert_ne!(b.autopilot_pick(id(1), Step::Random, seed), Some(id(1)));
         }
         assert_eq!(b.autopilot_pick(9999, Step::Next, 0), None);
-        // Saved: Off by default (absent in older files), the choice kept.
-        let json = serde_json::to_value(&b).unwrap();
-        assert_eq!(json["autopilot"], "Off");
-        b.autopilot = BinAutoPilot::Random;
-        let back: MediaBin = serde_json::from_value(serde_json::to_value(&b).unwrap()).unwrap();
-        assert_eq!(back.autopilot, BinAutoPilot::Random);
         assert_eq!(BinAutoPilot::from_name("Play Next Clip"), Some(BinAutoPilot::Next));
+    }
+
+    /// A bin shows and sets the autopilot of the layer it plays on.
+    #[test]
+    fn autopilot_is_the_layers() {
+        use crate::autopilot::Step;
+        let mut c = comp();
+        let l: Vec<Id> = c.layers.iter().map(|l| l.id).collect();
+        let b = c.add_bin("B");
+        let shown = |c: &Composition, sel| c.bin_autopilot(c.bin(b).unwrap(), sel);
+        // Not fixed: the selected layer's.
+        assert!(c.set_bin_autopilot(b, Some(l[1]), BinAutoPilot::Next));
+        assert_eq!(c.layers[1].autopilot_step(), Some(Step::Next));
+        assert_eq!(shown(&c, Some(l[1])), BinAutoPilot::Next);
+        assert_eq!(shown(&c, Some(l[0])), BinAutoPilot::Off);
+        assert!(!c.set_bin_autopilot(b, None, BinAutoPilot::Next), "no layer");
+        // Changed on the layer: the bin shows it.
+        let mut ids = std::mem::take(&mut c.ids);
+        c.layers[1].set_autopilot(&mut ids, Some(Step::Random));
+        c.ids = ids;
+        assert_eq!(shown(&c, Some(l[1])), BinAutoPilot::Random);
+        // Fixed to a layer: that one's, whatever is selected.
+        c.bin_mut(b).unwrap().use_layer(l[1], true);
+        assert_eq!(shown(&c, Some(l[0])), BinAutoPilot::Random);
+        // Over several layers: all of them.
+        c.bin_mut(b).unwrap().voice = Voice::Cycle;
+        c.bin_mut(b).unwrap().set_targets(&[l[2], l[0]]);
+        assert!(c.set_bin_autopilot(b, Some(l[1]), BinAutoPilot::Previous));
+        let steps: Vec<_> = c.layers.iter().map(|l| l.autopilot_step()).collect();
+        assert_eq!(steps, [Some(Step::Previous), Some(Step::Random), Some(Step::Previous)]);
+    }
+
+    /// Files from when bins had their own autopilot: it goes to the layer.
+    #[test]
+    fn old_bin_autopilot_moves_to_the_layer() {
+        use crate::autopilot::Step;
+        let mut c = comp();
+        let l: Vec<Id> = c.layers.iter().map(|l| l.id).collect();
+        c.view_state.selected_layer = Some(l[0]);
+        let (a, b) = (c.add_bin("A"), c.add_bin("B"));
+        c.bin_mut(b).unwrap().use_layer(l[2], true);
+        let mut json = serde_json::to_value(&c).unwrap();
+        for bin in json["bins"].as_array_mut().unwrap() {
+            assert!(bin.get("autopilot").is_none(), "not written any more");
+            if bin["id"] == a || bin["id"] == b {
+                bin["autopilot"] = if bin["id"] == a { "Next" } else { "Random" }.into();
+            }
+        }
+        let mut back: Composition = serde_json::from_value(json).unwrap();
+        back.repair_bins();
+        let steps: Vec<_> = back.layers.iter().map(|l| l.autopilot_step()).collect();
+        assert_eq!(steps, [Some(Step::Next), None, Some(Step::Random)]);
+        assert!(back.bins.iter().all(|b| b.old_autopilot == BinAutoPilot::Off));
     }
 
     #[test]

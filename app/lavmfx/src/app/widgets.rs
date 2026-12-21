@@ -84,6 +84,48 @@ pub fn autopilot_buttons(ui: &mut egui::Ui, layer: &mut lavmfx_core::Layer, ids:
     changed
 }
 
+fn dashboards_id() -> egui::Id {
+    egui::Id::unique("dashboards-shown")
+}
+
+/// View › Dashboards, for the panels and menus drawn this frame.
+pub fn show_dashboards(ctx: &egui::Context, on: bool) {
+    ctx.data_mut(|d| d.insert_temp(dashboards_id(), on));
+}
+
+pub fn dashboards_shown(ctx: &egui::Context) -> bool {
+    ctx.data(|d| d.get_temp(dashboards_id())).unwrap_or(true)
+}
+
+/// A menu of the menu bar. Taller than the window has room for, its items
+/// scroll.
+pub fn bar_menu<R>(ui: &mut egui::Ui, title: &str, content: impl FnOnce(&mut egui::Ui) -> R) {
+    // From under the bar to the window's bottom, less the menu's frame.
+    let under = ui.next_widget_position().y + ui.spacing().interact_size.y / 2.0;
+    let room = (ui.ctx().content_rect().bottom() - under - 24.0).max(80.0);
+    let r = ui.menu_button(title, |ui| {
+        // The items' size without a scroll bar, from the frame before.
+        let id = ui.scope_id().with("menu-size");
+        let size: egui::Vec2 = ui.data(|d| d.get_temp(id)).unwrap_or_default();
+        let now = if size.y > room {
+            ui.set_min_width(size.x + ui.spacing().scroll.allocated_width());
+            let out = egui::ScrollArea::vertical().max_height(room).show(ui, content);
+            vec2(size.x, out.content_size.y)
+        } else {
+            content(ui);
+            ui.min_size()
+        };
+        if now != size {
+            ui.data_mut(|d| d.insert_temp(id, now));
+            ui.ctx().request_repaint();
+        }
+    });
+    // Debug: `LAVMFX_SCREENSHOT_MENU=View` opens that menu.
+    if ui.input(|i| i.time) < 3.0 && std::env::var("LAVMFX_SCREENSHOT_MENU").is_ok_and(|m| m == title) {
+        egui::Popup::open_id(ui.ctx(), egui::Popup::default_response_id(&r.response));
+    }
+}
+
 /// [`toggle`] with a minimum size (the grid's big B / S squares).
 pub fn toggle_box(ui: &mut egui::Ui, value: &mut bool, label: &str, hover: &str, size: egui::Vec2) -> egui::Response {
     let pal = super::theme::pal(ui);
@@ -1776,6 +1818,9 @@ fn drive_menu(ui: &mut egui::Ui, p: &mut lavmfx_core::RangeParam) {
     egui::Popup::menu(&r).show(|ui| {
         ui.set_min_width(150.0);
         for (src, name) in Source::ALL {
+            if src == Source::Dashboard && current != src && !dashboards_shown(ui.ctx()) {
+                continue;
+            }
             let on = if src == Source::Basic { plain } else { src == current };
             let label = if on {
                 format!("●  {name}")

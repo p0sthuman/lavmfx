@@ -309,7 +309,7 @@ fn find_bin<'a>(comp: &'a Composition, seg: &str) -> Option<&'a crate::bin::Medi
 
 /// `/composition/bins/<b>/…` (segments after `bins`) with value `v`.
 /// `None`: no such bin or address.
-fn bin_action(comp: &Composition, segs: &[&str], v: &Value) -> Option<Outcome> {
+fn bin_action(comp: &Composition, sel: &Selection, segs: &[&str], v: &Value) -> Option<Outcome> {
     use BinCmd::*;
     let (b, rest) = segs.split_first()?;
     let bin = find_bin(comp, b)?;
@@ -367,7 +367,10 @@ fn bin_action(comp: &Composition, segs: &[&str], v: &Value) -> Option<Outcome> {
         }
         ["autopilot"] => {
             use crate::bin::BinAutoPilot as A;
-            let cur = A::ALL.iter().position(|x| *x == bin.autopilot).unwrap_or(0);
+            // The autopilot of the layer the bin plays on.
+            let selected = sel.layer.and_then(|l| comp.layers.get(l)).map(|l| l.id);
+            let now = comp.bin_autopilot(bin, selected);
+            let cur = A::ALL.iter().position(|x| *x == now).unwrap_or(0);
             let i = pick_option(A::ALL.len(), cur, v, |s| {
                 A::from_name(s).and_then(|x| A::ALL.iter().position(|y| *y == x))
             });
@@ -645,7 +648,7 @@ pub fn apply(comp: &mut Composition, sel: &Selection, address: &str, v: &Value) 
     };
     let refs: Vec<&str> = segs.iter().map(String::as_str).collect();
     if let ["bins", rest @ ..] = refs.as_slice() {
-        return bin_action(comp, rest, v).unwrap_or(Outcome::Unknown);
+        return bin_action(comp, sel, rest, v).unwrap_or(Outcome::Unknown);
     }
     if let Some(out) = pick_action(comp, &refs, v) {
         return out;

@@ -207,6 +207,10 @@ fn main() -> eframe::Result {
         }));
     }
 
+    // Debug: `LAVMFX_SCREENSHOT_WINDOW=800x500` starts at that window size.
+    let size = std::env::var("LAVMFX_SCREENSHOT_WINDOW").ok();
+    let size = size.as_deref().and_then(|s| s.split_once('x'));
+    let size = size.and_then(|(w, h)| Some([w.parse().ok()?, h.parse().ok()?]));
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_title("LAVMFX")
@@ -217,7 +221,7 @@ fn main() -> eframe::Result {
                 width: 128,
                 height: 128,
             })
-            .with_inner_size([1440.0, 900.0])
+            .with_inner_size(size.unwrap_or([1440.0, 900.0]))
             .with_min_inner_size([800.0, 500.0]),
         wgpu_options,
         ..Default::default()

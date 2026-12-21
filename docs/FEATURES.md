@@ -46,7 +46,8 @@ Status words used below:
   Prev / Next. *new*
 - Layer autopilot: plays the next, previous or a random clip after N loops,
   on the bar. It can wait for a detected beat, and it counts SMPTE-driven
-  time. *stable / new*
+  time. The Layer panel, the grid's layer menu and the Media Bin all set the
+  same autopilot. *stable / new*
 - **Media Bin** (View › Panels › Media Bin): collections of clips outside
   the grid, in bins and pages, shown as thumbnails or a list, with search
   and sort. A page can follow a folder. A click plays a clip on the bin's
@@ -54,11 +55,12 @@ Status words used below:
   start at once or wait for the beat. < > ? play the previous, next or a
   random clip; × stops the bin's clips. Autopilot plays the next, previous
   or a random clip of the page on the same layer once a clip has played its
-  Loops (a layer's own Autopilot works on bin clips too). Removed clips
+  Loops; it's the autopilot of the layer the bin plays on. Removed clips
   leave empty slots, so pads mapped to slots (MIDI, keys, OSC, REST, MCP)
   stay on the same clips, with LED feedback. The bar's layer, trigger,
   autopilot, < > ? ×, Auto-eject and Preload take MIDI / key learn, OSC and
-  signals. Drag clips between the bin, the grid and layer headers. *new*
+  signals. Drag clips between the bin, the grid, layer headers and timeline
+  tracks. *new*
 - Media Manager: lists every file a composition uses and marks the missing
   ones. You can relink them one by one, search a folder for them, or swap a
   path prefix. *stable*
@@ -276,8 +278,8 @@ Status words used below:
 - **Scheduled playback**: at set times and weekdays, the app opens a
   composition, launches a column or stops everything. Entries can be
   imported from an `.ics` calendar. *new*
-- **Show timeline** (View › Panels › Timeline): lay files, grid clips and
-  generators out on tracks against show time; each track plays on a layer,
+- **Show timeline** (View › Panels › Timeline): lay files, grid clips,
+  Media Bin clips and generators out on tracks against show time; each track plays on a layer,
   and layers without a track keep playing their grid clips. Fades, overlaps
   that dissolve, speed and in points per clip; move, trim and split with
   snapping to beats, clip edges and cue points. Marks on the Cues lane
@@ -312,6 +314,8 @@ Status words used below:
   Layer / Group panel shows the selected layer (group), or always the one
   picked there, so several layers can be edited side by side. Saved with
   the layout. *new*
+- **Hide what you don't use**: the View menu switches off the toolbar, audio
+  controls, dashboards, layer transport and transition, and the crossfader.
 - **Sort panel sections**: drag a grey section title in the Clip, Layer,
   Group or Composition panel to another place (a line shows where it
   lands), or right-click it to move it up, down, to the top or bottom, or

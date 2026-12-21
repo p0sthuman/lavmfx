@@ -480,19 +480,22 @@ impl LavmfxApp {
                      (Composition: the composition's Clip Beat Snap)",
                 );
             link(ui, &r, "trigger", Follow);
+            // The layer's own autopilot: one setting, shown here, in the Layer
+            // panel and in the grid's layer menu.
+            let autopilot = self.comp.bin_autopilot(bin, selected);
             let r = egui::ComboBox::from_id_salt(("bin-autopilot", n))
-                .selected_text(format!("Autopilot: {}", bin.autopilot.name()))
+                .selected_text(format!("Autopilot: {}", autopilot.name()))
                 .width(130.0)
                 .show_ui(ui, |ui| {
                     for a in BinAutoPilot::ALL {
                         let hover = match a {
-                            BinAutoPilot::Off => "No autopilot here (a layer's own Autopilot still works)",
+                            BinAutoPilot::Off => "Autopilot off: you're in command",
                             BinAutoPilot::Next => "Then the next clip of the page",
                             BinAutoPilot::Previous => "Then the previous clip of the page",
                             BinAutoPilot::Random => "Then a random other clip of the page",
                         };
                         if ui
-                            .selectable_label(bin.autopilot == a, a.name())
+                            .selectable_label(autopilot == a, a.name())
                             .on_hover_text(hover)
                             .clicked()
                         {
@@ -502,8 +505,9 @@ impl LavmfxApp {
                 })
                 .response
                 .on_hover_text(
-                    "When a clip has played its Loops (Clip panel › Autopilot), play another clip \
-                     of its page on the same layer, on the next bar. A clip's own Action wins",
+                    "The autopilot of the layer this bin plays on: the same setting as in the Layer panel \
+                     and the clip grid's layer menu. When a clip has played its Loops (Clip panel › \
+                     Autopilot), another clip of its page plays on that layer. A clip's own Action wins",
                 );
             link(ui, &r, "autopilot", Follow);
             for (text, act, hover, seg) in [
@@ -1162,7 +1166,10 @@ impl LavmfxApp {
                     b.set_quantise(o);
                 }
                 Act::AutoEject(on) => b.auto_eject = on,
-                Act::AutoPilot(a) => b.autopilot = a,
+                Act::AutoPilot(a) => {
+                    let selected = self.bin_selected_layer();
+                    self.comp.set_bin_autopilot(bin_id, selected, a);
+                }
                 Act::Preload(on) => b.preload = on,
                 Act::Sort(key, desc) => {
                     b.sort_page(page, key, desc);
@@ -1358,6 +1365,11 @@ impl LavmfxApp {
         let Some((b, slot)) = self.comp.find_bin_clip(d.clip) else {
             return;
         };
+        // On a timeline track (or its new-track row): it goes on the show there.
+        if let Some((track, t)) = self.tl_view.drop_at(p, ctx.cumulative_frame_nr()) {
+            self.timeline_add_bin_clip(track, t, d.clip);
+            return;
+        }
         // On a layer header: plays there.
         if let Some(&(_, li)) = self.header_rects.iter().find(|(r, _)| r.contains(p)) {
             self.trigger_bin_on(d.bin, d.clip, li);
@@ -1414,7 +1426,14 @@ impl LavmfxApp {
 
     /// The label next to the pointer while a bin clip is dragged.
     fn bin_drag_label(&self, ctx: &egui::Context, p: egui::Pos2, copy: bool) {
-        let text = if let Some(&(_, li)) = self.header_rects.iter().find(|(r, _)| r.contains(p)) {
+        let on_timeline = self.tl_view.drop_at(p, ctx.cumulative_frame_nr());
+        let text = if let Some((track, _)) = on_timeline {
+            if track < self.comp.timeline.tracks.len() {
+                format!("Add to timeline track {}", track + 1)
+            } else {
+                "Add to a new timeline track".into()
+            }
+        } else if let Some(&(_, li)) = self.header_rects.iter().find(|(r, _)| r.contains(p)) {
             format!("Play on layer {}", li + 1)
         } else if let Some((l, c)) = self.slot_at(p) {
             format!("Copy to layer {}, column {}", l + 1, c + 1)

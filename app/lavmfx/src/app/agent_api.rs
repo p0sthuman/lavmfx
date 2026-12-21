@@ -333,11 +333,16 @@ impl LavmfxApp {
             }
             ("GET", "bins") => {
                 let playing = self.bin_clips_playing();
-                r.json(&lavmfx_core::bin_api::view(&self.comp, &playing))
+                r.json(&lavmfx_core::bin_api::view(
+                    &self.comp,
+                    self.bin_selected_layer(),
+                    &playing,
+                ))
             }
             ("POST", "bins/add_files") => self.api_bin_files(r, &body),
             ("POST", p) if p.starts_with("bins/") => {
-                match lavmfx_core::bin_api::edit(&mut self.comp, &p["bins/".len()..], &body) {
+                let selected = self.bin_selected_layer();
+                match lavmfx_core::bin_api::edit(&mut self.comp, selected, &p["bins/".len()..], &body) {
                     Ok(v) => {
                         self.changed();
                         r.json(&v)

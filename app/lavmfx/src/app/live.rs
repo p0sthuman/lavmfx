@@ -1050,7 +1050,7 @@ pub(super) fn autopilot_done(pb: &crate::playback::Playback, clip: &lavmfx_core:
 
 /// Autopilot On beat: beats after the bar to wait for a detected beat before
 /// changing anyway.
-const BEAT_WAIT_BEATS: f64 = 4.0;
+pub(super) const BEAT_WAIT_BEATS: f64 = 4.0;
 /// Follow tempo: the detected tempo is taken when it differs by this much.
 const FOLLOW_TEMPO_STEP: f64 = 0.5;
 

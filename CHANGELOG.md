@@ -40,12 +40,19 @@ yourself, and a Media Bin next to the clip grid.
 - **Color LUT** effect for `.cube` files.
 - **Control Monitor**: incoming and outgoing messages, every mapping, and
   every OSC / REST address.
+- **Timeline**: drag Media Bin clips onto a track, like grid clips.
+- **View › Dashboards** hides the Dashboard sections of all panels.
+- The grid's layer menu has the layer's Autopilot, with On beat.
 - More Preview Monitors, Layer panels and Group panels; panel sections you
   can sort; saved themes.
 - MCP and REST: tools for signals, senders, Media Bins and mixers.
 
 ### Changed
 
+- **Autopilot is one setting per layer**: the Layer panel, the grid's layer
+  menu and the Media Bin all show and change the same one. On beat works for
+  Media Bin clips too.
+- Menus taller than the window scroll.
 - Sliders and faders are filled up to their value.
 - Effects take one row each, with a handle to drag them, and the Layer and
   Group panels are more compact.

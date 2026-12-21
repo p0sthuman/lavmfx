@@ -25,8 +25,18 @@ enum Ahead {
 }
 
 /// A launch waiting for its quantise boundary: (beat, bin id, clip id, layer
-/// id when the launch names one, by hand (not autopilot)).
-type Waiting = (f64, Id, Id, Option<Id>, bool);
+/// id when the launch names one, who launched it).
+type Waiting = (f64, Id, Id, Option<Id>, By);
+
+/// Who launched a bin clip.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum By {
+    Hand,
+    Autopilot,
+    /// Autopilot of a layer set to On beat: the next detected beat, at the
+    /// latest at the beat it waits for.
+    AutopilotOnBeat,
+}
 
 #[derive(Default)]
 pub struct BinRun {
@@ -152,7 +162,7 @@ impl LavmfxApp {
             }
             None => {}
         }
-        self.bin_run.queue.push((at, bin_id, clip, layer, true));
+        self.bin_run.queue.push((at, bin_id, clip, layer, By::Hand));
     }
 
     /// Launch the clip `step` places from the bin's last launched one on its
@@ -183,6 +193,10 @@ impl LavmfxApp {
             }
             BinCmd::Step(step) => {
                 self.bin_step(bin_id, step);
+            }
+            BinCmd::AutoPilot(a) => {
+                let selected = self.bin_selected_layer();
+                self.comp.set_bin_autopilot(bin_id, selected, a);
             }
             BinCmd::Clear => {
                 self.bin_clear(bin_id);
@@ -228,7 +242,6 @@ impl LavmfxApp {
                         }
                     }
                     BinCmd::AutoEject(on) => b.auto_eject = on,
-                    BinCmd::AutoPilot(a) => b.autopilot = a,
                     BinCmd::Preload(on) => b.preload = on,
                     _ => {}
                 }
@@ -404,10 +417,10 @@ impl LavmfxApp {
             b.voice = bin::Voice::Cycle;
             b.set_targets(&layer.into_iter().collect::<Vec<_>>());
             b.preload = true;
-            // `LAVMFX_SCREENSHOT_BIN_AUTOPILOT=1`: autopilot Next.
-            if std::env::var_os("LAVMFX_SCREENSHOT_BIN_AUTOPILOT").is_some() {
-                b.autopilot = bin::BinAutoPilot::Next;
-            }
+        }
+        // `LAVMFX_SCREENSHOT_BIN_AUTOPILOT=1`: autopilot Next.
+        if std::env::var_os("LAVMFX_SCREENSHOT_BIN_AUTOPILOT").is_some() {
+            self.comp.set_bin_autopilot(id, layer, bin::BinAutoPilot::Next);
         }
         // `LAVMFX_SCREENSHOT_BIN_FOLDER=<dir>`: a page following that folder, shown.
         if let Some(dir) = std::env::var_os("LAVMFX_SCREENSHOT_BIN_FOLDER")
@@ -455,12 +468,14 @@ impl LavmfxApp {
         // Due launches.
         let now = self.clock.beats();
         let paused = self.clock.paused();
+        // Without FFT input no beat would come: change at once.
+        let beat = self.beat_now || self.audio.beat_onsets().is_none();
         let (due, wait): (Vec<_>, Vec<_>) = std::mem::take(&mut self.bin_run.queue)
             .into_iter()
-            .partition(|(at, ..)| *at <= now || paused);
+            .partition(|(at, .., by)| *at <= now || paused || (beat && *by == By::AutopilotOnBeat));
         self.bin_run.queue = wait;
-        for (_, b, c, l, by_hand) in due {
-            self.trigger_bin_now(b, c, l, by_hand);
+        for (_, b, c, l, by) in due {
+            self.trigger_bin_now(b, c, l, by == By::Hand);
         }
         // Auto-eject: a clip that has played through leaves its layer.
         for li in 0..self.playing.len() {
@@ -474,7 +489,7 @@ impl LavmfxApp {
                 self.comp.bins[b].auto_eject
                     && self.comp.bins[b]
                         .clip(slot)
-                        .is_none_or(|c| self.bin_autopilot_step(b, li, c).is_none())
+                        .is_none_or(|c| self.bin_autopilot_step(li, c).is_none())
             });
             let dur = pb.duration();
             if eject && dur > 0.0 && pb.played >= dur {
@@ -491,8 +506,8 @@ impl LavmfxApp {
 
     /// Autopilot for bin clips: a clip that has played its Loops makes way
     /// for the next / previous / a random clip of its page, on the same
-    /// layer, on the next bar. The bin's Autopilot decides, else the
-    /// layer's; the clip's own Action overrides both.
+    /// layer, on the next bar (On beat: on the next detected beat). The
+    /// layer's Autopilot decides; the clip's own Action overrides it.
     pub(super) fn tick_bin_autopilot(&mut self) {
         let bpm = self.clock.bpm;
         for li in 0..self.playing.len() {
@@ -507,7 +522,7 @@ impl LavmfxApp {
             let Some(layer) = self.comp.layers.get(li) else {
                 continue;
             };
-            let lid = layer.id;
+            let (lid, on_beat) = (layer.id, layer.autopilot_on_beat());
             if self.bin_run.queue.iter().any(|q| q.3 == Some(lid)) {
                 continue;
             }
@@ -516,7 +531,7 @@ impl LavmfxApp {
             };
             let bin = &self.comp.bins[bi];
             let Some(clip) = bin.clip(slot) else { continue };
-            let Some(step) = self.bin_autopilot_step(bi, li, clip) else {
+            let Some(step) = self.bin_autopilot_step(li, clip) else {
                 continue;
             };
             if !super::live::autopilot_done(pb, clip, bpm) {
@@ -535,25 +550,27 @@ impl LavmfxApp {
             log::debug!("bin autopilot: layer {} → clip {next}", li + 1);
             let now = self.clock.beats();
             let at = next_snap(now, snap_beats("1 Bar"));
-            if self.clock.paused() || at <= now {
+            if on_beat && self.audio.beat_onsets().is_some() {
+                let latest = at + super::live::BEAT_WAIT_BEATS;
+                let w = (latest, bin_id, next, Some(lid), By::AutopilotOnBeat);
+                self.bin_run.queue.push(w);
+            } else if self.clock.paused() || at <= now {
                 self.trigger_bin_now(bin_id, next, Some(lid), false);
             } else {
-                self.bin_run.queue.push((at, bin_id, next, Some(lid), false));
+                self.bin_run.queue.push((at, bin_id, next, Some(lid), By::Autopilot));
             }
         }
     }
 
-    /// The autopilot step for bin clip `clip` (of bin `bi`) on layer `li`:
-    /// the clip's Action, else the bin's Autopilot, else the layer's.
-    fn bin_autopilot_step(
-        &self,
-        bi: usize,
-        li: usize,
-        clip: &lavmfx_core::Clip,
-    ) -> Option<lavmfx_core::autopilot::Step> {
-        let base = self.comp.bins.get(bi)?.autopilot.step();
-        let base = base.or_else(|| self.comp.layers.get(li)?.autopilot_step());
-        lavmfx_core::autopilot::after_from(base, clip)
+    /// The autopilot step for bin clip `clip` on layer `li`: the clip's
+    /// Action, else the layer's Autopilot.
+    fn bin_autopilot_step(&self, li: usize, clip: &lavmfx_core::Clip) -> Option<lavmfx_core::autopilot::Step> {
+        lavmfx_core::autopilot::after(self.comp.layers.get(li)?, clip)
+    }
+
+    /// Id of the layer bins play on that aren't fixed to one.
+    pub(super) fn bin_selected_layer(&self) -> Option<Id> {
+        self.launch_layer().and_then(|l| self.comp.layers.get(l)).map(|l| l.id)
     }
 
     /// Keep the shown pages' files open ahead (bins with preload on).
