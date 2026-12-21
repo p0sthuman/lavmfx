@@ -24,7 +24,8 @@ shares no code with them.
 
 > Early days: the app works and is used for testing. The latest pre-release,
 > 0.3.6, is on the [Releases](https://github.com/p0sthuman/lavmfx/releases)
-> page ([what changed](CHANGELOG.md)). Linux and Windows builds are tested;
+> page ([what changed](CHANGELOG.md)); features listed as Unreleased there
+> need a build from source. Linux and Windows builds are tested;
 > on macOS, build it from source for now.
 
 ![The main window: the clip grid with layers and columns, the composition and clip panels, an effect chain and the preview monitor](docs/images/main.png)
@@ -50,7 +51,13 @@ shares no code with them.
   composition.
 - **Audio-reactive and tempo-driven**: FFT from an audio input or the clips
   (per channel too), beat detection, envelopes, LFO-style timelines, BPM sync,
-  tap tempo, Ableton Link.
+  tap tempo, Ableton Link, MIDI clock in and out.
+- **Modular control**: signals (values, formulas, LFOs, step sequencers,
+  gesture loopers) that move any parameter: drag one onto a slider, button or
+  clip. Build your own control panels and play them on screen or from a phone
+  or tablet. Send any signal or slider out as OSC, MIDI or DMX.
+- **Media Bin and Mixer**: clips in bins and pages next to the grid, and
+  fades between any two layers or groups.
 - **Projection mapping**: multiple outputs and fullscreen per display, slices,
   input crop, corner-pin / bezier / grid warp, masks and Bezier masks, soft
   edges, polygon slices, SVG import, a test card. **3D object mapping** onto
@@ -74,7 +81,8 @@ shares no code with them.
   wildcards and OSC Query) and a REST API, an
   Open Stage Control tablet layout (`remote/`), an MCP server for AI
   assistants ([docs/mcp.md](docs/mcp.md)), undo for every change.
-- **Interop**: NDI in / out (NDI HX input), Art-Net timecode, video sharing (PipeWire on Linux, Spout on Windows), recording and clip
+- **Interop**: NDI in / out (NDI HX input), timecode in (LTC, MTC, Art-Net)
+  and out (LTC, MTC), video sharing (PipeWire on Linux, Spout on Windows), recording and clip
   rendering, and import of Resolume Arena `.avc` compositions.
 
 ## Screenshots

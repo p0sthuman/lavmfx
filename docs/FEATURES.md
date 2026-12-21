@@ -49,18 +49,16 @@ Status words used below:
   time. *stable / new*
 - **Media Bin** (View › Panels › Media Bin): collections of clips outside
   the grid, in bins and pages, shown as thumbnails or a list, with search
-  and sort. A page can follow a folder. A click plays a clip on target
-  layers: the selected layer, always the first, each in turn, or a free one.
-  Launches can start at once or wait for the beat. < > ? play the previous,
-  next or a random clip; × stops the bin's clips. Autopilot plays the next, previous or a random
-  clip of the page on the same layer once a clip has played its Loops
-  (a layer's own Autopilot works on bin clips too). Removed clips leave empty slots, so pads mapped to
-  slots (MIDI, keys, OSC, REST, MCP) stay on the same clips, with LED
-  feedback. A bin plays on the selected layer, or is
-  fixed to one. The bar's layer, trigger, autopilot, < > ? ×, Auto-eject and Preload
-  take MIDI / key learn, OSC, and signals: drop a signal on < > ? and each
-  rise presses it; on a switch or list its value sets it. Drag clips
-  between the bin, the grid and layer headers. *new*
+  and sort. A page can follow a folder. A click plays a clip on the bin's
+  layer: the selected one, or a layer you keep the bin on. Launches can
+  start at once or wait for the beat. < > ? play the previous, next or a
+  random clip; × stops the bin's clips. Autopilot plays the next, previous
+  or a random clip of the page on the same layer once a clip has played its
+  Loops (a layer's own Autopilot works on bin clips too). Removed clips
+  leave empty slots, so pads mapped to slots (MIDI, keys, OSC, REST, MCP)
+  stay on the same clips, with LED feedback. The bar's layer, trigger,
+  autopilot, < > ? ×, Auto-eject and Preload take MIDI / key learn, OSC and
+  signals. Drag clips between the bin, the grid and layer headers. *new*
 - Media Manager: lists every file a composition uses and marks the missing
   ones. You can relink them one by one, search a folder for them, or swap a
   path prefix. *stable*
@@ -105,9 +103,11 @@ Status words used below:
   parameters follow. Drag a signal onto any parameter row to bind it. A
   parameter can follow several signals: the one that moved last wins (your
   own slider, MIDI or OSC move counts too), or they add, multiply, or take
-  the max / min. A value has a Min and a Max of its own. Each input has a min and max in the parameter's own units
+  the max / min. Each input has a min and max in the parameter's own units
   (on its row, or as two handles on the slider), invert, steps, smoothing,
-  a dead band, a curve and a formula. Saved with the composition. *new*
+  a dead band, a curve and a formula. A value signal also has a Min and Max
+  of its own, 0 and 1 unless you change them. Saved with the composition.
+  *new*
 - **LFO signals**: sine, triangle, saw, square, random, smooth random or a
   drawn curve, over beats (on the clock's grid) or seconds; loop, bounce or
   once with a Restart button; length, phase and width are parameters (OSC,
@@ -134,14 +134,16 @@ Status words used below:
   Once, Overdub, Replace and Stop work over OSC / MIDI. *new*
 - **Control panels** (View › Panels › Control Panel): build your own panels
   of sliders, buttons (on while held), toggles, XY pads, colours and
-  multi-sliders (standing or lying) on a grid. A multi toggle is a set of
-  2 to 32 on / off buttons with your own labels; in a multi select one is on
-  at a time. With Select layers it selects the layers and lights the selected one,
-  also when you select it in the grid. Edit moves and resizes the controls; with Edit off
-  you play them. Every control is a signal: drag it onto a parameter, use it
-  in a formula, or give it a formula of its own. Several panels, more than
-  one view at once, duplicate, and export / import as a JSON file. OSC, MIDI,
-  DMX, gamepads and keys reach every control. *new*
+  multi-sliders (standing or lying) on a grid. Edit moves and resizes the
+  controls; with Edit off you play them. Every control is a signal: drag it
+  onto a parameter, use it in a formula, or give it a formula of its own.
+  Several panels, more than one view at once, duplicate, and export / import
+  as a JSON file. OSC, MIDI, DMX, gamepads and keys reach every control.
+  *new*
+- **Multi Toggle and Multi Select** controls: 2 to 32 on / off buttons with
+  your own labels, each a signal. In a multi select, turning one on turns the
+  others off. With Select layers its buttons select the layers and the lit
+  one is the selected layer, wherever you selected it. *new*
 - **Control panels in a browser**: the webserver has a page with your panels
   (`/panels`) for a phone or tablet in the same network, with multi-touch; a
   held button lets go when the device drops out. The panels are listed over

@@ -98,13 +98,14 @@ and put them back afterwards, so you don't overwrite a published release.
 
 | Path | What's there |
 |---|---|
-| `app/crates/core` | Composition model, parameters, undo history, effect / source catalogues (`data/*.json`), parameter animation (`drive`), clock / transport, control addresses (OSC / REST), DMX and output models |
+| `app/crates/core` | Composition model, parameters, undo history, signals (`src/signal.rs`, `src/signal/`: LFO, sequencer, looper, control panels, parameter inputs, links, senders, REST edits), Media Bins (`bin.rs`), two-channel mixers (`mixer.rs`), effect / source catalogues (`data/*.json`), parameter animation (`drive`), clock / transport, control addresses (OSC / REST), DMX and output models |
 | `app/crates/render` | wgpu compositor, WGSL effects (`src/shaders/effects.wgsl`), slices and warping, ISF |
 | `app/crates/media` | FFmpeg decoding, player threads, HAP, audio files, recording, NDI, shared video (`share.rs`: PipeWire; `spout.rs`: Spout), capture |
 | `app/crates/audio` | Audio devices, FFT, the audio mixer and audio effects |
-| `app/crates/io` | OSC, MIDI, Ableton Link, REST server, FFGL host (EGL / WGL), Art-Net / sACN |
+| `app/crates/io` | OSC, MIDI (clock / MTC: `midisync.rs`), Ableton Link, OSC Query client, REST server, FFGL host (EGL / WGL), Art-Net / sACN |
 | `app/crates/project` | `.lavmfx` load / save, `.avc` import, media path resolution, fixture library |
-| `app/lavmfx` | The app (egui): `src/app.rs` main window, `src/app/*` panels, `src/output.rs` output windows |
+| `app/crates/update` | Update check, signature check and install |
+| `app/lavmfx` | The app (egui): `src/app.rs` main window, `src/app/*` panels (`panels.html`: the control panels' web page), `src/output.rs` output windows |
 | `app/lavmfx-mcp` | MCP server (stdio) for AI assistants; talks to the app's REST `/api/v1/lavmfx/…` endpoints (`src/app/agent_api.rs`). See `docs/mcp.md` |
 | `tools/` | `check.sh` (the checks before "done"), `ffgl-test-plugins.sh` (FFGL test plugins) |
 | `.github/workflows/` | CI: Linux, Windows, macOS |

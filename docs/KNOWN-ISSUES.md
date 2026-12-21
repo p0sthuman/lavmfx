@@ -40,8 +40,10 @@ approach. See [CONTRIBUTING.md](../CONTRIBUTING.md).
 
 ## Show cues and schedule
 
-- A cue stores parameter values only: not which clips play, not each clip
-  slot's own settings, and not animated (driven) parameters.
+- A cue stores parameter values, and the effect chains it changed: not which
+  clips play, not each clip slot's own settings, and not animated (driven)
+  parameters.
+- Bringing back a layer group's own effects with a cue doesn't always work.
 - `.ics` import: EXDATE (left-out dates) is not applied; it is noted in the
   entry's name. Monthly and yearly rules, INTERVAL above 1, all-day events
   and changed single occurrences are skipped, each with a reason.
@@ -66,14 +68,38 @@ approach. See [CONTRIBUTING.md](../CONTRIBUTING.md).
 
 ## Live control
 
-- Not built yet: MIDI clock in / out; ready-made presets for common MIDI
+- Not built yet: ready-made presets for common MIDI
   controllers; OSC learn; Link start / stop sync; OSC 1.1 `//` path
   wildcards.
 - REST gaps: thumbnails, and adding, moving or removing effects, layers,
   columns and decks over REST. The MCP server can do some of these through
   its own endpoints.
+- **MIDI clock out** sends Start but no song position. While the app follows
+  a MIDI clock, TAP doesn't move the beat (RESYNC does).
+- **Timecode out** is MTC and LTC only (no OSC or Art-Net), and never runs
+  backwards.
+- **Senders** send signals and range parameters, not switches, lists or
+  colour parameters.
+- **MIDI port names on Linux** carry a number that can change after
+  replugging, so a sender or feedback output can lose its device.
+- **Snap marks:** knobs, grid faders and control-panel sliders don't stop at
+  them.
 - USB button decks (HID) aren't supported yet: we haven't picked a HID
   library under a compatible licence.
+
+## Signals, control panels and mixers
+
+- **Renaming changes the address** of a signal, panel, control or mixer, so
+  MIDI, OSC and other mappings made before still point at the old name.
+  Formulas don't follow a rename either.
+- **Parameters read a signal as 0..1 of their range.** A value signal set to
+  0..10 is meant for formulas; bound straight to a parameter it stops at the
+  parameter's maximum from 1 up.
+- Mixer curves are picked from a list, not drawn.
+- **OSC Query panel:** parameters with several values at once can't be made
+  into a control, and controls don't follow changes made in the other app.
+- **Extra Layer and Group panels** are pinned by position: after moving or
+  deleting layers a panel can show another one.
 
 ## Effects and ISF
 
@@ -119,14 +145,11 @@ approach. See [CONTRIBUTING.md](../CONTRIBUTING.md).
 - **Windows:** packages aren't code-signed. The DirectX 12 backend compiles
   the shaders slowly on first start (up to a minute); Vulkan is the default.
   FFGL plugins on Windows haven't been tried by hand.
-- **Linux:** `LAVMFX_PRESENT=mailbox` panics on drivers that don't offer that
-  mode, instead of falling back. With all screens off (DPMS), the app slows
+- **Linux:** with all screens off (DPMS), the app slows
   to about 16 fps until the screens wake.
 - **macOS:** no package, only a CI compile check.
 - CI's Windows machine has no GPU, so render tests run only on Linux CI and
   on real machines.
-- One NDI test looks for a sender name that no longer exists, so it fails
-  when the NDI runtime is installed.
 
 ## Updates
 

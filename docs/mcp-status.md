@@ -27,6 +27,11 @@ a scratch `LAVMFX_HOME` and a null audio sink.
 | Grid | `add_layer`, `remove_layer`, `add_column`, `remove_column` | Live |
 | Files | `open_composition`, `save_composition`, `new_composition` (refused with unsaved changes unless `discard_unsaved`; save-as needs `overwrite` to replace another file) | Live with `.lavmfx` files |
 | Outputs | `get_outputs`, `set_outputs` | Live: reading, test card, mode `disabled`, a wrong screen number. Not the other modes (see below) |
+| Cues | `cue`, `show_cue` | Unit |
+| Show timeline | `get_timeline`, `edit_timeline`, `timeline_transport` | Unit |
+| Signals and senders | `get_signals`, `edit_signals`, `get_senders` | Unit; adding a value with limits also live, straight over REST |
+| Media Bins | `get_bins`, `edit_bins` | Unit |
+| Mixers | `get_mixers`, `edit_mixers` | Unit |
 | History | `undo`, `redo` (each change is its own undo step) | Live |
 | Safety | `/api/v1/lavmfx/…` answers 403 to other computers; Arena-style endpoints unchanged | Live on Linux |
 | Packages | `lavmfx-mcp` next to the app; AppImage `--mcp` | `build-linux-native.sh` only |
@@ -74,6 +79,11 @@ if it failed.
 5. **Undo with playing clips** (about 5 min). Play clips on two layers,
    `add_layer` at position 1, `remove_layer`, then `undo` twice. Expect the
    same clips to keep playing on the same layers.
+
+6. **Signals from an assistant** (about 10 min). Ask it to add an LFO, bind it
+   to layer 1's opacity, then build a control panel with a multi select that
+   selects the layers. Expect the opacity to move, the panel to appear and
+   Ctrl+Z to undo each step. The same for a Media Bin and a mixer.
 
 ### With a display and a show (needs someone at the machine)
 
