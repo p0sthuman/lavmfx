@@ -276,7 +276,7 @@ mod tests {
             "/../../../reference/lavmfx-audio-effects.json"
         );
         let Ok(text) = std::fs::read_to_string(path) else {
-            eprintln!("no {path}: skipped");
+            eprintln!("skipping: no reference/lavmfx-audio-effects.json (kept outside the repo)");
             return;
         };
         let j: serde_json::Value = serde_json::from_str(&text).unwrap();
