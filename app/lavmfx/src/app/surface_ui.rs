@@ -158,12 +158,17 @@ impl LavmfxApp {
             .iter()
             .filter_map(|(k, _)| s.add_control(ids, p, *k))
             .collect();
-        for &id in &made {
+        // And a multi-slider lying on its side.
+        let lying = s.add_control(ids, p, Kind::Multi);
+        if let Some(Body::Multi { horizontal, .. }) = lying.and_then(|id| s.control_mut(id)).map(|c| &mut c.body) {
+            *horizontal = true;
+        }
+        for &id in made.iter().chain(&lying) {
             let Some(c) = s.control_mut(id) else { continue };
             match &mut c.body {
                 Body::Slider { value } => value.set(0.7),
                 Body::Toggle { value } => value.value = true,
-                Body::Multi { sliders } => {
+                Body::Multi { sliders, .. } => {
                     for (i, p) in sliders.iter_mut().enumerate() {
                         p.set(0.5 + 0.4 * (i as f64 * 0.9).sin());
                     }
@@ -174,6 +179,9 @@ impl LavmfxApp {
         let slider = made.first().and_then(|id| s.control(*id)?.1.body.part_id(0));
         if let (Some(id), Some(l)) = (slider, self.comp.layers.first_mut()) {
             l.master.inputs.get_or_insert_with(Default::default).bind(id);
+        }
+        if !dock::is_open(&self.dock, dock::Tab::Signals) {
+            dock::toggle_tab(&mut self.dock, dock::Tab::Signals);
         }
         self.show_surface(p, edit);
         if let Some(v) = self.surfaces.views.get_mut(&0).filter(|_| edit) {
@@ -325,114 +333,8 @@ impl LavmfxApp {
 
     /// The panel tabs, Edit, and while editing + Add and the grid size.
     fn surface_bar(&mut self, ui: &mut egui::Ui, panels: &[(Id, String)], view: &mut SurfaceView, acts: &mut Vec<Act>) {
-        let port = self.web_port();
-        let mut web_on = false;
-        ui.horizontal_wrapped(|ui| {
-            for (id, name) in panels {
-                if let Some((rid, text)) = &mut view.rename
-                    && rid == id
-                {
-                    let r = ui.add(egui::TextEdit::singleline(text).desired_width(100.0));
-                    widgets::focus_first_frame(ui, &r);
-                    if r.lost_focus() {
-                        if ui.input(|i| !i.key_pressed(egui::Key::Escape)) && text != name {
-                            acts.push(Act::Rename(*id, text.clone()));
-                        }
-                        view.rename = None;
-                    }
-                    continue;
-                }
-                let r = ui
-                    .selectable_label(view.panel == Some(*id), name)
-                    .on_hover_text("Double-click to rename; right-click for more");
-                if r.clicked() && view.panel != Some(*id) {
-                    *view = SurfaceView {
-                        panel: Some(*id),
-                        edit: view.edit,
-                        ..Default::default()
-                    };
-                }
-                if r.double_clicked() {
-                    view.rename = Some((*id, name.clone()));
-                }
-                r.context_menu(|ui| {
-                    if ui.button("Rename…").clicked() {
-                        view.rename = Some((*id, name.clone()));
-                        ui.close();
-                    }
-                    if ui.button("Duplicate").clicked() {
-                        acts.push(Act::Duplicate(*id));
-                        ui.close();
-                    }
-                    if ui
-                        .button("Export…")
-                        .on_hover_text("Save this panel as a file, for other compositions")
-                        .clicked()
-                    {
-                        acts.push(Act::Export(*id));
-                        ui.close();
-                    }
-                    if ui.button("Remove panel").clicked() {
-                        acts.push(Act::RemovePanel(*id));
-                        ui.close();
-                    }
-                });
-            }
-            ui.menu_button("+", |ui| {
-                if ui.button("New control panel").clicked() {
-                    acts.push(Act::New);
-                    ui.close();
-                }
-                if ui
-                    .button("Import…")
-                    .on_hover_text("Add a panel saved with Export")
-                    .clicked()
-                {
-                    acts.push(Act::Import);
-                    ui.close();
-                }
-            })
-            .response
-            .on_hover_text("New control panel, or import one");
-            let Some(p) = view.panel.and_then(|id| self.comp.signals.panel(id)) else {
-                return;
-            };
-            ui.separator();
-            if ui
-                .selectable_label(view.edit, "Edit")
-                .on_hover_text("Add, move, resize and set up controls; off: play them")
-                .clicked()
-            {
-                view.edit = !view.edit;
-                view.drag = None;
-            }
-            let shown = view.panel.unwrap_or_default();
-            ui.menu_button("Web", |ui| {
-                web_menu(ui, port, &self.prefs.webserver.address, shown, &mut web_on)
-            })
-            .response
-            .on_hover_text("Play the panels from a phone, a tablet or a browser");
-            if !view.edit {
-                return;
-            }
-            ui.menu_button("+ Add ▾", |ui| {
-                for (k, name) in Kind::ALL {
-                    if ui.button(name).on_hover_text(kind_hover(k)).clicked() {
-                        acts.push(Act::Add(k));
-                        ui.close();
-                    }
-                }
-            });
-            let (mut cols, mut rows) = (p.cols, p.rows);
-            let size = |ui: &mut egui::Ui, v: &mut u32, unit: &str| {
-                ui.add(egui::DragValue::new(v).range(1..=MAX_CELLS).speed(0.1).suffix(unit))
-                    .on_hover_text("Grid size; never smaller than the controls need")
-                    .changed()
-            };
-            if size(ui, &mut cols, " columns") | size(ui, &mut rows, " rows") {
-                acts.push(Act::Grid(cols, rows));
-            }
-        });
+        let web = (self.web_port(), self.prefs.webserver.address.as_str());
+        let web_on = panel_bar(ui, &self.comp.signals, web, panels, view, acts);
         if web_on {
             self.prefs.webserver.enabled = true;
             if let Err(e) = self.prefs.save() {
@@ -485,6 +387,133 @@ impl LavmfxApp {
         }
         ui.allocate_rect(whole, Sense::hover());
     }
+}
+
+/// The row above the grid ([`LavmfxApp::surface_bar`]). True when the web
+/// server is to be turned on.
+fn panel_bar(
+    ui: &mut egui::Ui,
+    signals: &Signals,
+    (port, address): (Option<u16>, &str),
+    panels: &[(Id, String)],
+    view: &mut SurfaceView,
+    acts: &mut Vec<Act>,
+) -> bool {
+    let mut web_on = false;
+    ui.horizontal_wrapped(|ui| {
+        for (id, name) in panels {
+            if let Some((rid, text)) = &mut view.rename
+                && rid == id
+            {
+                let r = ui.add(egui::TextEdit::singleline(text).desired_width(100.0));
+                widgets::focus_first_frame(ui, &r);
+                if let Err(e) = signals.clone().rename(*id, text) {
+                    ui.label(RichText::new(e.to_string()).small().color(theme::pal(ui).danger));
+                }
+                if r.lost_focus() {
+                    if ui.input(|i| !i.key_pressed(egui::Key::Escape)) && text != name {
+                        acts.push(Act::Rename(*id, text.clone()));
+                    }
+                    view.rename = None;
+                }
+                continue;
+            }
+            let r = ui
+                .selectable_label(view.panel == Some(*id), name)
+                .on_hover_text("Double-click to rename; right-click for more");
+            if r.clicked() && view.panel != Some(*id) {
+                *view = SurfaceView {
+                    panel: Some(*id),
+                    edit: view.edit,
+                    ..Default::default()
+                };
+            }
+            if r.double_clicked() {
+                view.rename = Some((*id, name.clone()));
+            }
+            r.context_menu(|ui| {
+                if ui.button("Rename…").clicked() {
+                    view.rename = Some((*id, name.clone()));
+                    ui.close();
+                }
+                if ui.button("Duplicate").clicked() {
+                    acts.push(Act::Duplicate(*id));
+                    ui.close();
+                }
+                if ui
+                    .button("Export…")
+                    .on_hover_text("Save this panel as a file, for other compositions")
+                    .clicked()
+                {
+                    acts.push(Act::Export(*id));
+                    ui.close();
+                }
+                if ui.button("Remove panel").clicked() {
+                    acts.push(Act::RemovePanel(*id));
+                    ui.close();
+                }
+            });
+        }
+        ui.menu_button("+", |ui| {
+            if ui.button("New control panel").clicked() {
+                acts.push(Act::New);
+                ui.close();
+            }
+            if ui
+                .button("Import…")
+                .on_hover_text("Add a panel saved with Export")
+                .clicked()
+            {
+                acts.push(Act::Import);
+                ui.close();
+            }
+        })
+        .response
+        .on_hover_text("New control panel, or import one");
+        let Some(p) = view.panel.and_then(|id| signals.panel(id)) else {
+            return;
+        };
+        ui.separator();
+        if ui
+            .selectable_label(view.edit, "Edit")
+            .on_hover_text("Add, move, resize and set up controls; off: play them")
+            .clicked()
+        {
+            view.edit = !view.edit;
+            view.drag = None;
+        }
+        let shown = view.panel.unwrap_or_default();
+        ui.menu_button("Web", |ui| web_menu(ui, port, address, shown, &mut web_on))
+            .response
+            .on_hover_text("Play the panels from a phone, a tablet or a browser");
+        if !view.edit {
+            return;
+        }
+        if let Some((id, name)) = panels.iter().find(|p| Some(p.0) == view.panel) {
+            ui.label("Name");
+            if let Some(new) = signals_ui::name_edit(ui, signals, *id, name, "surface-bar", 110.0) {
+                acts.push(Act::Rename(*id, new));
+            }
+        }
+        ui.menu_button("+ Add ▾", |ui| {
+            for (k, name) in Kind::ALL {
+                if ui.button(name).on_hover_text(kind_hover(k)).clicked() {
+                    acts.push(Act::Add(k));
+                    ui.close();
+                }
+            }
+        });
+        let (mut cols, mut rows) = (p.cols, p.rows);
+        let size = |ui: &mut egui::Ui, v: &mut u32, unit: &str| {
+            ui.add(egui::DragValue::new(v).range(1..=MAX_CELLS).speed(0.1).suffix(unit))
+                .on_hover_text("Grid size; never smaller than the controls need")
+                .changed()
+        };
+        if size(ui, &mut cols, " columns") | size(ui, &mut rows, " rows") {
+            acts.push(Act::Grid(cols, rows));
+        }
+    });
+    web_on
 }
 
 /// The controls on their cells, to play or (Edit) to arrange.
@@ -743,7 +772,9 @@ fn control_settings(ui: &mut egui::Ui, bus: &Signals, c: &mut Control, acts: &mu
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
         ui.label(RichText::new(c.body.kind().name()).small().color(pal.text_weak));
-        signals_ui::name_field(ui, bus, c.id, &mut c.name, "surface", 72.0);
+        if let Some(new) = signals_ui::name_edit(ui, bus, c.id, &c.name, "surface", 90.0) {
+            c.name = new;
+        }
         if ui.small_button("Duplicate").clicked() {
             acts.push(Act::Copy(c.id));
         }
@@ -798,17 +829,23 @@ fn control_settings(ui: &mut egui::Ui, bus: &Signals, c: &mut Control, acts: &mu
             row(ui, "X", x);
             row(ui, "Y", y);
         }
-        Body::Multi { sliders } => {
-            let mut n = sliders.len() as u32;
-            let r = ui.add(
-                egui::DragValue::new(&mut n)
-                    .range(2..=MAX_SLIDERS)
-                    .speed(0.1)
-                    .suffix(" sliders"),
-            );
-            if r.changed() {
-                acts.push(Act::Sliders(c.id, n));
-            }
+        Body::Multi { sliders, horizontal } => {
+            ui.horizontal(|ui| {
+                let mut n = sliders.len() as u32;
+                let r = ui.add(
+                    egui::DragValue::new(&mut n)
+                        .range(2..=MAX_SLIDERS)
+                        .speed(0.1)
+                        .suffix(" sliders"),
+                );
+                if r.changed() {
+                    acts.push(Act::Sliders(c.id, n));
+                }
+                ui.selectable_value(horizontal, false, "Vertical")
+                    .on_hover_text("Standing side by side");
+                ui.selectable_value(horizontal, true, "Horizontal")
+                    .on_hover_text("On their side, one below the other");
+            });
             for (i, p) in sliders.iter_mut().enumerate() {
                 row(ui, &format!("{}", i + 1), p);
             }
@@ -877,7 +914,7 @@ fn play_control(ui: &mut egui::Ui, rect: Rect, c: &mut Control, address: &str, h
             if r.changed() && !value.is_driven() {
                 value.set(v);
             }
-            widgets::reset_on_right_click(&r, value, None);
+            signals_ui::release_menu(ui, &r, &mut [value], None);
             let painter = ui.painter_at(rect);
             let text = format!(
                 "{:.2}",
@@ -899,7 +936,7 @@ fn play_control(ui: &mut egui::Ui, rect: Rect, c: &mut Control, address: &str, h
             }
             learn_target(ui, rect, LearnTarget::Param(value.id));
             signals_ui::row_drop(ui, rect, value);
-            tip(r, hover(" · right-click: reset"));
+            tip(r, hover(" · right-click: reset, or release it from its inputs"));
         }
         Body::Button { press } => {
             let r = ui.interact(rect, uid, Sense::click_and_drag());
@@ -939,8 +976,7 @@ fn play_control(ui: &mut egui::Ui, rect: Rect, c: &mut Control, address: &str, h
                     }
                 }
             }
-            widgets::reset_on_right_click(&r, x, None);
-            widgets::reset_on_right_click(&r, y, None);
+            signals_ui::release_menu(ui, &r, &mut [x, y], None);
             let painter = ui.painter_at(rect);
             painter.rect_filled(rect, 3.0, if r.hovered() { pal.button } else { pal.field });
             let at = pos2(
@@ -1000,13 +1036,17 @@ fn play_control(ui: &mut egui::Ui, rect: Rect, c: &mut Control, address: &str, h
             signals_ui::color_drop(ui, rect, colour);
             tip(r, hover(" · click to pick"));
         }
-        Body::Multi { sliders } => {
+        Body::Multi { sliders, horizontal } => {
+            let lying = *horizontal;
             let r = ui.interact(rect, uid, Sense::click_and_drag());
             let painter = ui.painter_at(rect);
             painter.rect_filled(rect, 3.0, pal.field);
             let bars = Rect::from_min_max(rect.min + vec2(2.0, 2.0), rect.max - vec2(2.0, 18.0));
             let n = sliders.len().max(1);
-            let w = bars.width() / n as f32;
+            // Worked out standing up; lying ones are turned there and back.
+            let up = if lying { stand(bars, bars) } else { bars };
+            let turn = |p: egui::Pos2| if lying { stand_at(bars, p) } else { p };
+            let w = up.width() / n as f32;
             // Drawn across: also the ones the pointer jumped over in a frame.
             if let Some(p) = r
                 .interact_pointer_pos()
@@ -1018,36 +1058,57 @@ fn play_control(ui: &mut egui::Ui, rect: Rect, c: &mut Control, address: &str, h
                 } else {
                     p
                 };
-                for (i, v) in stroke(bars, n, from, p) {
+                for (i, v) in stroke(up, n, turn(from), turn(p)) {
                     if !sliders[i].is_driven() {
                         sliders[i].set(v);
                     }
                 }
             }
-            let over = r.hover_pos().map(|p| (((p.x - bars.left()) / w) as usize).min(n - 1));
+            let over = r
+                .hover_pos()
+                .map(|p| (((turn(p).x - up.left()) / w).max(0.0) as usize).min(n - 1));
             for (i, p) in sliders.iter_mut().enumerate() {
-                let slot = Rect::from_min_size(pos2(bars.left() + i as f32 * w, bars.top()), vec2(w, bars.height()));
-                let bar = slot.shrink2(vec2((w * 0.1).min(2.0), 0.0));
+                let slot = if lying {
+                    let h = bars.height() / n as f32;
+                    Rect::from_min_size(pos2(bars.left(), bars.top() + i as f32 * h), vec2(bars.width(), h))
+                } else {
+                    Rect::from_min_size(pos2(bars.left() + i as f32 * w, bars.top()), vec2(w, bars.height()))
+                };
+                let gap = (w * 0.1).min(2.0);
+                let bar = slot.shrink2(if lying { vec2(0.0, gap) } else { vec2(gap, 0.0) });
                 painter.rect_filled(bar, 0.0, pal.button);
+                let t = p.normalized() as f32;
                 let mut fill = bar;
-                fill.min.y = bar.bottom() - p.normalized() as f32 * bar.height();
+                let line = if lying {
+                    fill.max.x = bar.left() + t * bar.width();
+                    [fill.right_top(), fill.right_bottom()]
+                } else {
+                    fill.min.y = bar.bottom() - t * bar.height();
+                    [fill.left_top(), fill.right_top()]
+                };
                 painter.rect_filled(fill, 0.0, if over == Some(i) { pal.accent } else { pal.accent_dim });
-                let y = fill.min.y;
-                painter.line_segment(
-                    [pos2(bar.left(), y), pos2(bar.right(), y)],
-                    Stroke::new(2.0, pal.accent),
-                );
+                painter.line_segment(line, Stroke::new(2.0, pal.accent));
                 learn_target(ui, slot, LearnTarget::Param(p.id));
                 signals_ui::row_drop(ui, slot, p);
-                if over == Some(i) {
-                    widgets::reset_on_right_click(&r, p, None);
-                }
             }
+            let mut all: Vec<_> = sliders.iter_mut().collect();
+            signals_ui::release_menu(ui, &r, &mut all, Some(over.unwrap_or(usize::MAX)));
             centred(&painter, rect, rect.bottom() - 9.0, &name, label_col);
             let which = over.map_or(String::new(), |i| format!(" s{}: {:.2}", i + 1, sliders[i].value));
             tip(r, hover(&format!("{which} · drag across to draw")));
         }
     }
+}
+
+/// `p` in `bars` whose faders lie on their side, turned as if they stood: the
+/// first at the left, 0 at the bottom.
+fn stand_at(bars: Rect, p: egui::Pos2) -> egui::Pos2 {
+    pos2(p.y - bars.top(), bars.right() - p.x)
+}
+
+/// `r` turned like [`stand_at`].
+fn stand(bars: Rect, r: Rect) -> Rect {
+    Rect::from_two_pos(stand_at(bars, r.min), stand_at(bars, r.max))
 }
 
 /// A hover of several lines (panels cut text at the first one).
@@ -1117,6 +1178,154 @@ mod tests {
 
     const AT: Cells = Cells { x: 2, y: 1, w: 3, h: 2 };
 
+    /// The bar over a few frames, as in the app: what it asks for is done.
+    struct Bar {
+        ctx: egui::Context,
+        t: f64,
+        signals: Signals,
+        view: SurfaceView,
+        status: Vec<String>,
+    }
+
+    impl Bar {
+        fn new(panels: usize) -> Self {
+            let mut signals = Signals::default();
+            let mut ids = lavmfx_core::IdGen::default();
+            let mut view = SurfaceView {
+                edit: true,
+                ..Default::default()
+            };
+            for _ in 0..panels {
+                view.panel = Some(signals.add(&mut ids, NodeKind::Panel(Box::default())));
+            }
+            Self {
+                ctx: egui::Context::default(),
+                t: 0.0,
+                signals,
+                view,
+                status: Vec::new(),
+            }
+        }
+
+        fn frame(&mut self, events: Vec<egui::Event>) {
+            self.t += 0.03;
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(700.0, 300.0))),
+                time: Some(self.t),
+                events,
+                ..Default::default()
+            };
+            let panels: Vec<(Id, String)> = self.signals.panels().map(|p| (p.id, p.name.clone())).collect();
+            let mut acts = Vec::new();
+            let mut out = self.ctx.run_ui(input, |ui| {
+                panel_bar(ui, &self.signals, (None, ""), &panels, &mut self.view, &mut acts);
+            });
+            out.textures_delta.clear();
+            for a in acts {
+                if let Act::Rename(id, name) = a
+                    && let Err(e) = self.signals.rename(id, &name)
+                {
+                    self.status.push(e.to_string());
+                }
+            }
+        }
+
+        fn click(&mut self, at: egui::Pos2) {
+            for pressed in [true, false] {
+                self.frame(vec![
+                    egui::Event::PointerMoved(at),
+                    egui::Event::PointerButton {
+                        pos: at,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: Default::default(),
+                    },
+                ]);
+            }
+        }
+
+        fn key(&mut self, key: egui::Key, modifiers: egui::Modifiers) {
+            self.frame(vec![egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers,
+            }]);
+        }
+
+        fn type_name(&mut self, text: &str) {
+            self.key(egui::Key::A, egui::Modifiers::COMMAND);
+            self.frame(vec![egui::Event::Text(text.to_owned())]);
+            self.key(egui::Key::Enter, Default::default());
+            self.frame(vec![]);
+        }
+
+        /// Inside the Name field: right of the last text "Name".
+        fn name_box(&mut self) -> egui::Pos2 {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(700.0, 300.0))),
+                time: Some(self.t),
+                ..Default::default()
+            };
+            let panels: Vec<(Id, String)> = self.signals.panels().map(|p| (p.id, p.name.clone())).collect();
+            let mut out = self.ctx.run_ui(input, |ui| {
+                panel_bar(ui, &self.signals, (None, ""), &panels, &mut self.view, &mut Vec::new());
+            });
+            out.textures_delta.clear();
+            let label = out.shapes.iter().find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text() == "Name" => Some(t.visual_bounding_rect()),
+                _ => None,
+            });
+            label.expect("the bar has a Name label").right_center() + vec2(30.0, 0.0)
+        }
+
+        fn names(&self) -> Vec<&str> {
+            self.signals.panels().map(|p| p.name.as_str()).collect()
+        }
+    }
+
+    #[test]
+    fn a_new_panel_is_renamed_with_a_double_click() {
+        let mut b = Bar::new(2);
+        b.frame(vec![]);
+        b.frame(vec![]);
+        // On "Panel 2", the second tab.
+        let at = pos2(75.0, 12.0);
+        b.click(at);
+        b.click(at);
+        b.frame(vec![]);
+        assert!(b.view.rename.is_some(), "the field opens");
+        b.type_name("Drums");
+        assert_eq!(b.names(), ["Panel 1", "Drums"], "{:?}", b.status);
+        // Refused names leave the old one.
+        b.t += 2.0; // not a third click
+        b.click(at);
+        b.click(at);
+        b.frame(vec![]);
+        b.type_name("FX-1");
+        assert_eq!(b.names(), ["Panel 1", "Drums"]);
+        assert_eq!(b.status.len(), 1);
+    }
+
+    /// Edit mode has the name in a field of its own.
+    #[test]
+    fn the_edit_bar_renames_the_panel() {
+        let mut b = Bar::new(1);
+        b.frame(vec![]);
+        b.frame(vec![]);
+        let at = b.name_box();
+        b.click(at);
+        b.type_name("Lights");
+        assert_eq!(b.names(), ["Lights"]);
+        let at = b.name_box();
+        b.click(at);
+        b.type_name("Işık");
+        assert_eq!(b.names(), ["Lights"], "refused");
+        b.type_name("nothing has focus");
+        assert_eq!(b.names(), ["Lights"]);
+    }
+
     #[test]
     fn drags_stay_on_the_grid() {
         let c = |x, y, w, h| Cells { x, y, w, h };
@@ -1151,6 +1360,20 @@ mod tests {
         // Straight up or down on one bar: just that bar; outside: the ends.
         assert_eq!(stroke(bars, 8, pos2(15.0, 0.0), pos2(15.0, 25.0)), vec![(1, 0.75)]);
         assert_eq!(stroke(bars, 8, pos2(75.0, 0.0), pos2(500.0, 500.0)), vec![(7, 0.0)]);
+    }
+
+    #[test]
+    fn lying_bars_are_drawn_across_too() {
+        // 4 bars of 25 points, one below the other; 0 at the left.
+        let bars = Rect::from_min_size(pos2(10.0, 20.0), vec2(200.0, 100.0));
+        let up = stand(bars, bars);
+        assert_eq!(up.size(), vec2(100.0, 200.0));
+        let draw = |a, b| stroke(up, 4, stand_at(bars, a), stand_at(bars, b));
+        assert_eq!(draw(pos2(60.0, 50.0), pos2(60.0, 50.0)), vec![(1, 0.25)]);
+        let v = draw(pos2(10.0, 21.0), pos2(210.0, 119.0));
+        assert_eq!(v.iter().map(|x| x.0).collect::<Vec<_>>(), [1, 2, 3]);
+        assert_eq!(v.last(), Some(&(3, 1.0)));
+        assert!(v[0].1 < v[1].1);
     }
 
     #[test]

@@ -157,18 +157,24 @@ function build(c) {
     input.addEventListener("input", () => set(0, input.value));
     label();
   } else if (c.kind === "Multi Slider") {
-    const n = c.values.length;
+    const n = c.values.length, lying = c.horizontal;
     const bars = c.values.map((_, i) => {
       const b = make("div", "bar", el);
-      b.style.left = i * 100 / n + "%"; b.style.width = 100 / n + "%";
+      if (lying) { b.style.left = 0; b.style.right = 0; b.style.bottom = "auto"; b.style.top = i * 100 / n + "%"; b.style.height = 100 / n + "%"; b.style.borderRight = 0; b.style.borderBottom = "2px solid var(--ground)"; }
+      else { b.style.left = i * 100 / n + "%"; b.style.width = 100 / n + "%"; }
       return make("div", "fill", b);
     });
     d.draw = () => bars.forEach((b, i) => {
-      b.style.cssText = `left:0;right:0;bottom:0;height:${c.values[i] * 100}%;border-top:3px solid var(--accent)`;
+      const v = c.values[i] * 100 + "%";
+      b.style.cssText = lying ? `left:0;top:0;bottom:0;width:${v};border-right:3px solid var(--accent)`
+                              : `left:0;right:0;bottom:0;height:${v};border-top:3px solid var(--accent)`;
     });
     // Also the bars the finger jumped over between two events.
     onDrag(el, (ev, from) => {
-      const to = place(el, ev), slot = p => Math.min(n - 1, Math.floor(p[0] * n));
+      // As if they stood: [along the bars, value].
+      const up = p => lying ? [1 - p[1], p[0]] : p;
+      const to = up(place(el, ev)); from = from && up(from);
+      const slot = p => Math.min(n - 1, Math.floor(p[0] * n));
       const b = slot(to), a = from ? slot(from) : b;
       for (let i = Math.min(a, b); i <= Math.max(a, b); i++) {
         if (i === a && a !== b) continue;
@@ -188,7 +194,7 @@ function show() {
   $("empty").hidden = !!p;
   if (p) shown = p.id;
   const key = JSON.stringify(panels.map(q => [q.id, q.name]).concat(p ? [p.id, p.cols, p.rows,
-    p.controls.map(c => [c.name, c.kind, c.cells, c.ids])] : []));
+    p.controls.map(c => [c.name, c.kind, c.horizontal, c.cells, c.ids])] : []));
   if (key !== layout) {
     layout = key;
     // Rebuilt under a finger: let go of what it held.

@@ -99,6 +99,10 @@ pub enum Body {
     },
     Multi {
         sliders: Vec<RangeParam>,
+        /// The faders lie on their side, one below the other (else they stand
+        /// side by side).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        horizontal: bool,
     },
 }
 
@@ -125,6 +129,7 @@ impl Body {
             },
             Kind::Multi => Body::Multi {
                 sliders: (0..8).map(|_| unit(ids, 0.0)).collect(),
+                horizontal: false,
             },
         }
     }
@@ -144,7 +149,7 @@ impl Body {
     pub fn parts(&self) -> usize {
         match self {
             Body::Pad { .. } => 2,
-            Body::Multi { sliders } => sliders.len(),
+            Body::Multi { sliders, .. } => sliders.len(),
             _ => 1,
         }
     }
@@ -158,7 +163,7 @@ impl Body {
             (Body::Pad { x, .. }, 0) => x.id,
             (Body::Pad { y, .. }, 1) => y.id,
             (Body::Colour { colour }, 0) => colour.id,
-            (Body::Multi { sliders }, k) => sliders.get(k)?.id,
+            (Body::Multi { sliders, .. }, k) => sliders.get(k)?.id,
             _ => return None,
         })
     }
@@ -168,7 +173,7 @@ impl Body {
         match self {
             Body::Slider { value } => vec![value],
             Body::Pad { x, y } => vec![x, y],
-            Body::Multi { sliders } => sliders.iter_mut().collect(),
+            Body::Multi { sliders, .. } => sliders.iter_mut().collect(),
             Body::Button { .. } | Body::Toggle { .. } | Body::Colour { .. } => vec![],
         }
     }
@@ -208,7 +213,7 @@ impl Body {
                 }
             }
             Body::Colour { colour } => seq::hue(parse_color(&colour.value)),
-            Body::Multi { sliders } => sliders.get(k).map_or(0.0, |p| p.value),
+            Body::Multi { sliders, .. } => sliders.get(k).map_or(0.0, |p| p.value),
         }
     }
 }
@@ -298,7 +303,7 @@ impl Control {
 
     /// Give a multi-slider `n` faders; false for other kinds.
     pub fn set_sliders(&mut self, ids: &mut IdGen, n: u32) -> bool {
-        let Body::Multi { sliders } = &mut self.body else {
+        let Body::Multi { sliders, .. } = &mut self.body else {
             return false;
         };
         let n = n.clamp(2, MAX_SLIDERS) as usize;
@@ -440,7 +445,7 @@ impl PanelFile {
             if !super::valid_name(&c.name) {
                 return Err(format!("'{}': {}", c.name, super::NameError::Invalid));
             }
-            if matches!(&c.body, Body::Multi { sliders } if sliders.is_empty() || sliders.len() > MAX_SLIDERS as usize)
+            if matches!(&c.body, Body::Multi { sliders, .. } if sliders.is_empty() || sliders.len() > MAX_SLIDERS as usize)
             {
                 return Err(format!("'{}' must have 1 to {MAX_SLIDERS} sliders", c.name));
             }
