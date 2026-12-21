@@ -38,6 +38,9 @@ yourself, and a Media Bin next to the clip grid.
   with its gain, **Smooth** and **Fall**. Parameters can also have a band of their own, and Smooth
   next to Fall.
 - **Color LUT** effect for `.cube` files.
+- **Reset Duration**: clips given another length than their file's play at normal
+  speed again, all at once. Composition menu › Reset All Clip Durations, a layer's
+  menu for its clips, or a clip's right-click menu for the selected ones.
 - **Control Monitor**: incoming and outgoing messages, every mapping, and
   every OSC / REST address.
 - **Timeline**: drag Media Bin clips onto a track, like grid clips.
@@ -46,9 +49,18 @@ yourself, and a Media Bin next to the clip grid.
 - More Preview Monitors, Layer panels and Group panels; panel sections you
   can sort; saved themes.
 - MCP and REST: tools for signals, senders, Media Bins and mixers.
+- **Copy clips between the grid and the Media Bin**: right-click selected bin clips ›
+  Copy to layer puts them behind that layer's last clip; a layer's menu copies all
+  its clips to a bin page, a grid clip's menu the selected ones. Copy, cut and paste
+  work across both, and dragging a selected bin clip to the grid takes the whole
+  selection.
+- **Remove a stack**: the × on the Clip panel's Stack bar makes the clip an ordinary
+  one again, playing the file it shows. Its effects stay.
 
 ### Changed
 
+- A clip or column waiting for its **Beat Snap** says so in the status bar, and for
+  how long.
 - **Autopilot is one setting per layer**: the Layer panel, the grid's layer
   menu and the Media Bin all show and change the same one. On beat works for
   Media Bin clips too.
@@ -83,6 +95,7 @@ yourself, and a Media Bin next to the clip grid.
   layer's header and for Media Bin clips too. A click in the Clip panel selects the
   layer a Media Bin clip plays on, as for grid clips.
 - Loop Crossfade works between in / out points.
+- Add files… works for a stack in the Media Bin.
 - Clicking a slider always opens its value box with the whole value selected, so
   you can type the new number straight away.
 - Autopilot and auto-eject count a clip's part between its in / out points as

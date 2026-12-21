@@ -136,6 +136,13 @@ enum Act {
     Duplicate(Vec<Id>),
     /// Turn a file clip into a stack holding its file.
     MakeStack(Id),
+    /// Set the clips' Duration back to their files' length.
+    ResetDuration(Vec<Id>),
+    Copy(Vec<Id>),
+    /// Paste after this clip, else at the page's end.
+    Paste(Option<Id>),
+    /// Copy clips to the grid, behind the last clip of this layer.
+    ToLayer(Vec<Id>, usize),
     /// Show the clips' files in the file manager.
     Reveal(Vec<Id>),
     ToPage(Vec<Id>, usize),
@@ -340,7 +347,7 @@ impl LavmfxApp {
             }
         }
         self.bin_views.insert(n, view);
-        self.apply_bin_acts(bin_id, acts);
+        self.apply_bin_acts(ui.ctx(), bin_id, acts);
     }
 
     /// One tab per bin, like the clip grid's deck tabs; + adds a bin.
@@ -678,6 +685,17 @@ impl LavmfxApp {
         let pal = theme::pal(ui);
         let ctx = ui.ctx().clone();
         let pos = ctx.pointer_latest_pos();
+        let can_paste = !self.clipboard.is_empty();
+        // For Copy to layer: the top layer first, as in the grid.
+        let layers: Vec<(usize, String)> = self
+            .comp
+            .layers
+            .iter()
+            .enumerate()
+            .rev()
+            .map(|(i, l)| (i, l.name.value.clone()))
+            .collect();
+        let selected_layer = self.selected_layer;
         let page_i = self.comp.bins[n].page;
         let shown: Vec<usize> = self.comp.bins[n].search(page_i, &view.search);
         // Something that could land here is being dragged: a bin clip, grid clips or files.
@@ -888,6 +906,30 @@ impl LavmfxApp {
                             } else {
                                 format!("{} clips", many.len())
                             };
+                            if ui.button(format!("Copy {what}    Ctrl+C")).clicked() {
+                                acts.push(Act::Copy(many.clone()));
+                                ui.close();
+                            }
+                            if ui
+                                .add_enabled(can_paste, egui::Button::new("Paste    Ctrl+V"))
+                                .on_hover_text("Puts copied grid or bin clips after this one")
+                                .clicked()
+                            {
+                                acts.push(Act::Paste(Some(id)));
+                                ui.close();
+                            }
+                            ui.menu_button(format!("Copy {what} to layer"), |ui| {
+                                for (li, name) in &layers {
+                                    if ui
+                                        .selectable_label(selected_layer == Some(*li), name)
+                                        .on_hover_text("Goes behind the layer's last clip in the grid")
+                                        .clicked()
+                                    {
+                                        acts.push(Act::ToLayer(many.clone(), *li));
+                                        ui.close();
+                                    }
+                                }
+                            });
                             if ui.button(format!("Duplicate {what}")).clicked() {
                                 acts.push(Act::Duplicate(many.clone()));
                                 ui.close();
@@ -900,6 +942,15 @@ impl LavmfxApp {
                                     .clicked()
                             {
                                 acts.push(Act::MakeStack(id));
+                                ui.close();
+                            }
+                            if clip.is_some_and(super::clipboard::timed_file)
+                                && ui
+                                    .button("Reset Duration")
+                                    .on_hover_text(super::clipboard::RESET_DURATION_HOVER)
+                                    .clicked()
+                            {
+                                acts.push(Act::ResetDuration(many.clone()));
                                 ui.close();
                             }
                             if ui.button("Show in file manager").clicked() {
@@ -960,6 +1011,14 @@ impl LavmfxApp {
         }
         bg.context_menu(|ui| {
             select_items(ui, &mut sels);
+            if ui
+                .add_enabled(can_paste, egui::Button::new("Paste    Ctrl+V"))
+                .on_hover_text("Puts copied grid or bin clips at the page's end")
+                .clicked()
+            {
+                acts.push(Act::Paste(None));
+                ui.close();
+            }
             ui.separator();
             page_items(ui, acts, None, has_gaps);
         });
@@ -1026,6 +1085,7 @@ impl LavmfxApp {
                 }
             }
         }
+        let picked_now = !sels.is_empty();
         for sel in sels {
             match sel {
                 Sel::Only(id) => {
@@ -1051,9 +1111,75 @@ impl LavmfxApp {
                 Sel::None => view.selected.clear(),
             }
         }
+        if picked_now {
+            // Copy / cut / paste keys act where clips were selected last.
+            self.bin_keys = (!view.selected.is_empty()).then(|| (bin_id, view.selected.clone()));
+        }
     }
 
-    fn apply_bin_acts(&mut self, bin_id: Id, acts: Vec<Act>) {
+    /// Bin `bin`'s clips `ids`, in page order.
+    fn bin_clips_of(&self, bin: Id, ids: &[Id]) -> Vec<lavmfx_core::Clip> {
+        let Some(b) = self.comp.bin(bin) else { return Vec::new() };
+        let mut slots: Vec<_> = ids.iter().filter_map(|&id| b.find(id)).collect();
+        slots.sort_unstable();
+        slots.into_iter().filter_map(|s| b.clip(s).cloned()).collect()
+    }
+
+    /// Copy (or cut) Media Bin clips: they paste into the grid or a bin.
+    pub(super) fn copy_bin_clips(&mut self, ctx: &egui::Context, bin: Id, ids: &[Id], cut: bool) {
+        let clips = self.bin_clips_of(bin, ids);
+        if !self.clipboard.copy_row(&clips) {
+            self.status = "Nothing to copy: select clips in the Media Bin (Ctrl / Shift + click)".into();
+            return;
+        }
+        let text = self.clipboard.paths_text();
+        ctx.copy_text(if text.is_empty() { "lavmfx clips".into() } else { text });
+        if cut {
+            let c = &mut self.comp;
+            if let Some(b) = c.bins.iter_mut().find(|b| b.id == bin) {
+                for page in 0..b.pages.len() {
+                    b.remove_leaving_gaps(&mut c.ids, page, ids);
+                }
+            }
+            self.bin_keys = None;
+        }
+        let n = clips.len();
+        self.status = format!("{} {n} clip(s)", if cut { "Cut" } else { "Copied" });
+    }
+
+    /// Paste copied clips on the page bin `bin` shows, after clip `after`
+    /// when it's there, else at the end.
+    pub(super) fn paste_to_bin(&mut self, bin: Id, after: Option<Id>) {
+        let Some(b) = self.comp.bin(bin) else { return };
+        let (page, name) = (b.page, b.name.clone());
+        let at = after
+            .and_then(|id| b.find(id))
+            .filter(|(p, _)| *p == page)
+            .map_or(usize::MAX, |(_, i)| i + 1);
+        let n = self.clipboard.paste_to_bin(&mut self.comp, bin, page, at);
+        if n > 0 {
+            self.status = format!("Pasted {n} clip(s) into {name}");
+        }
+    }
+
+    /// Copy bin clips to the grid, behind the last clip of layer `li`; the
+    /// grid scrolls to them.
+    fn bin_clips_to_layer(&mut self, bin: Id, ids: &[Id], li: usize) {
+        let mut row = lavmfx_core::clipboard::ClipBoard::default();
+        row.copy_row(&self.bin_clips_of(bin, ids));
+        let written = row.paste_after_last(&mut self.comp, li);
+        let Some(&first) = written.first() else { return };
+        self.comp.ensure_spare_column();
+        self.reveal = Some(first);
+        self.status = format!(
+            "{} clip(s) copied to {}, from column {}",
+            written.len(),
+            self.comp.layers[li].name.value,
+            first.1 + 1
+        );
+    }
+
+    fn apply_bin_acts(&mut self, ctx: &egui::Context, bin_id: Id, acts: Vec<Act>) {
         for a in acts {
             if let Act::Trigger(clip) = a {
                 self.trigger_bin(bin_id, clip);
@@ -1112,6 +1238,22 @@ impl LavmfxApp {
                         self.selected_clip = None;
                         self.selection.clear();
                     }
+                    continue;
+                }
+                Act::Copy(ids) => {
+                    self.copy_bin_clips(ctx, bin_id, &ids, false);
+                    continue;
+                }
+                Act::Paste(after) => {
+                    self.paste_to_bin(bin_id, after);
+                    continue;
+                }
+                Act::ToLayer(ids, li) => {
+                    self.bin_clips_to_layer(bin_id, &ids, li);
+                    continue;
+                }
+                Act::ResetDuration(ids) => {
+                    self.reset_durations(|c| ids.contains(&c.id));
                     continue;
                 }
                 Act::Reveal(ids) => {
@@ -1404,8 +1546,18 @@ impl LavmfxApp {
             self.trigger_bin_on(d.bin, d.clip, li);
             return;
         }
-        // On a grid slot: a copy goes there.
+        // On a grid slot: a copy goes there, and the other selected clips
+        // follow to its right.
         if let Some((l, c)) = self.slot_at(p) {
+            let many = self.dragged_bin_clips(d.clip);
+            if many.len() > 1 {
+                let mut row = lavmfx_core::clipboard::ClipBoard::default();
+                row.copy_row(&self.bin_clips_of(d.bin, &many));
+                let n = row.paste(&mut self.comp, (l, c), &[]).len();
+                self.comp.ensure_spare_column();
+                self.status = format!("{n} clips copied to layer {}, from column {}", l + 1, c + 1);
+                return;
+            }
             let clip = self.comp.bins[b].pages[slot.0].clips[slot.1].duplicate(&mut self.comp.ids);
             let name = clip.name.value.clone();
             self.comp.layers[l].clips[c] = clip;
@@ -1453,6 +1605,15 @@ impl LavmfxApp {
         self.comp.bins[b].move_clip(slot, (page, to));
     }
 
+    /// The clips a drag of bin clip `id` takes to the grid: the selection
+    /// when it's in it.
+    fn dragged_bin_clips(&self, id: Id) -> Vec<Id> {
+        self.bin_views
+            .values()
+            .find(|v| v.selected.contains(&id))
+            .map_or_else(|| vec![id], |v| v.selected.clone())
+    }
+
     /// The label next to the pointer while a bin clip is dragged.
     fn bin_drag_label(&self, ctx: &egui::Context, p: egui::Pos2, copy: bool) {
         let on_timeline = self.tl_view.drop_at(p, ctx.cumulative_frame_nr());
@@ -1465,7 +1626,10 @@ impl LavmfxApp {
         } else if let Some(&(_, li)) = self.header_rects.iter().find(|(r, _)| r.contains(p)) {
             format!("Play on layer {}", li + 1)
         } else if let Some((l, c)) = self.slot_at(p) {
-            format!("Copy to layer {}, column {}", l + 1, c + 1)
+            match egui::DragAndDrop::payload::<BinClipDrag>(ctx).map_or(1, |d| self.dragged_bin_clips(d.clip).len()) {
+                n if n > 1 => format!("Copy {n} clips to layer {}, from column {}", l + 1, c + 1),
+                _ => format!("Copy to layer {}, column {}", l + 1, c + 1),
+            }
         } else if let Some(t) = self.bin_drops.at(p) {
             if let Some(r) = self.bin_drops.rect_of(t)
                 && matches!(t, BinTarget::Page { .. })
