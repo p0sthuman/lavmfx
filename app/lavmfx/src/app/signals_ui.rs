@@ -961,6 +961,38 @@ fn node_address(n: &lavmfx_core::signal::SignalNode) -> Option<String> {
 }
 
 /// A live meter of `out` (0..1; formulas may leave it).
+/// Rows a signal has under it in the list.
+fn children(k: &NodeKind) -> usize {
+    match k {
+        NodeKind::Sequencer(q) => q.tracks.len(),
+        NodeKind::Panel(p) => p.controls.len(),
+        _ => 0,
+    }
+}
+
+/// Whether signal `id`'s rows show in the list (saved with the composition).
+fn node_open(ctx: &egui::Context, id: Id) -> bool {
+    widgets::fold_key(ctx, &("signal", id)).is_some_and(|k| widgets::remembered_fold(ctx, &k, false))
+}
+
+fn set_node_open(ctx: &egui::Context, id: Id, open: bool) {
+    if let Some(k) = widgets::fold_key(ctx, &("signal", id)) {
+        widgets::remember_fold(ctx, &k, open, false);
+    }
+}
+
+/// The arrow that folds signal `id`'s rows.
+fn fold_button(ui: &mut egui::Ui, id: Id, open: bool) {
+    let pal = theme::pal(ui);
+    let (rect, r) = ui.allocate_exact_size(vec2(10.0, 16.0), egui::Sense::click());
+    let col = if r.hovered() { pal.text_strong } else { pal.text_weak };
+    widgets::fold_arrow(ui.painter(), rect.center(), open, col);
+    let hover = if open { "Fold" } else { "Show the signals in it" };
+    if r.on_hover_text(hover).clicked() {
+        set_node_open(ui.ctx(), id, !open);
+    }
+}
+
 fn meter(ui: &mut egui::Ui, out: f64, error: bool, width: f32) {
     let pal = theme::pal(ui);
     let (rect, _) = ui.allocate_exact_size(vec2(width, 8.0), egui::Sense::hover());
@@ -1063,6 +1095,30 @@ impl LavmfxApp {
         );
         ui.separator();
         let ids: Vec<Id> = self.comp.signals.nodes.iter().map(|n| n.id).collect();
+        // Signals with rows of their own under them: folded until opened, so
+        // a big control panel is one line. Kept with the composition.
+        let mut folds: Vec<(Id, bool)> = (self.comp.signals.nodes.iter())
+            .filter(|n| children(&n.kind) > 0)
+            .map(|n| (n.id, node_open(ui.ctx(), n.id)))
+            .collect();
+        if folds.len() > 1 {
+            let any = folds.iter().any(|f| f.1);
+            let (text, hover) = if any {
+                ("Fold all", "Show one line per control panel and sequencer")
+            } else {
+                ("Unfold all", "Show every control and track")
+            };
+            if ui
+                .add(egui::Button::new(RichText::new(text).small()))
+                .on_hover_text(hover)
+                .clicked()
+            {
+                for (id, open) in &mut folds {
+                    *open = !any;
+                    set_node_open(ui.ctx(), *id, *open);
+                }
+            }
+        }
         let mut remove = None;
         let mut picked = None;
         for id in ids {
@@ -1071,10 +1127,18 @@ impl LavmfxApp {
             let Some(node) = self.comp.signals.node_mut(id) else {
                 continue;
             };
+            let fold = folds.iter().find(|f| f.0 == id);
+            let open = fold.is_some_and(|f| f.1);
             // Highlight behind the selected row (painted once its size is known).
             let bg = ui.painter().add(egui::Shape::Noop);
             let row = ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
+                // The fold arrow's column, empty for plain signals.
+                if fold.is_some() {
+                    fold_button(ui, id, open);
+                } else {
+                    ui.allocate_exact_size(vec2(10.0, 16.0), egui::Sense::hover());
+                }
                 if matches!(node.kind, NodeKind::Panel(_)) {
                     // Not a signal itself: nothing to drag.
                     ui.add_sized([10.0, 16.0], egui::Label::new(""));
@@ -1098,14 +1162,11 @@ impl LavmfxApp {
                 let room = (ui.available_width() - 68.0).max(40.0);
                 match &mut node.kind {
                     NodeKind::Value { value } => {
-                        ui.spacing_mut().slider_width = room;
                         let mut v = value.value;
-                        let r = ui
-                            .add(egui::Slider::new(&mut v, 0.0..=1.0).show_value(false))
-                            .on_hover_text(format!(
-                                "OSC / REST: /composition/signals/{}",
-                                lavmfx_core::control::norm(&node.name)
-                            ));
+                        let r = widgets::area_slider(ui, &mut v, false, vec2(room, 18.0)).on_hover_text(format!(
+                            "OSC / REST: /composition/signals/{}",
+                            lavmfx_core::control::norm(&node.name)
+                        ));
                         if r.changed() {
                             value.set(v);
                         }
@@ -1153,7 +1214,9 @@ impl LavmfxApp {
                 formula_field(ui, &snapshot, id, formula, "list");
             }
             // A sequencer's tracks, each a signal of its own.
-            if let NodeKind::Sequencer(q) = &mut node.kind {
+            if let NodeKind::Sequencer(q) = &mut node.kind
+                && open
+            {
                 for t in &mut q.tracks {
                     if track_row(ui, &snapshot, t) {
                         remove = Some(t.id);
@@ -1161,7 +1224,9 @@ impl LavmfxApp {
                 }
             }
             // A panel's controls: a row per signal.
-            if let NodeKind::Panel(p) = &mut node.kind {
+            if let NodeKind::Panel(p) = &mut node.kind
+                && open
+            {
                 for c in &mut p.controls {
                     if control_rows(ui, &snapshot, c) {
                         remove = Some(c.id);
@@ -1825,22 +1890,50 @@ pub(super) fn drag_chip(ui: &mut egui::Ui, id: Id, name: &str) {
 }
 
 /// A control under its panel in the list, one row per signal (an XY pad
-/// has two). True when × was clicked.
+/// has two; a multi-slider one line that unfolds to its sliders). True when
+/// × was clicked.
 fn control_rows(ui: &mut egui::Ui, bus: &Signals, c: &mut Control) -> bool {
     let pal = theme::pal(ui);
     let mut gone = false;
     let signals: Vec<(Id, String)> = c.signals().collect();
+    let many = c.body.kind() == Kind::Multi;
+    if many {
+        let open = node_open(ui.ctx(), c.id);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            ui.add_space(26.0);
+            fold_button(ui, c.id, open);
+            ui.add_sized(
+                [30.0, 16.0],
+                egui::Label::new(RichText::new(control_tag(Kind::Multi)).small().color(pal.text_weak)),
+            );
+            name_field(ui, bus, c.id, &mut c.name, "list", 84.0);
+            let room = (ui.available_width() - 20.0).max(40.0);
+            ui.add_sized(
+                [room, 16.0],
+                egui::Label::new(RichText::new(format!("{} sliders", signals.len())).small().weak()),
+            );
+            gone = remove_control(ui);
+        });
+        if !open {
+            return gone;
+        }
+    }
     for (k, (id, name)) in signals.iter().enumerate() {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
-            ui.add_space(12.0);
+            ui.add_space(26.0);
             let hover = if c.rgba().is_some() {
                 "Drag onto a parameter, or onto a colour, to bind it"
             } else {
                 "Drag onto any slider, button, clip or parameter"
             };
             drag_handle(ui, *id, name, hover);
-            let tag = if k == 0 { control_tag(c.body.kind()) } else { "" };
+            let tag = if k == 0 && !many {
+                control_tag(c.body.kind())
+            } else {
+                ""
+            };
             ui.add_sized(
                 [30.0, 16.0],
                 egui::Label::new(RichText::new(tag).small().color(pal.text_weak)),
@@ -1863,15 +1956,18 @@ fn control_rows(ui: &mut egui::Ui, bus: &Signals, c: &mut Control) -> bool {
                 [40.0, 16.0],
                 egui::Label::new(RichText::new(format!("{:.3}", c.out(k))).small().monospace()),
             );
-            if k == 0 {
-                gone = ui
-                    .add(egui::Button::new(RichText::new("×").small()).frame(false))
-                    .on_hover_text("Remove this control (parameters bound to it go back to their own value)")
-                    .clicked();
+            if k == 0 && !many {
+                gone = remove_control(ui);
             }
         });
     }
     gone
+}
+
+fn remove_control(ui: &mut egui::Ui) -> bool {
+    ui.add(egui::Button::new(RichText::new("×").small()).frame(false))
+        .on_hover_text("Remove this control (parameters bound to it go back to their own value)")
+        .clicked()
 }
 
 /// Short tag of a control's kind.
@@ -1893,7 +1989,7 @@ fn track_row(ui: &mut egui::Ui, bus: &Signals, t: &mut seq::Track) -> bool {
     let mut gone = false;
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
-        ui.add_space(12.0);
+        ui.add_space(26.0);
         let id = t.id;
         let hover = if t.kind == TrackKind::Colour {
             "Drag onto a parameter, or onto a colour, to bind it"
@@ -2791,6 +2887,23 @@ mod tests {
         let mut none = Slider::new(&[]);
         none.drag(250.0, 90.0);
         assert!(none.p.inputs.is_none());
+    }
+
+    #[test]
+    fn folds_are_kept_with_the_composition() {
+        let ctx = egui::Context::default();
+        widgets::set_fold_scope(&ctx, Some("Signals"));
+        assert!(!node_open(&ctx, 7), "folded at first");
+        set_node_open(&ctx, 7, true);
+        assert!(node_open(&ctx, 7) && !node_open(&ctx, 8));
+        let saved = widgets::saved_folds(&ctx);
+        assert_eq!(saved.len(), 1, "{saved:?}");
+        let other = egui::Context::default();
+        widgets::set_fold_scope(&other, Some("Signals"));
+        widgets::load_folds(&other, &saved);
+        assert!(node_open(&other, 7));
+        set_node_open(&other, 7, false);
+        assert!(widgets::saved_folds(&other).is_empty(), "the default isn't stored");
     }
 
     #[test]
