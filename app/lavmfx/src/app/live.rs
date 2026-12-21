@@ -425,6 +425,7 @@ impl LavmfxApp {
             Action::Resync => self.resync(),
             Action::RecallCue(t) => self.step_cue(t),
             Action::ToggleCueAuto => self.set_cue_auto(!self.cue_state.auto),
+            Action::Timecode(c) => self.timecode_cmd(c),
             Action::Timeline(c) => self.timeline_cmd(c),
             Action::JumpCue { layer, column, cue } => self.jump_cue(layer, column, cue),
             Action::SetCue { layer, column, cue } => self.set_cue_here(layer, column, cue),

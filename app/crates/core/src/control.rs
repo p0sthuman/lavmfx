@@ -102,6 +102,8 @@ pub enum Action {
     ToggleCueAuto,
     /// Timeline transport (`/composition/timeline/…`).
     Timeline(TimelineCmd),
+    /// The timecode we send (`/composition/timecode/…`).
+    Timecode(TimecodeCmd),
     /// Set cue `cue` at the playhead (None, or past the last: a new one).
     SetCue {
         layer: usize,
@@ -401,6 +403,16 @@ pub fn bin_lamp(comp: &Composition, address: &str) -> Option<BinLamp> {
     )
 }
 
+/// Commands to the free-running timecode generator.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TimecodeCmd {
+    Start,
+    Stop,
+    Toggle,
+    /// Back to the start timecode (running or not stays as it is).
+    Restart,
+}
+
 /// Timeline transport commands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TimelineCmd {
@@ -526,6 +538,10 @@ fn action(segs: &[&str]) -> Option<Action> {
         ["cuelist", "back"] => RecallCue(CueTarget::Prev),
         ["cuelist", "auto"] => ToggleCueAuto,
         ["cuelist", n, "go"] => RecallCue(CueTarget::Index(index(n)?)),
+        ["timecode", "start"] => Timecode(TimecodeCmd::Start),
+        ["timecode", "stop"] => Timecode(TimecodeCmd::Stop),
+        ["timecode", "toggle"] => Timecode(TimecodeCmd::Toggle),
+        ["timecode", "restart"] => Timecode(TimecodeCmd::Restart),
         ["timeline", "play"] => Timeline(TimelineCmd::Play),
         ["timeline", "stop"] => Timeline(TimelineCmd::Stop),
         ["timeline", "toggle"] => Timeline(TimelineCmd::Toggle),
@@ -1993,6 +2009,17 @@ mod tests {
             assert_eq!(
                 a(&format!("/composition/timeline/{seg}"), Value::Trigger),
                 Outcome::Action(Action::Timeline(cmd))
+            );
+        }
+        for (seg, cmd) in [
+            ("start", TimecodeCmd::Start),
+            ("stop", TimecodeCmd::Stop),
+            ("toggle", TimecodeCmd::Toggle),
+            ("restart", TimecodeCmd::Restart),
+        ] {
+            assert_eq!(
+                a(&format!("/composition/timecode/{seg}"), Value::Trigger),
+                Outcome::Action(Action::Timecode(cmd))
             );
         }
         let mut c = Composition::new("T", 1, 1);

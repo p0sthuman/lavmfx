@@ -58,6 +58,7 @@ mod takeover;
 mod text;
 mod theme;
 mod themes;
+mod timecode_out;
 mod timeline_run;
 mod timeline_ui;
 mod toolbar;
@@ -281,6 +282,7 @@ pub struct LavmfxApp {
     /// SMPTE 1 / 2 timecode inputs.
     smpte: smpte::SmpteState,
     midi_clock: midi_clock::MidiClockState,
+    tc_out: timecode_out::TimecodeOutState,
     /// Shortcuts › Edit Keyboard / MIDI (learn mode) when on.
     learn: Option<shortcuts::Learn>,
     /// Ableton Link (created the first time it is switched on).
@@ -473,6 +475,7 @@ impl LavmfxApp {
             tl_view: Default::default(),
             smpte: Default::default(),
             midi_clock: Default::default(),
+            tc_out: Default::default(),
             learn: None,
             link: None,
             tap_flash: None,
@@ -699,6 +702,10 @@ impl LavmfxApp {
                         // `=senders`: the Senders panel with one of each kind (OSC off, MIDI
                         // to no output, DMX to this computer).
                         Ok("senders") => app.debug_senders(),
+                        Ok("smpte") => {
+                            dock::toggle_tab(&mut app.dock, dock::Tab::Smpte);
+                            dock::focus_tab(&mut app.dock, dock::Tab::Smpte);
+                        }
                         // `=marks`: layer 1's master with three snap marks, in MIDI learn mode.
                         Ok("marks") => {
                             dock::focus_tab(&mut app.dock, dock::Tab::Layer);
@@ -5674,11 +5681,12 @@ impl eframe::App for LavmfxApp {
         if !self.show_rendering() {
             self.tick_link();
         }
-        self.tick_midi_clock();
-        prof::mark("link/midi clock");
         self.tick_smpte();
         prof::mark("midi/link/smpte");
         self.tick_timeline();
+        self.tick_timecode_out();
+        self.tick_midi_clock();
+        prof::mark("timecode out/midi clock");
         prof::mark("timeline");
         self.tick_launches();
         self.tick_bins();

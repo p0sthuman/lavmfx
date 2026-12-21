@@ -1,6 +1,7 @@
 //! MIDI clock in and out (Preferences › MIDI). In: one chosen input sets the
 //! tempo and the beat, its Start is our bar 1. Out: our beat to the ticked
-//! outputs, sent by a thread of its own (`lavmfx_io::midisync`).
+//! outputs, sent by a thread of its own (`lavmfx_io::midisync`), which also
+//! sends the MIDI Timecode of `timecode_out`.
 
 use std::time::Instant;
 
@@ -52,12 +53,15 @@ impl LavmfxApp {
 
         let st = &mut self.midi_clock;
         st.to = to;
-        if st.to.is_empty() {
+        let tc_to = &self.prefs.timecode_out.mtc;
+        if st.to.is_empty() && tc_to.is_empty() {
             st.thread = None;
             return;
         }
         if st.thread.is_none() {
-            st.thread = MidiSync::start().map_err(|e| log::warn!("MIDI clock: {e}")).ok();
+            st.thread = MidiSync::start()
+                .map_err(|e| log::warn!("MIDI clock / timecode: {e}"))
+                .ok();
         }
         if let Some(t) = &st.thread {
             t.set(SyncState {
@@ -70,6 +74,8 @@ impl LavmfxApp {
                 }),
                 clock_to: st.to.clone(),
                 transport: !self.prefs.midi_devices.clock_out_ticks_only,
+                tc: self.tc_out.now,
+                tc_to: tc_to.clone(),
             });
         }
     }

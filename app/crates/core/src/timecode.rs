@@ -1,9 +1,10 @@
-//! SMPTE timecode in (the SMPTE 1 / SMPTE 2 inputs).
+//! SMPTE timecode: the formats, and reading them (the SMPTE 1 / SMPTE 2 inputs).
+//! Sending is in `timecode_out`.
 //!
 //! - [`Fps`] / [`Timecode`]: frame maths, drop-frame 29.97 included.
 //! - [`LtcDecoder`]: Linear Timecode from audio samples (biphase-mark code,
-//!   80-bit frames ending in the sync word). [`LtcEncoder`] makes LTC for
-//!   tests and the test-signal tool.
+//!   80-bit frames ending in the sync word). [`LtcEncoder`] makes LTC
+//!   (sent by `timecode_out`).
 //! - [`MtcDecoder`]: MIDI Timecode (quarter frames `F1 xx`, full-frame sysex).
 //! - [`SharedTimecode`]: last reading, written by the audio / MIDI thread.
 //! - [`TimecodeClock`]: UI side; runs on between readings and stops when
@@ -319,6 +320,8 @@ impl LtcDecoder {
 /// LTC generator: square-ish biphase-mark audio at `level`.
 pub struct LtcEncoder {
     pub fps: Fps,
+    /// 1 = real time; more = shorter bits.
+    pub speed: f64,
     sample_rate: f64,
     level: f32,
     /// Current output polarity.
@@ -331,6 +334,7 @@ impl LtcEncoder {
     pub fn new(fps: Fps, sample_rate: u32, level: f32) -> Self {
         Self {
             fps,
+            speed: 1.0,
             sample_rate: sample_rate as f64,
             level,
             high: false,
@@ -364,7 +368,7 @@ impl LtcEncoder {
 
     /// Append one frame of audio to `out`.
     pub fn frame(&mut self, tc: Timecode, out: &mut Vec<f32>) {
-        let half = self.sample_rate / (self.fps.rate() * 160.0);
+        let half = self.sample_rate / (self.fps.rate() * 160.0 * self.speed);
         for one in Self::bits(tc, self.fps) {
             for h in 0..2 {
                 if h == 0 || one {
@@ -464,7 +468,7 @@ impl MtcDecoder {
     }
 }
 
-/// MTC bytes for testing / sending: the 8 quarter frames of `tc`.
+/// MTC bytes for sending: the 8 quarter frames of `tc`.
 pub fn mtc_quarter_frames(tc: Timecode, fps: Fps) -> [[u8; 2]; 8] {
     let v = [
         tc.f & 0x0F,
