@@ -55,7 +55,7 @@ pub struct Playback {
     pub folder: Option<FolderPlay>,
     /// In / out points the playhead runs between: (start, length) in file
     /// seconds, None = the whole file. With them [`Self::head`] counts from
-    /// the start, and every wrap seeks.
+    /// the start, and every wrap seeks (Loop Crossfade: swaps decoders).
     span: Option<(f64, f64)>,
 }
 
@@ -156,7 +156,7 @@ fn folder_media(p: &std::path::Path) -> bool {
 
 /// Loop Crossfade: a second decoder on the same file plays the clip's start
 /// while the playhead is in the overlap at its end. Going forward it waits
-/// seeked to the start of the next lap (unwrapped `(lap + 1) × duration`),
+/// seeked to the start of the next lap ([`Playback::lap_start`]),
 /// so at the wrap it simply becomes the main decoder, no seek; the old one
 /// takes its place and seeks to the lap after.
 #[derive(Default)]
@@ -291,14 +291,19 @@ impl Playback {
         }
     }
 
-    /// Settings the playhead runs by: a trimmed clip loops without the
-    /// crossfade (its second decoder reads the whole file).
-    fn head_settings(&self) -> TransportSettings {
-        let mut s = self.settings;
-        if s.mode == PlayMode::LoopCrossfade && self.span.is_some() {
-            s.mode = PlayMode::Loop;
+    /// Seconds one pass takes at speed 1: the part between the in / out
+    /// points, or the whole file.
+    pub fn pass_secs(&self) -> f64 {
+        self.head_range().1
+    }
+
+    /// Decoder position of the start of lap `lap`. A trimmed clip's decoder
+    /// goes back to the in point every lap instead of reading on.
+    fn lap_start(&self, lap: i64) -> f64 {
+        match self.span {
+            Some((lo, _)) => lo,
+            None => lap as f64 * self.duration(),
         }
-        s
     }
 
     /// The in / out points moved: keep the file position where it still
@@ -315,6 +320,11 @@ impl Playback {
         self.span = now;
         self.head.pos = pos;
         self.head.lap = 0;
+        // The overlap's decoder waits at the old start.
+        self.overlap.ready_for = None;
+        self.overlap.back_frame = None;
+        self.overlap.shown = false;
+        self.overlap.fresh = false;
         seek
     }
 
@@ -541,9 +551,8 @@ impl Playback {
                 p.seek(at);
             }
         }
-        let dur = self.duration();
-        let (_, len) = self.head_range();
-        let settings = self.head_settings();
+        let len = self.pass_secs();
+        let settings = self.settings;
         // Random: wait for the last jump's frame before the next jump, or a
         // slow (long-GOP) decoder never finishes one.
         let waiting = self.settings.mode == PlayMode::Random && self.player.as_ref().is_some_and(Player::seek_pending);
@@ -589,7 +598,7 @@ impl Playback {
                 None => Tick::Nothing,
             };
         }
-        self.tick_overlap(dur);
+        self.tick_overlap();
         let at = self.file_at();
         let Some(player) = &mut self.player else {
             self.shown.tick();
@@ -619,8 +628,8 @@ impl Playback {
     /// Overlap length in use (0 unless Loop Crossfade with an overlap of at
     /// least a frame).
     pub fn overlap_secs(&self) -> f64 {
-        let xf = crossfade_len(self.settings.crossfade, self.duration());
-        if self.head_settings().mode == PlayMode::LoopCrossfade && xf >= self.frame_secs() {
+        let xf = crossfade_len(self.settings.crossfade, self.pass_secs());
+        if self.settings.mode == PlayMode::LoopCrossfade && xf >= self.frame_secs() {
             xf
         } else {
             0.0
@@ -635,8 +644,10 @@ impl Playback {
     /// Loop Crossfade, while in the overlap: (file position of the clip's
     /// other end, its share 0..1). Audio mixes by this.
     pub fn overlap_head(&self) -> Option<(f64, f64)> {
+        let (lo, len) = self.head_range();
         self.head
-            .crossfade_head(self.duration(), &self.head_settings(), self.frame_secs())
+            .crossfade_head(len, &self.settings, self.frame_secs())
+            .map(|(pos, m)| (lo + pos, m))
     }
 
     /// Video mix of the overlap: its share 0..1 once its decoder has a
@@ -673,7 +684,7 @@ impl Playback {
     }
 
     /// Keep the overlap's decoder open, positioned and reading.
-    fn tick_overlap(&mut self, dur: f64) {
+    fn tick_overlap(&mut self) {
         let still = self.info().is_some_and(|i| i.is_still);
         if !self.crossfade_on || self.overlap_secs() <= 0.0 || still || self.live_src.is_some() {
             if self.overlap.player.is_some() || self.overlap.opening.is_some() {
@@ -709,11 +720,13 @@ impl Playback {
         let frame = self.frame_secs();
         let forward = self.forward();
         let next_lap = self.head.lap + 1;
-        let head = self.head.crossfade_head(dur, &self.settings, frame);
+        let (lo, len) = self.head_range();
+        let next_start = self.lap_start(next_lap);
+        let head = self.head.crossfade_head(len, &self.settings, frame);
         let o = &mut self.overlap;
         let Some(p) = o.player.as_mut() else { return };
         if forward && o.ready_for != Some(next_lap) {
-            p.seek(next_lap as f64 * dur);
+            p.seek(next_start);
             o.ready_for = Some(next_lap);
             o.shown = false;
         }
@@ -729,17 +742,17 @@ impl Playback {
         };
         let at = if forward {
             o.back_frame = None;
-            next_lap as f64 * dur + pos
+            next_start + pos
         } else {
             // Backward through the start, the end plays backward too: one
             // seek per frame, as the main decoder does.
             o.ready_for = None;
             let f = (pos / frame).floor() as i64;
             if o.back_frame != Some(f) {
-                p.seek_soft(pos);
+                p.seek_soft(lo + pos);
                 o.back_frame = Some(f);
             }
-            pos
+            lo + pos
         };
         if let Some(f) = p.update(at) {
             o.frame = Some(Arc::new(f));
@@ -1277,23 +1290,33 @@ mod sim {
     /// the last second, fading in, and takes over at the wrap without a seek.
     #[test]
     fn loop_crossfade_mixes_and_swaps_decoders() {
+        crossfade_plays("whole", None);
+    }
+
+    /// The same between in / out points: the start is the in point's.
+    #[test]
+    fn loop_crossfade_works_between_in_and_out_points() {
+        let trim = lavmfx_core::transport::Trim { start: 1.0, end: 5.0 };
+        crossfade_plays("trimmed", Some(trim));
+    }
+
+    /// Plays 4 s with a 1 s overlap: a whole file, or 1 s – 5 s of a 6 s one.
+    fn crossfade_plays(name: &str, trim: Option<lavmfx_core::transport::Trim>) {
+        let lo = trim.map_or(0.0, |t| t.start);
+        let source = if trim.is_some() {
+            "testsrc2=size=64x48:rate=25:duration=6"
+        } else {
+            "testsrc2=size=64x48:rate=25:duration=4"
+        };
         let slot = Slot {
             deck: 0,
             layer: 0,
             col: 0,
             clip: 1,
         };
-        let path = std::env::temp_dir().join(format!("lavmfx-xfade-{}.mp4", std::process::id()));
+        let path = std::env::temp_dir().join(format!("lavmfx-xfade-{name}-{}.mp4", std::process::id()));
         let made = std::process::Command::new("ffmpeg")
-            .args([
-                "-v",
-                "error",
-                "-y",
-                "-f",
-                "lavfi",
-                "-i",
-                "testsrc2=size=64x48:rate=25:duration=4",
-            ])
+            .args(["-v", "error", "-y", "-f", "lavfi", "-i", source])
             .args(["-c:v", "mpeg4", "-g", "25"])
             .arg(&path)
             .status()
@@ -1311,6 +1334,8 @@ mod sim {
         pb.crossfade_on = true;
         pb.settings.mode = PlayMode::LoopCrossfade;
         pb.settings.crossfade = 1.0;
+        pb.settings.trim = trim;
+        pb.tick(0.0);
         assert!((pb.overlap_secs() - 1.0).abs() < 1e-9);
         // The second decoder opens in the background.
         let t0 = Instant::now();
@@ -1319,7 +1344,7 @@ mod sim {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         assert!(pb.overlap.player.is_some(), "second decoder didn't open");
-        pb.scrub_to(2.5);
+        pb.scrub_to(lo + 2.5);
         let mut mixes = Vec::new();
         let mut overlap_frames = 0;
         let mut after_wrap = None;
@@ -1335,6 +1360,8 @@ mod sim {
                 // machine lags a little; 0.5 s still tells the start from the
                 // clip's end (3 s away).
                 let into = pb.offset() - 3.0;
+                let (at, _) = pb.overlap_head().expect("in the overlap");
+                assert!((at - into).abs() < 1e-6, "sound at {at}, picture at {into}");
                 assert!((f.pts.as_secs_f64() - into).abs() < 0.5, "{:?} vs {into}", f.pts);
                 overlap_frames += 1;
             }
@@ -1354,9 +1381,10 @@ mod sim {
         assert!(mixes.len() > 5 && mixes.windows(2).all(|w| w[1] >= w[0]), "{mixes:?}");
         assert!(*mixes.last().unwrap() > 0.7, "{mixes:?}");
         assert_eq!(pb.head.lap, 1);
-        assert!(pb.offset() > 1.0 && pb.offset() < 2.0, "{}", pb.offset());
+        let into = pb.offset() - lo;
+        assert!(into > 1.0 && into < 2.0, "{into}");
         // The picture goes on from 1 s in, not from the file's start.
-        let pts = after_wrap.expect("frames after the wrap");
+        let pts = after_wrap.expect("frames after the wrap") - lo;
         assert!((0.9..1.5).contains(&pts), "first frame after the wrap at {pts}");
         // Leaving the mode closes the second decoder.
         pb.settings.mode = PlayMode::Loop;

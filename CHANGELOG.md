@@ -72,6 +72,13 @@ yourself, and a Media Bin next to the clip grid.
 
 ### Fixed
 
+- Changing clips no longer freezes the app for a tenth of a second when H.264 /
+  HEVC clips play on an NVIDIA GPU, and the next clip opens faster.
+- The previous / next clip buttons act as the mouse goes down, and quick presses
+  each move one clip on, also while a clip is opening or waits for its Beat Snap.
+- Loop Crossfade works between in / out points.
+- Autopilot and auto-eject count a clip's part between its in / out points as
+  one pass, not the whole file.
 - **Fan noise**: changing the FFT channel or input let the noise through for
   a few seconds. The channel now changes at once.
 - **FFT gain** did only part of its work with Fan noise on.

@@ -491,7 +491,7 @@ impl LavmfxApp {
                         .clip(slot)
                         .is_none_or(|c| self.bin_autopilot_step(li, c).is_none())
             });
-            let dur = pb.duration();
+            let dur = pb.pass_secs();
             if eject && dur > 0.0 && pb.played >= dur {
                 log::debug!("bin: clip {} played through, ejected from layer {}", s.clip, li + 1);
                 self.stop_layer(li);

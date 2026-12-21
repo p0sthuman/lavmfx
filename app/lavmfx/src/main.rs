@@ -227,11 +227,13 @@ fn main() -> eframe::Result {
         ..Default::default()
     };
 
-    eframe::run_native(
+    let done = eframe::run_native(
         "LAVMFX",
         options,
         Box::new(move |cc| Ok(Box::new(app::LavmfxApp::new(cc, open_paths, show_output)?))),
-    )
+    );
+    lavmfx_media::wait_closed(std::time::Duration::from_secs(2));
+    done
 }
 
 /// winit 0.30 only delivers file drag-and-drop on X11, so on a Wayland

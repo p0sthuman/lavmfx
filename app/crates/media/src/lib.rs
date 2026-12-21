@@ -20,7 +20,7 @@ pub mod record;
 pub mod share;
 
 pub use ffmpeg::{FfmpegDecoder, Image, JpegDecoder, thumbnail};
-pub use player::Player;
+pub use player::{Player, wait_closed};
 
 #[derive(Debug, thiserror::Error)]
 pub enum MediaError {

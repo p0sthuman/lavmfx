@@ -8,7 +8,7 @@
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
 use std::ptr;
-use std::sync::Once;
+use std::sync::{Mutex, Once};
 use std::time::Duration;
 
 use ff::ffi;
@@ -296,10 +296,12 @@ impl FfmpegDecoder {
                 self.info.decode_path
             );
             self.info.decode_path = format!("software ({} unavailable)", self.info.decode_path);
+            forget_shared_device();
         }
         let src = if Some(self.frame.format()) == *hw_format {
             let r = unsafe { ffi::av_hwframe_transfer_data(self.sw_frame.as_mut_ptr(), self.frame.as_ptr(), 0) };
             if r < 0 {
+                forget_shared_device();
                 return Err(MediaError::Decode(format!("hw frame download failed ({r})")));
             }
             unsafe {
@@ -535,6 +537,51 @@ unsafe fn attach_hw(
             }
         }
         let pix = pix?;
+        let dev = hw_device(ty)?;
+        let c = ctx.as_mut_ptr();
+        (*c).hw_device_ctx = dev; // ownership moves to the codec context
+        (*c).opaque = pix as i32 as isize as *mut c_void;
+        (*c).get_format = Some(get_hw_format);
+        let name = std::ffi::CStr::from_ptr(ffi::av_hwdevice_get_type_name(ty))
+            .to_string_lossy()
+            .into_owned();
+        Some((name, Pixel::from(pix)))
+    }
+}
+
+/// The CUDA device all decoders share (an `AVBufferRef` address, 0 = none).
+/// Setting one up takes over 100 ms and closing it as long, at every clip
+/// change. Other device types open fast and stay one per decoder.
+static CUDA: Mutex<usize> = Mutex::new(0);
+
+/// Forget the shared device after a decoding error, in case the driver lost
+/// it: the next clip gets a new one. Decoders using it keep their reference.
+fn forget_shared_device() {
+    let mut shared = CUDA.lock().unwrap_or_else(|e| e.into_inner());
+    let mut dev = std::mem::take(&mut *shared) as *mut ffi::AVBufferRef;
+    if !dev.is_null() {
+        // SAFETY: the address is a reference only `CUDA` owned.
+        unsafe { ffi::av_buffer_unref(&mut dev) };
+    }
+}
+
+/// A new reference to a hardware device of type `ty` (the caller owns it).
+unsafe fn hw_device(ty: ffi::AVHWDeviceType) -> Option<*mut ffi::AVBufferRef> {
+    unsafe {
+        if ty != ffi::AVHWDeviceType::AV_HWDEVICE_TYPE_CUDA {
+            return create_hw_device(ty);
+        }
+        let mut shared = CUDA.lock().unwrap_or_else(|e| e.into_inner());
+        if *shared == 0 {
+            *shared = create_hw_device(ty)? as usize;
+        }
+        let dev = ffi::av_buffer_ref(*shared as *mut ffi::AVBufferRef);
+        (!dev.is_null()).then_some(dev)
+    }
+}
+
+unsafe fn create_hw_device(ty: ffi::AVHWDeviceType) -> Option<*mut ffi::AVBufferRef> {
+    unsafe {
         let mut opts: *mut ffi::AVDictionary = ptr::null_mut();
         if ty == ffi::AVHWDeviceType::AV_HWDEVICE_TYPE_VAAPI {
             if !vaapi_libraries_present() {
@@ -547,17 +594,7 @@ unsafe fn attach_hw(
         let mut dev: *mut ffi::AVBufferRef = ptr::null_mut();
         let created = ffi::av_hwdevice_ctx_create(&mut dev, ty, ptr::null(), opts, 0);
         ffi::av_dict_free(&mut opts);
-        if created < 0 {
-            return None;
-        }
-        let c = ctx.as_mut_ptr();
-        (*c).hw_device_ctx = dev; // ownership moves to the codec context
-        (*c).opaque = pix as i32 as isize as *mut c_void;
-        (*c).get_format = Some(get_hw_format);
-        let name = std::ffi::CStr::from_ptr(ffi::av_hwdevice_get_type_name(ty))
-            .to_string_lossy()
-            .into_owned();
-        Some((name, Pixel::from(pix)))
+        (created >= 0).then_some(dev)
     }
 }
 

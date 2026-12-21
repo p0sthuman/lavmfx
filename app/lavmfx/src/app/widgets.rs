@@ -197,6 +197,18 @@ pub enum Icon {
     Down,
 }
 
+/// `r` was pressed just now: acts as the mouse goes down, not when it's let
+/// go, for buttons that have to be in time. The keyboard's click counts too.
+pub fn pressed(ui: &egui::Ui, r: &egui::Response) -> bool {
+    let (down, up) = ui.input(|i| (i.pointer.primary_pressed(), i.pointer.any_released()));
+    if down {
+        // A quick tap can be down and up within one frame.
+        r.is_pointer_button_down_on() || r.clicked()
+    } else {
+        r.clicked() && !up
+    }
+}
+
 /// Flat icon button; `on` = accent fill.
 pub fn icon_button(ui: &mut egui::Ui, icon: Icon, on: bool, size: egui::Vec2, enabled: bool) -> egui::Response {
     let pal = super::theme::pal(ui);

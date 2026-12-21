@@ -392,19 +392,8 @@ impl LavmfxApp {
                 if filled.is_empty() {
                     return;
                 }
-                let deck = self.comp.active_deck();
-                let cur = self
-                    .playing
-                    .get(l)
-                    .and_then(Option::as_ref)
-                    .filter(|p| p.slot.deck == deck)
-                    .map(|p| p.slot.col);
-                let i = match cur.and_then(|c| filled.iter().position(|&f| f == c)) {
-                    None => 0,
-                    Some(i) if fwd => (i + 1) % filled.len(),
-                    Some(i) => (i + filled.len() - 1) % filled.len(),
-                };
-                self.trigger(l, filled[i]);
+                let cur = self.latest_column(l);
+                self.trigger(l, step_column(&filled, cur, fwd));
             }
             Action::ClearLayer(l) => {
                 if l < layers {
@@ -838,6 +827,30 @@ impl LavmfxApp {
         }
     }
 
+    /// Column launched last on layer `l` of the active deck: waiting for its
+    /// Beat Snap, else opening, else playing. Previous / Next step from it, so
+    /// quick presses move on instead of asking for the same clip again.
+    fn latest_column(&self, l: usize) -> Option<usize> {
+        let deck = self.comp.active_deck();
+        let waiting = (self.launch_deck == Some(deck))
+            .then(|| {
+                self.launch_queue.iter().rev().find_map(|(_, q)| match q {
+                    Launch::Clip { layer, column, .. } if *layer == l => Some(*column),
+                    _ => None,
+                })
+            })
+            .flatten();
+        let opening = self.opening.get(l).and_then(Option::as_ref).map(|o| o.slot);
+        let playing = self.playing.get(l).and_then(Option::as_ref).map(|p| p.slot);
+        waiting.or_else(|| {
+            opening
+                .into_iter()
+                .chain(playing)
+                .find(|s| s.deck == deck)
+                .map(|s| s.col)
+        })
+    }
+
     /// Slot (layer, column) waits for its Beat Snap boundary.
     pub(super) fn is_queued(&self, li: usize, ci: usize) -> bool {
         self.launch_queue.iter().any(|(_, l)| match l {
@@ -1029,6 +1042,18 @@ impl LavmfxApp {
     }
 }
 
+/// The filled column after (or before) `cur`, going round; the first one when
+/// `cur` isn't filled. `filled` isn't empty.
+fn step_column(filled: &[usize], cur: Option<usize>, fwd: bool) -> usize {
+    let n = filled.len();
+    let i = match cur.and_then(|c| filled.iter().position(|&f| f == c)) {
+        None => 0,
+        Some(i) if fwd => (i + 1) % n,
+        Some(i) => (i + n - 1) % n,
+    };
+    filled[i]
+}
+
 /// A cue jump that had to start its clip gives up after this.
 const CUE_SEEK_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 /// Whether the clip playing in `pb` has played its autopilot Loops (× its
@@ -1038,7 +1063,7 @@ pub(super) fn autopilot_done(pb: &crate::playback::Playback, clip: &lavmfx_core:
     let still = pb.info().is_some_and(|i| i.is_still);
     let bpm_sync = matches!(clip.transport, Some(lavmfx_core::Transport::BpmSync(_)));
     let loops = clip.autopilot_loops();
-    let Some(due) = due_secs(loops, pb.duration(), still && !bpm_sync, bpm) else {
+    let Some(due) = due_secs(loops, pb.pass_secs(), still && !bpm_sync, bpm) else {
         return false;
     };
     let due = due_with_overlap(due, loops, pb.overlap_secs());
@@ -1066,6 +1091,16 @@ mod tests {
         assert_eq!(next_snap(7.9, 1.0), 8.0);
         assert_eq!(snap_beats("1/2 Bar"), 2.0);
         assert_eq!(snap_beats("None"), 0.0);
+    }
+
+    #[test]
+    fn next_and_previous_go_round_the_filled_columns() {
+        let filled = [1, 2, 5];
+        assert_eq!(step_column(&filled, None, true), 1);
+        assert_eq!(step_column(&filled, Some(2), true), 5);
+        assert_eq!(step_column(&filled, Some(5), true), 1);
+        assert_eq!(step_column(&filled, Some(1), false), 5);
+        assert_eq!(step_column(&filled, Some(3), true), 1, "cur was emptied");
     }
 
     #[test]

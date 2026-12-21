@@ -6359,7 +6359,7 @@ fn layer_header(
                         let r = widgets::icon_button(ui, icon, false, vec2(18.0, 16.0), true).on_hover_text(hover);
                         let target = LearnTarget::Address(format!("/composition/layers/{}/{a}", li + 1));
                         signals_ui::button_target(ui, &r, target);
-                        if r.clicked() {
+                        if widgets::pressed(ui, &r) {
                             out.skip = Some(fwd);
                         }
                     }
