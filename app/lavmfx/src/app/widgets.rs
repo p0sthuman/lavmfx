@@ -83,7 +83,7 @@ pub fn toggle_box(ui: &mut egui::Ui, value: &mut bool, label: &str, hover: &str,
     let pal = super::theme::pal(ui);
     let (fill, text) = match (*value, label) {
         (false, _) => (pal.button, pal.text),
-        (true, "B" | "BLACKOUT") => (pal.danger, pal.text_strong),
+        (true, "B" | "Bypass" | "BLACKOUT") => (pal.danger, pal.overlay_text),
         (true, _) => (pal.accent, pal.on_accent),
     };
     let text = if size.y > 20.0 {
@@ -97,6 +97,18 @@ pub fn toggle_box(ui: &mut egui::Ui, value: &mut bool, label: &str, hover: &str,
         *value = !*value;
     }
     r
+}
+
+/// On / off switches as one line of buttons (wraps in a narrow panel):
+/// value, name, hover text.
+pub fn state_buttons(ui: &mut egui::Ui, states: &mut [(&mut bool, &str, &str)]) {
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 2.0;
+        for (value, label, hover) in states.iter_mut() {
+            toggle_box(ui, value, label, hover, vec2(0.0, 20.0));
+        }
+    });
+    row_separator(ui);
 }
 
 /// Icons drawn as shapes (the default fonts lack ◀ ⏸ ▶ ✕).
@@ -952,6 +964,22 @@ mod tests {
 /// Width of the name column of parameter rows.
 pub const LABEL_W: f32 = 78.0;
 
+/// Left margin of what belongs to the row above (a drive's settings, signal
+/// inputs, button rows): just enough to read as part of it.
+pub const SUB_INDENT: f32 = 4.0;
+
+/// The name column of a row, [`LABEL_W`] wide, names at its left edge.
+pub fn label_cell<R>(ui: &mut egui::Ui, body: impl FnOnce(&mut egui::Ui) -> R) -> egui::InnerResponse<R> {
+    ui.allocate_ui_with_layout(
+        vec2(LABEL_W, ROW_H),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            ui.set_width(LABEL_W);
+            body(ui)
+        },
+    )
+}
+
 /// A row's name in its LABEL_W box: cut with "…" when too long (full name on hover), so it
 /// never widens the panel.
 /// `name · anything` row aligned with [`param_row`]s; returns what `body` returns.
@@ -959,14 +987,9 @@ pub fn label_row<R>(ui: &mut egui::Ui, label: &str, body: impl FnOnce(&mut egui:
     let r = ui
         .horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 3.0;
-            ui.allocate_ui_with_layout(
-                vec2(LABEL_W, ROW_H),
-                egui::Layout::right_to_left(egui::Align::Center),
-                |ui| {
-                    ui.set_width(LABEL_W);
-                    row_label(ui, label);
-                },
-            );
+            label_cell(ui, |ui| {
+                row_label(ui, label);
+            });
             body(ui)
         })
         .inner;
@@ -978,6 +1001,13 @@ pub fn row_label(ui: &mut egui::Ui, label: &str) -> egui::Response {
     ui.set_max_width(LABEL_W);
     ui.add(egui::Label::new(label).truncate().selectable(false))
 }
+
+/// A row's name only as wide as it is (at most LABEL_W): rows with one small
+/// widget keep it next to the name.
+pub fn tight_label(ui: &mut egui::Ui, label: &str) -> egui::Response {
+    ui.scope(|ui| row_label(ui, label)).inner
+}
+
 const VALUE_W: f32 = 56.0;
 const BUTTON_W: f32 = 18.0;
 use super::theme::ROW_H;
@@ -1248,39 +1278,23 @@ pub fn param_row(ui: &mut egui::Ui, label: &str, p: &mut lavmfx_core::RangeParam
     let before = p.value;
     let row = ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 3.0;
-        let name = ui
-            .allocate_ui_with_layout(
-                vec2(LABEL_W, ROW_H),
-                egui::Layout::right_to_left(egui::Align::Center),
-                |ui| {
-                    ui.set_width(LABEL_W);
-                    // The name gets what the cogwheel (14 px + spacing) leaves, so a long
-                    // name is cut ("Modulatio…", full name on hover) instead of pushing the
-                    // row out of the panel.
-                    let room = LABEL_W - if opts.animate { 17.0 } else { 0.0 };
-                    let name = ui
-                        .allocate_ui_with_layout(
-                            vec2(room, ROW_H),
-                            egui::Layout::right_to_left(egui::Align::Center),
-                            |ui| {
-                                ui.set_max_width(room);
-                                ui.add(
-                                    egui::Label::new(label)
-                                        .truncate()
-                                        .selectable(false)
-                                        .sense(egui::Sense::click()),
-                                )
-                            },
-                        )
-                        .inner;
-                    // The cogwheel left of the name opens the animation menu.
-                    if opts.animate {
-                        drive_menu(ui, p);
-                    }
-                    name
-                },
-            )
-            .inner;
+        let name = label_cell(ui, |ui| {
+            // The cogwheel left of the name opens the animation menu.
+            if opts.animate {
+                drive_menu(ui, p);
+            }
+            // The name gets what the cogwheel (14 px + spacing) leaves, so a long
+            // name is cut ("Modulatio…", full name on hover) instead of pushing the
+            // row out of the panel.
+            let name = ui.add(
+                egui::Label::new(label)
+                    .truncate()
+                    .selectable(false)
+                    .sense(egui::Sense::click()),
+            );
+            name
+        })
+        .inner;
         let name = if opts.hover.is_empty() {
             name
         } else {
@@ -1581,7 +1595,7 @@ fn drive_controls(ui: &mut egui::Ui, p: &mut lavmfx_core::RangeParam) {
     let Some(d) = p.drive.as_mut() else { return };
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 3.0;
-        ui.add_space(LABEL_W + 3.0);
+        ui.add_space(SUB_INDENT);
         match d.source {
             Source::Timeline | Source::BpmSync => {
                 for (dir, icon, hover) in [
@@ -1690,7 +1704,7 @@ fn drive_controls(ui: &mut egui::Ui, p: &mut lavmfx_core::RangeParam) {
     // Range as numbers (also for params without a slider).
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 3.0;
-        ui.add_space(LABEL_W + 3.0);
+        ui.add_space(SUB_INDENT);
         let speed = ((max - min) / 300.0).clamp(1e-4, 1.0);
         for (label, v) in [("from", &mut d.from), ("to", &mut d.to)] {
             ui.label(RichText::new(label).weak().small());
@@ -1721,7 +1735,7 @@ fn drive_controls(ui: &mut egui::Ui, p: &mut lavmfx_core::RangeParam) {
     });
     let phase = d.phase;
     if let Some(env) = d.envelope.as_mut() {
-        envelope_editor(ui, env, phase, id, LABEL_W + 3.0);
+        envelope_editor(ui, env, phase, id, SUB_INDENT);
     }
 }
 
@@ -2153,14 +2167,9 @@ pub fn choice_row_hover(
 ) -> bool {
     let r = ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 3.0;
-        ui.allocate_ui_with_layout(
-            vec2(LABEL_W, ROW_H),
-            egui::Layout::right_to_left(egui::Align::Center),
-            |ui| {
-                ui.set_width(LABEL_W);
-                row_label(ui, label);
-            },
-        );
+        label_cell(ui, |ui| {
+            row_label(ui, label);
+        });
         choice_combo_with(ui, id, label, p, ready)
     });
     if !hover.is_empty() {
@@ -2171,19 +2180,12 @@ pub fn choice_row_hover(
     r.inner
 }
 
-/// `name · checkbox` row aligned with [`param_row`]s.
+/// `name · checkbox` row, the box right after the name.
 pub fn bool_row(ui: &mut egui::Ui, label: &str, value: &mut bool, hover: &str) -> bool {
     let r = ui
         .horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 3.0;
-            ui.allocate_ui_with_layout(
-                vec2(LABEL_W, ROW_H),
-                egui::Layout::right_to_left(egui::Align::Center),
-                |ui| {
-                    ui.set_width(LABEL_W);
-                    row_label(ui, label);
-                },
-            );
+            tight_label(ui, label);
             ui.checkbox(value, "").on_hover_text(hover).changed()
         })
         .inner;
@@ -2847,16 +2849,7 @@ pub fn value_row(
     let before = *v;
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 3.0;
-        let name = ui
-            .allocate_ui_with_layout(
-                vec2(LABEL_W, ROW_H),
-                egui::Layout::right_to_left(egui::Align::Center),
-                |ui| {
-                    ui.set_width(LABEL_W);
-                    row_label(ui, label)
-                },
-            )
-            .inner;
+        let name = label_cell(ui, |ui| row_label(ui, label)).inner;
         if name.double_clicked() {
             *v = default;
         }

@@ -621,7 +621,9 @@ pub fn param_widget(
         }
         Param::Color(c) => {
             let top = ui.cursor().top();
-            labelled(ui, k, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 3.0;
+                super::widgets::tight_label(ui, k);
                 let [r, g, b, a] = parse_color(&c.value).map(|v| (v * 255.0).round() as u8);
                 let mut col = Color32::from_rgba_unmultiplied(r, g, b, a);
                 let r = egui::color_picker::color_edit_button_srgba(ui, &mut col, egui::color_picker::Alpha::OnlyBlend);
@@ -707,14 +709,9 @@ fn arrow_button(ui: &mut egui::Ui, up: bool) -> egui::Response {
 fn labelled(ui: &mut egui::Ui, label: &str, body: impl FnOnce(&mut egui::Ui)) {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 3.0;
-        ui.allocate_ui_with_layout(
-            egui::vec2(LABEL_W, 18.0),
-            egui::Layout::right_to_left(egui::Align::Center),
-            |ui| {
-                ui.set_width(LABEL_W);
-                super::widgets::row_label(ui, label);
-            },
-        );
+        super::widgets::label_cell(ui, |ui| {
+            super::widgets::row_label(ui, label);
+        });
         body(ui);
     });
 }

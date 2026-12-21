@@ -344,7 +344,7 @@ pub fn color_rows(ui: &mut egui::Ui, p: &mut lavmfx_core::param::ColorParam) {
     for (k, b) in inp.bindings.iter_mut().enumerate() {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 3.0;
-            ui.add_space(widgets::LABEL_W - 14.0);
+            ui.add_space(widgets::SUB_INDENT);
             let info = list.iter().find(|s| s.id == b.signal);
             let name = info.map_or("(deleted)".to_owned(), |s| s.name.clone());
             let leads = active == Some(k) && b.enabled;
@@ -357,7 +357,7 @@ pub fn color_rows(ui: &mut egui::Ui, p: &mut lavmfx_core::param::ColorParam) {
             };
             ui.label(RichText::new("←").small().color(col));
             ui.add_sized(
-                [64.0, 16.0],
+                [90.0, 16.0],
                 egui::Label::new(RichText::new(&name).small().color(col)).truncate(),
             )
             .on_hover_text(if leads {
@@ -507,7 +507,7 @@ pub fn inputs_rows(ui: &mut egui::Ui, p: &mut lavmfx_core::RangeParam) {
     for (k, b) in inp.bindings.iter_mut().enumerate() {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 3.0;
-            ui.add_space(widgets::LABEL_W - 14.0);
+            ui.add_space(widgets::SUB_INDENT);
             let info = list.iter().find(|s| s.id == b.signal);
             let name = info.map_or("(deleted)".to_owned(), |s| s.name.clone());
             let leads = combine == Combine::LastChanged && active == Some(k) && b.enabled;
@@ -520,7 +520,7 @@ pub fn inputs_rows(ui: &mut egui::Ui, p: &mut lavmfx_core::RangeParam) {
             };
             ui.label(RichText::new("←").small().color(col));
             ui.add_sized(
-                [64.0, 16.0],
+                [90.0, 16.0],
                 egui::Label::new(RichText::new(&name).small().color(col)).truncate(),
             )
             .on_hover_text(if leads {

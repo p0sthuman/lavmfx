@@ -62,10 +62,7 @@ mod widgets;
 use lavmfx_core::effects::FxTarget;
 use lavmfx_core::mix::shader_blend;
 use shortcuts::{LearnTarget, learn_target};
-use widgets::{
-    LABEL_W, RowOpts, Wheel, bool_row, choice_combo, choice_combo_with, choice_row, param_row, section, toggle,
-    wheel_slider,
-};
+use widgets::{RowOpts, Wheel, choice_combo, choice_combo_with, choice_row, param_row, section, toggle, wheel_slider};
 
 const COMP_SIZE: (u32, u32) = (1920, 1080);
 const CLIP_W: f32 = 112.0;
@@ -3395,7 +3392,7 @@ impl LavmfxApp {
                     );
                 }
                 ui.horizontal(|ui| {
-                    ui.add_space(LABEL_W + 3.0);
+                    ui.add_space(widgets::SUB_INDENT);
                     let has_pb = pb.is_some();
                     if ui
                         .add_enabled(has_pb, egui::Button::new("|<").small())
@@ -4757,30 +4754,28 @@ impl LavmfxApp {
                         ..Default::default()
                     },
                 );
-                if view_cf {
-                    choice_row(ui, "Crossfader", ("group-cf", gi), &mut g.crossfadergroup, |_| true);
-                }
-                bool_row(ui, "Bypass", &mut g.bypassed.value, "Hide all layers of the group");
-                bool_row(ui, "Solo", &mut g.solo.value, "Show only soloed layers/groups");
-                bool_row(ui, "Folded", &mut g.folded, "Hide the group's layers in the grid");
-            })
-        });
-        srt.item(ui, "Video", |ui| {
-            section(ui, "Video", |ui| {
-                if let Some(v) = &mut g.video {
-                    param_row(
-                        ui,
-                        "Opacity",
-                        &mut v.opacity,
-                        RowOpts {
-                            animate: true,
-                            ..Default::default()
-                        },
-                    );
+                // The group's own video opacity: Master does the same job, so it
+                // only shows when a saved or remote-set value would dim the
+                // group unseen.
+                if let Some(o) = g.video.as_mut().map(|v| &mut v.opacity)
+                    && (o.value < o.max || moved_by_itself(o))
+                {
+                    param_row(ui, "Opacity", o, leftover_opacity());
                 }
                 if let Some(b) = g.blend_mode_mut(ids) {
                     choice_row(ui, "Blend Mode", ("group-blend", gi), b, |m| shader_blend(m).is_some());
                 }
+                if view_cf {
+                    choice_row(ui, "Crossfader", ("group-cf", gi), &mut g.crossfadergroup, |_| true);
+                }
+                widgets::state_buttons(
+                    ui,
+                    &mut [
+                        (&mut g.bypassed.value, "Bypass", "Hide all layers of the group"),
+                        (&mut g.solo.value, "Solo", "Show only soloed layers/groups"),
+                        (&mut g.folded, "Folded", "Hide the group's layers in the grid"),
+                    ],
+                );
             })
         });
         if let Some(a) = g.audio.as_mut().filter(|_| view_audio) {
@@ -4831,7 +4826,7 @@ impl LavmfxApp {
         srt.item(ui, "Transport", |ui| {
             section(ui, "Transport", |ui| {
                 ui.horizontal(|ui| {
-                    ui.add_space(LABEL_W + 3.0);
+                    ui.add_space(widgets::SUB_INDENT);
                     let live = !playing.is_empty();
                     for (i, (icon, hover)) in [
                         (TransportIcon::Back, "Play all backward"),
@@ -4931,43 +4926,35 @@ impl LavmfxApp {
                         ..Default::default()
                     },
                 );
-                if view_cf {
-                    choice_row(ui, "Crossfader", ("layer-cf", li), &mut layer.crossfadergroup, |_| true);
-                }
-                bool_row(ui, "Bypass", &mut layer.bypassed.value, "Hide this layer");
-                bool_row(ui, "Solo", &mut layer.solo.value, "Show only soloed layers");
-                let mut v = !layer.video_off;
-                if bool_row(ui, "Video", &mut v, "Show this layer's video (V)") {
-                    layer.video_off = !v;
-                }
-                let mut a = !layer.audio_off;
-                if view_audio && bool_row(ui, "Audio", &mut a, "Play this layer's audio (A)") {
-                    layer.audio_off = !a;
-                }
-                bool_row(
-                    ui,
-                    "Ignore column",
-                    &mut layer.ignorecolumntrigger.value,
-                    "Column launches skip this layer",
-                );
-            })
-        });
-        srt.item(ui, "Video", |ui| {
-            section(ui, "Video", |ui| {
-                if let Some(v) = &mut layer.video {
-                    param_row(
-                        ui,
-                        "Opacity",
-                        &mut v.track.opacity,
-                        RowOpts {
-                            animate: true,
-                            ..Default::default()
-                        },
-                    );
+                // Video opacity is the V fader in the grid; here only while
+                // something moves it (this row has the cogwheel to stop that).
+                if let Some(o) = layer.video.as_mut().map(|v| &mut v.track.opacity)
+                    && moved_by_itself(o)
+                {
+                    param_row(ui, "Opacity", o, leftover_opacity());
                 }
                 if let Some(b) = layer.blend_mode_mut(ids) {
                     choice_row(ui, "Blend Mode", ("layer-blend", li), b, |m| shader_blend(m).is_some());
                 }
+                if view_cf {
+                    choice_row(ui, "Crossfader", ("layer-cf", li), &mut layer.crossfadergroup, |_| true);
+                }
+                let (mut video, mut audio) = (!layer.video_off, !layer.audio_off);
+                let mut states = vec![
+                    (&mut layer.bypassed.value, "Bypass", "Hide this layer"),
+                    (&mut layer.solo.value, "Solo", "Show only soloed layers"),
+                    (&mut video, "Video", "Show this layer's video (V)"),
+                ];
+                if view_audio {
+                    states.push((&mut audio, "Audio", "Play this layer's audio (A)"));
+                }
+                states.push((
+                    &mut layer.ignorecolumntrigger.value,
+                    "Ignore column",
+                    "Column launches skip this layer",
+                ));
+                widgets::state_buttons(ui, &mut states);
+                (layer.video_off, layer.audio_off) = (!video, !audio);
             })
         });
         if let Some(a) = layer.audio.as_mut().filter(|_| view_audio) {
@@ -6606,14 +6593,9 @@ fn smpte_offset_row(
     use lavmfx_core::timecode::Timecode;
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 3.0;
-        ui.allocate_ui_with_layout(
-            vec2(LABEL_W, 18.0),
-            egui::Layout::right_to_left(egui::Align::Center),
-            |ui| {
-                ui.set_width(LABEL_W);
-                ui.add(egui::Label::new("Offset").selectable(false));
-            },
-        );
+        widgets::label_cell(ui, |ui| {
+            ui.add(egui::Label::new("Offset").selectable(false));
+        });
         let mut v = off.value;
         let r = ui
             .add_sized(
@@ -6661,17 +6643,12 @@ fn duration_row(ui: &mut egui::Ui, file_dur: f64, duration: &mut lavmfx_core::Ra
     }
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 3.0;
-        ui.allocate_ui_with_layout(
-            vec2(LABEL_W, 18.0),
-            egui::Layout::right_to_left(egui::Align::Center),
-            |ui| {
-                ui.set_width(LABEL_W);
-                ui.add(egui::Label::new("Duration").selectable(false))
-                    .on_hover_text("Time one pass takes at speed 1 (double-click: the file's length)")
-                    .double_clicked()
-                    .then(|| duration.set(file_dur));
-            },
-        );
+        widgets::label_cell(ui, |ui| {
+            ui.add(egui::Label::new("Duration").selectable(false))
+                .on_hover_text("Time one pass takes at speed 1 (double-click: the file's length)")
+                .double_clicked()
+                .then(|| duration.set(file_dur));
+        });
         let cur = duration.value;
         let mut d = cur;
         ui.add_sized(
@@ -6972,14 +6949,9 @@ fn beats_rows(ui: &mut egui::Ui, f: SyncFields<'_>, file_s: f64, bpm: f64, clip_
     } else {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 3.0;
-            ui.allocate_ui_with_layout(
-                vec2(LABEL_W, 18.0),
-                egui::Layout::right_to_left(egui::Align::Center),
-                |ui| {
-                    ui.set_width(LABEL_W);
-                    ui.add(egui::Label::new("Beats").selectable(false));
-                },
-            );
+            widgets::label_cell(ui, |ui| {
+                ui.add(egui::Label::new("Beats").selectable(false));
+            });
             let b = &mut *f.beats;
             let mut v = b.value;
             ui.add_sized(
@@ -7022,7 +6994,7 @@ fn beats_rows(ui: &mut egui::Ui, f: SyncFields<'_>, file_s: f64, bpm: f64, clip_
         1.0
     };
     ui.horizontal(|ui| {
-        ui.add_space(LABEL_W + 3.0);
+        ui.add_space(widgets::SUB_INDENT);
         let loop_s = if rate > 0.0 { file_s / rate } else { 0.0 };
         ui.label(
             RichText::new(format!("loop {loop_s:.2} s · {rate:.2}× at {bpm:.1} BPM"))
@@ -7097,6 +7069,20 @@ fn file_name(p: &Path) -> String {
         .unwrap_or_default()
 }
 
+/// An animation or a signal sets this parameter.
+fn moved_by_itself(p: &lavmfx_core::RangeParam) -> bool {
+    p.is_driven() || p.has_inputs()
+}
+
+/// The video opacity row Layer / Group panels show only when it matters.
+fn leftover_opacity() -> RowOpts<'static> {
+    RowOpts {
+        animate: true,
+        hover: "Video opacity, on top of Master. Hidden while nothing uses it",
+        ..Default::default()
+    }
+}
+
 /// Composition size presets (name, width, height).
 const RESOLUTIONS: &[(&str, u32, u32)] = &[
     ("HD 720p", 1280, 720),
@@ -7113,14 +7099,9 @@ fn resolution_row(ui: &mut egui::Ui, comp: &mut Composition) {
     let (mut w, mut h) = comp.resolution();
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 3.0;
-        ui.allocate_ui_with_layout(
-            vec2(LABEL_W, 18.0),
-            egui::Layout::right_to_left(egui::Align::Center),
-            |ui| {
-                ui.set_width(LABEL_W);
-                ui.label("Resolution");
-            },
-        );
+        widgets::label_cell(ui, |ui| {
+            ui.label("Resolution");
+        });
         let mut changed = ui
             .add_sized([56.0, 18.0], egui::DragValue::new(&mut w).range(16..=8192).speed(4.0))
             .on_hover_text("Composition width (px)")
