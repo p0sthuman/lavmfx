@@ -3,6 +3,49 @@
 What changed in each LAVMFX release. Downloads are on the
 [Releases](https://github.com/p0sthuman/lavmfx/releases) page.
 
+## Unreleased
+
+Modular control: signals that move any parameter, control panels you build
+yourself, and a Media Bin next to the clip grid.
+
+### Added
+
+- **Signals**: values, formulas, LFOs, step sequencers and gesture loopers
+  that parameters follow. Drag one onto any slider, button, clip or list. A
+  parameter can follow several, each with its own range, curve, smoothing
+  and formula. A value signal has its own Min and Max.
+- **Control panels**: build panels of sliders, buttons, toggles, XY pads,
+  colours, multi-sliders, multi toggles and multi selects. A multi select can
+  select the layers and shows which one is selected. Panels also open as a
+  web page on a phone or tablet, and export / import as files.
+- **Media Bin**: clips outside the grid in bins and pages, with folders that
+  update themselves, search, autopilot and MIDI / OSC control.
+- **Mixer**: fades between any two layers or groups, with curves, Cut and
+  Fade buttons and Auto-fade.
+- **MIDI clock** in and out, and **timecode out** (MIDI Timecode and LTC).
+- **Senders**: any signal or slider goes out as OSC, MIDI or DMX.
+- **OSC Query panel**: finds other apps' OSC addresses and makes controls for
+  them.
+- **Soft takeover** for MIDI, DMX and gamepad faders (Pickup or Fade).
+- **Snap marks** on sliders, and clips or columns picked by a fader.
+- **Low / Mid / High tracks** on the spectrum that parameters follow, and
+  **Smooth** next to Fall.
+- **Color LUT** effect for `.cube` files.
+- **Control Monitor**: incoming and outgoing messages, every mapping, and
+  every OSC / REST address.
+- More Preview Monitors, Layer panels and Group panels; panel sections you
+  can sort; saved themes.
+- MCP and REST: tools for signals, senders, Media Bins and mixers.
+
+### Changed
+
+- Sliders and faders are filled up to their value.
+- Effects take one row each, with a handle to drag them, and the Layer and
+  Group panels are more compact.
+- Parameter cues keep the effect chain of the composition, group or layer
+  whose effects they changed.
+- RESYNC also restarts LFOs and timed sequencers.
+
 ## 0.3.6 (pre-release)
 
 Quicker resets. From 0.3.5, this update installs from the app.

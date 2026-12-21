@@ -15,7 +15,7 @@ credited in the advisory if you want.
 ## Supported versions
 
 Fixes go into the `main` branch and the next release. Only the latest
-release (currently a 0.1.x pre-release) gets security fixes; please update
+release (currently a 0.3.x pre-release) gets security fixes; please update
 before reporting.
 
 ## What to keep in mind when you run LAVMFX
@@ -31,7 +31,9 @@ deliberately accept input from the network or run third-party code:
   address to `127.0.0.1` or a trusted interface, or put a firewall in front.
   Its `/api/v1/lavmfx/` endpoints (used by the MCP server, `lavmfx-mcp`) can
   also open, load and save files by path and switch outputs; they answer only
-  requests from the same computer.
+  requests from the same computer. The control panels' web page (`/panels`)
+  is on the same server: anyone who can reach it can move the controls you
+  put on your panels.
 - **Art-Net / sACN** input and output are plain UDP with no authentication, as
   the protocols define.
 - **FFGL plugins** are native code and run with your user's rights. Only load

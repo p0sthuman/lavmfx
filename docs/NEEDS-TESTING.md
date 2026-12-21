@@ -191,6 +191,8 @@ When a check needs sound, start at a low volume.
     and the … transform (invert, range, steps, smoothing).
   - Limit a signal: Min and Max on its row (in the parameter's units), or
     the two handles on top of the slider (drag, or click to type).
+  - Give a value its own Min and Max in the Signal Editor: its slider, a
+    MIDI fader and OSC then move between those two.
   - A broken formula shows its error and keeps the last good one running.
   - `/composition/signals/<name>` over OSC and REST, and MIDI / key learn
     on a value's slider.
@@ -220,11 +222,29 @@ When a check needs sound, start at a low volume.
   - Build a panel with every kind of control; move, resize, duplicate and
     remove them; bind them to parameters; save, reopen, undo / redo.
   - Export a panel and import it into another composition.
+  - Multi Toggle and Multi Select: change the count and the labels. In a
+    multi select only one stays on, also when a pad or OSC turns it on.
+  - Multi Select › Select layers: a press selects the layer; selecting a
+    layer in the grid lights its button, and a mapped pad's LED.
   - Hold a button with a MIDI pad, a DMX channel, a gamepad button and a key:
     on while held, off on release.
   - The web page on a real phone and tablet (iOS and Android): two fingers at
     once, turning the device, locking the screen while a button is held.
   - An OSC Query app lists the controls under `/composition/signals/<panel>`.
+- **Mixer** (View › Panels › Mixer): fades between two layers and between two
+  groups, picture and sound; each curve; Cut, Fade and Auto-fade while clips
+  launch.
+- **MIDI clock** (Preferences › MIDI) with real gear or a DAW: following its
+  tempo and Start, and running it from LAVMFX for a few minutes without
+  drifting apart.
+- **Timecode out** (SMPTE panel): MTC and LTC into another app or a lighting
+  desk, also while the show timeline stops, jumps and loops.
+- **Soft takeover:** with a MIDI fader away from the value, try Pickup and
+  Fade; nothing should jump.
+- **Senders:** a slider and an LFO as OSC, a MIDI CC and a DMX channel to a
+  real receiver.
+- **Low / Mid / High tracks** (External FFT panel): drag them while music
+  plays; parameters set to L, M or H follow. Compare Smooth with Fall.
 - **Color LUT effect:** `.cube` files exported by different grading apps; the
   picture should match a still graded with the same table in that app.
 - **OSC Query panel** (View › Panels › OSC Query) with real apps: they show up
