@@ -210,7 +210,6 @@ the timeline's staged-clip path (`app/timeline_run.rs`, `timeline::STAGE_DECK`).
 
 ## M8 — Image tools
 - [ ] 8a `.cube` LUT effect (WGSL).
-- [ ] 8b Video scopes panel (waveform / parade, vectorscope) on the GPU.
-- [ ] 8c OSC Query client: browse another app's tree, make panel controls for it.
+- [ ] 8b OSC Query client: browse another app's tree, make panel controls for it.
 
 Skipped (user, 2026-12-20): face / body / hand tracking and background removal (an ML runtime + models would add ~30–100 MB per package) → STATUS.md › Deferred backlog.
