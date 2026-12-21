@@ -53,7 +53,14 @@ yourself, and a Media Bin next to the clip grid.
   menu and the Media Bin all show and change the same one. On beat works for
   Media Bin clips too.
 - Menus taller than the window scroll.
-- Sliders and faders are filled up to their value.
+- Sliders and faders are filled up to their value, and a slider shows its
+  value on it: longer sliders. Click one to type.
+- **Clip panel**: Transport and Beat Snap are part of Video. Speed has /2 and
+  *2 and says how long a pass takes; Duration is only there for still images,
+  generators and clips given another length than their file's.
+- Layer and Group panels: Transition is part of Layer / Group; On beat sits
+  next to the other Autopilot buttons.
+- **Make Stack** moved to a clip's right-click menu and the Clip menu.
 - Effects take one row each, with a handle to drag them, and the Layer and
   Group panels are more compact.
 - Parameter cues keep the effect chain of the composition, group or layer

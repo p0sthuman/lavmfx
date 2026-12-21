@@ -134,6 +134,8 @@ enum Act {
     /// Take clips off the page, leaving gaps.
     Remove(Vec<Id>),
     Duplicate(Vec<Id>),
+    /// Turn a file clip into a stack holding its file.
+    MakeStack(Id),
     /// Show the clips' files in the file manager.
     Reveal(Vec<Id>),
     ToPage(Vec<Id>, usize),
@@ -890,6 +892,16 @@ impl LavmfxApp {
                                 acts.push(Act::Duplicate(many.clone()));
                                 ui.close();
                             }
+                            let clip = bin.find(id).and_then(|s| bin.clip(s));
+                            if clip.is_some_and(|c| super::clipboard::stackable(c).is_some())
+                                && ui
+                                    .button("Make Stack")
+                                    .on_hover_text(super::clipboard::MAKE_STACK_HOVER)
+                                    .clicked()
+                            {
+                                acts.push(Act::MakeStack(id));
+                                ui.close();
+                            }
                             if ui.button("Show in file manager").clicked() {
                                 acts.push(Act::Reveal(many.clone()));
                                 ui.close();
@@ -1085,6 +1097,21 @@ impl LavmfxApp {
                 }
                 Act::Clear => {
                     self.bin_clear(bin_id);
+                    continue;
+                }
+                Act::MakeStack(id) => {
+                    let c = &mut self.comp;
+                    if let Some(b) = c.bins.iter_mut().find(|b| b.id == bin_id)
+                        && let Some(slot) = b.find(id)
+                        && let Some(clip) = b.clip_mut(slot)
+                        && let Some(file) = super::clipboard::stackable(clip)
+                    {
+                        clip.load_stack(&mut c.ids, vec![file]);
+                        // The Clip panel shows it, with Add files….
+                        self.selected_bin_clip = Some(clip.id);
+                        self.selected_clip = None;
+                        self.selection.clear();
+                    }
                     continue;
                 }
                 Act::Reveal(ids) => {

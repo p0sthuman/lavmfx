@@ -481,6 +481,20 @@ impl LavmfxApp {
             ui.close();
         }
         ui.separator();
+        let slot = self.selected_clip.filter(|&(l, c)| {
+            let clip = self.comp.layers.get(l).and_then(|x| x.clips.get(c));
+            clip.is_some_and(|c| super::clipboard::stackable(c).is_some())
+        });
+        if ui
+            .add_enabled(slot.is_some(), egui::Button::new("Make Stack"))
+            .on_hover_text(super::clipboard::MAKE_STACK_HOVER)
+            .clicked()
+        {
+            if let Some(slot) = slot {
+                self.slot_menu_action(slot, super::clipboard::SlotAction::MakeStack, ui.ctx());
+            }
+            ui.close();
+        }
         if ui
             .add_enabled(self.selected_clip.is_some(), egui::Button::new("Render to File"))
             .on_hover_text(

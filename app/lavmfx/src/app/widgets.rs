@@ -56,14 +56,15 @@ pub fn toggle(ui: &mut egui::Ui, value: &mut bool, label: &str, hover: &str) {
     toggle_box(ui, value, label, hover, vec2(0.0, 0.0));
 }
 
-/// Layer Autopilot buttons: Previous · Off · Next · Random (one lit).
+/// Layer Autopilot buttons: Previous · Off · Next · Random (one lit), and On
+/// beat.
 /// Returns true on change.
 pub fn autopilot_buttons(ui: &mut egui::Ui, layer: &mut lavmfx_core::Layer, ids: &mut lavmfx_core::IdGen) -> bool {
     use lavmfx_core::autopilot::Step;
     let cur = layer.autopilot_step();
     let mut changed = false;
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 2.0;
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(2.0, 2.0);
         for (label, step, hover) in [
             (
                 "◀ Prev",
@@ -79,6 +80,14 @@ pub fn autopilot_buttons(ui: &mut egui::Ui, layer: &mut lavmfx_core::Layer, ids:
                 layer.set_autopilot(ids, step);
                 changed = true;
             }
+        }
+        ui.add_space(8.0);
+        let mut on_beat = layer.autopilot_on_beat();
+        let hover = "Change on the next beat detected on the External FFT input instead of the next bar \
+                     (without a beat within a bar it changes anyway)";
+        if toggle_box(ui, &mut on_beat, "On beat", hover, vec2(52.0, 20.0)).clicked() {
+            layer.set_autopilot_on_beat(ids, on_beat);
+            changed = true;
         }
     });
     changed
@@ -486,11 +495,32 @@ pub fn wheel_slider(
     wheel: Wheel,
     vertical: bool,
 ) -> egui::Response {
-    wheel_slider_line(ui, value, range, wheel, vertical, None)
+    let len = ui.spacing().slider_width.max(8.0);
+    let size = if vertical {
+        vec2(14.0, len)
+    } else {
+        vec2(len, super::theme::ROW_H)
+    };
+    slider_impl(ui, value, range, wheel, vertical, size, None, None, true, true)
 }
 
-/// [`wheel_slider`] with its own value-line colour.
-pub fn wheel_slider_line(
+/// The value written on a slider, over its fill. Left of the middle: the
+/// value line of a parameter at rest (0, half or full) isn't there.
+fn slider_text(ui: &egui::Ui, rect: egui::Rect, text: &str) {
+    if ui.is_rect_visible(rect) {
+        let color = super::theme::pal(ui).text_strong;
+        let painter = ui.painter_at(rect);
+        let g = painter.layout_no_wrap(text.to_owned(), egui::FontId::proportional(12.0), color);
+        // Not over the line of a Speed at 1 (a tenth of the way) either.
+        let left = (rect.width() * 0.3 - g.size().x / 2.0).max(rect.width() * 0.12 + 2.0);
+        let at = egui::pos2(rect.left() + left, rect.center().y - g.size().y / 2.0);
+        painter.galley(at, g, color);
+    }
+}
+
+/// [`wheel_slider`] with its own value-line colour and no value box on a
+/// click (the caller opens its own).
+fn wheel_slider_line(
     ui: &mut egui::Ui,
     value: &mut f64,
     range: std::ops::RangeInclusive<f64>,
@@ -504,19 +534,30 @@ pub fn wheel_slider_line(
     } else {
         vec2(len, super::theme::ROW_H)
     };
-    slider_impl(ui, value, range, wheel, vertical, size, None, line_color, true)
+    slider_impl(ui, value, range, wheel, vertical, size, None, line_color, true, false)
 }
 
 /// A slider between two sides (A / B), as wide as [`wheel_slider`]: neither
 /// side is "more", so it isn't filled.
 pub fn balance_slider(ui: &mut egui::Ui, value: &mut f64, range: std::ops::RangeInclusive<f64>) -> egui::Response {
     let size = vec2(ui.spacing().slider_width.max(8.0), super::theme::ROW_H);
-    slider_impl(ui, value, range, Wheel::Linear, false, size, None, None, false)
+    slider_impl(ui, value, range, Wheel::Linear, false, size, None, None, false, true)
 }
 
 /// [`wheel_slider`] over 0..1 filling `size` (a control panel's sliders).
 pub fn area_slider(ui: &mut egui::Ui, value: &mut f64, vertical: bool, size: egui::Vec2) -> egui::Response {
-    slider_impl(ui, value, 0.0..=1.0, Wheel::Linear, vertical, size, None, None, true)
+    slider_impl(
+        ui,
+        value,
+        0.0..=1.0,
+        Wheel::Linear,
+        vertical,
+        size,
+        None,
+        None,
+        true,
+        true,
+    )
 }
 
 /// One cell of a [`slot_strip`].
@@ -593,6 +634,7 @@ pub fn cap_fader(
         Some((label, color)),
         None,
         true,
+        true,
     )
 }
 
@@ -607,6 +649,7 @@ fn slider_impl(
     cap: Option<(&str, Color32)>,
     line_color: Option<Color32>,
     filled: bool,
+    value_box: bool,
 ) -> egui::Response {
     let (min, max) = (*range.start(), *range.end());
     let (rect, mut r) = ui.allocate_exact_size(size, egui::Sense::click_and_drag());
@@ -646,7 +689,7 @@ fn slider_impl(
         };
         warp_pointer(ui.ctx(), at);
     }
-    if slider_value_popup(&r, value, min, max) {
+    if value_box && slider_value_popup(&r, value, min, max) {
         r.mark_changed();
     }
     if let Some((label, color)) = cap.filter(|_| ui.is_rect_visible(rect)) {
@@ -1287,6 +1330,8 @@ pub fn tight_label(ui: &mut egui::Ui, label: &str) -> egui::Response {
 
 const VALUE_W: f32 = 56.0;
 const BUTTON_W: f32 = 18.0;
+/// Width of the /2 and *2 buttons.
+const HALF_W: f32 = 26.0;
 use super::theme::ROW_H;
 
 /// Extras of a [`param_row`].
@@ -1306,6 +1351,14 @@ pub struct RowOpts<'a> {
     /// anchors ±32768): the slider spans this, typed values may go further.
     pub soft: Option<(f64, f64)>,
     pub hover: &'a str,
+    /// No slider: a value box instead (counts).
+    pub boxed: bool,
+    /// The − / + step (default: [`button_step`]'s).
+    pub step: Option<f64>,
+    /// /2 and *2 buttons right of the slider.
+    pub halves: bool,
+    /// Said after the value on the slider.
+    pub note: &'a str,
 }
 
 #[derive(Debug, Default, Clone, Copy)]
@@ -1378,6 +1431,16 @@ fn warp_pointer(ctx: &egui::Context, at: egui::Pos2) {
 /// Value box under a slider, opened by clicking it (like the range handles'):
 /// typed straight away; Enter, Esc or a click outside closes it.
 fn slider_value_popup(r: &egui::Response, v: &mut f64, min: f64, max: f64) -> bool {
+    let span = (max - min).abs();
+    let field = egui::DragValue::new(v)
+        .range(min..=max)
+        .speed((span / 300.0).clamp(1e-4, 10.0))
+        .max_decimals(if span > 100.0 { 1 } else { 3 });
+    value_popup(r, field)
+}
+
+/// [`slider_value_popup`] with its own value box.
+fn value_popup(r: &egui::Response, field: egui::DragValue) -> bool {
     let first = r.clicked();
     let open_cmd = first.then_some(egui::SetOpenCommand::Bool(true));
     let mut changed = false;
@@ -1386,14 +1449,7 @@ fn slider_value_popup(r: &egui::Response, v: &mut f64, min: f64, max: f64) -> bo
         .open_memory(open_cmd)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .show(|ui| {
-            let span = (max - min).abs();
-            let f = ui.add_sized(
-                [80.0, 18.0],
-                egui::DragValue::new(v)
-                    .range(min..=max)
-                    .speed((span / 300.0).clamp(1e-4, 10.0))
-                    .max_decimals(if span > 100.0 { 1 } else { 3 }),
-            );
+            let f = ui.add_sized([80.0, 18.0], field);
             changed = f.changed();
             if first {
                 f.request_focus();
@@ -1544,9 +1600,10 @@ fn row_separator(ui: &egui::Ui) {
     );
 }
 
-/// Parameter row: `name · value · − + · slider · P B X`.
+/// Parameter row: `name · − + · slider with the value on it · P B X`
+/// (`name · value · − +` for one without a slider).
 ///
-/// Drag the value (or click it to type), − / + step (Shift: fine), slider
+/// Drag the slider (or click it to type), − / + step (Shift: fine), slider
 /// with mouse wheel; double-click the name or the slider resets to the
 /// param's default, and so does the right-click menu on the name, the
 /// value or the slider.
@@ -1580,6 +1637,7 @@ pub fn param_row(ui: &mut egui::Ui, label: &str, p: &mut lavmfx_core::RangeParam
         reset_on_right_click(&name, p, None);
 
         let mut v = p.value;
+        let mut typed = false;
         // Driven params show the animated value; edits go to the drive's handles.
         let driven = p.is_driven();
         // Spinners (pixel positions) have no slider and drag 1 step per pixel.
@@ -1587,8 +1645,11 @@ pub fn param_row(ui: &mut egui::Ui, label: &str, p: &mut lavmfx_core::RangeParam
             .view
             .as_ref()
             .is_some_and(|w| w.control_type == Some(lavmfx_core::ControlType::Spinner));
+        let no_slider = spinner || opts.boxed;
         let (lo, hi) = opts.soft.unwrap_or((p.min, p.max));
-        let speed = if spinner {
+        let speed = if let Some(s) = opts.step {
+            s / 10.0
+        } else if spinner {
             p.view.as_ref().and_then(|w| w.step).unwrap_or(1.0)
         } else {
             (hi - lo).max(1e-9) / 300.0
@@ -1606,35 +1667,60 @@ pub fn param_row(ui: &mut egui::Ui, label: &str, p: &mut lavmfx_core::RangeParam
                 let q = p.clone();
                 move |t| parse_value(&q, t)
             });
-        let r = ui.add_sized([VALUE_W, ROW_H], drag);
-        if r.changed() && !driven {
-            p.set(v);
-        }
-        reset_on_right_click(&r, p, None);
+        // The value box, or (`Some`) the box a click on the slider opens.
+        let mut field = if no_slider {
+            let r = ui.add_sized([VALUE_W, ROW_H], drag);
+            if r.changed() && !driven {
+                p.set(v);
+            }
+            reset_on_right_click(&r, p, None);
+            None
+        } else {
+            Some(drag)
+        };
 
         let fine = ui.input(|i| i.modifiers.shift);
-        if small_button(ui, "−").on_hover_text("Decrease (Shift: fine)").clicked() && !driven {
-            p.set(p.value - button_step(p, fine));
+        let mut by = 0.0;
+        if small_button(ui, "−").on_hover_text("Decrease (Shift: fine)").clicked() {
+            by = -1.0;
         }
-        if small_button(ui, "+").on_hover_text("Increase (Shift: fine)").clicked() && !driven {
-            p.set(p.value + button_step(p, fine));
+        if small_button(ui, "+").on_hover_text("Increase (Shift: fine)").clicked() {
+            by = 1.0;
+        }
+        if by != 0.0 && !driven {
+            p.set(match opts.step {
+                // On whole steps.
+                Some(s) => {
+                    let s = if fine { s / 10.0 } else { s };
+                    ((p.value / s + by).round()) * s
+                }
+                None => p.value + by * button_step(p, fine),
+            });
         }
 
         let buttons = [opts.bypass.is_some(), opts.remove].iter().filter(|b| **b).count() as f32;
-        let w = (ui.available_width() - buttons * (BUTTON_W + 3.0) - 4.0).max(30.0);
-        if spinner {
+        let halves = if opts.halves { 2.0 * (HALF_W + 3.0) } else { 0.0 };
+        let w = (ui.available_width() - buttons * (BUTTON_W + 3.0) - halves - 4.0).max(30.0);
+        if no_slider {
             ui.add_space(w);
         } else {
             ui.spacing_mut().slider_width = w;
-            let mut v = p.value.clamp(lo, hi);
+            let mut x = p.value.clamp(lo, hi);
             let wheel = opts.wheel.unwrap_or(Wheel::Linear);
-            let r = wheel_slider_line(ui, &mut v, lo..=hi, wheel, false, opts.line);
+            let r = wheel_slider_line(ui, &mut x, lo..=hi, wheel, false, opts.line);
             if r.changed() && !driven {
                 // Dragged close to a mark it stops there (Shift: fine, no stops).
                 let snap = r.dragged() && !fine;
-                p.set(if snap { snapped(p, v, (lo, hi), wheel, w) } else { v });
+                p.set(if snap { snapped(p, x, (lo, hi), wheel, w) } else { x });
             }
             draw_marks(ui, r.rect, p, (lo, hi), wheel);
+            let text = fmt_value(p);
+            let text = if opts.note.is_empty() {
+                text
+            } else {
+                format!("{text} · {}", opts.note)
+            };
+            slider_text(ui, r.rect, &text);
             reset |= r.double_clicked();
             reset_on_right_click(&r, p, None);
             if driven {
@@ -1647,6 +1733,20 @@ pub fn param_row(ui: &mut egui::Ui, label: &str, p: &mut lavmfx_core::RangeParam
             super::takeover::mark(ui, r.rect, p.id, false, |t| {
                 wheel.to_t(p.min + t * (p.max - p.min), lo, hi)
             });
+            typed = field.take().filter(|_| !driven).is_some_and(|f| value_popup(&r, f));
+        }
+        drop(field);
+        if typed {
+            p.set(v);
+        }
+        if opts.halves {
+            for (text, by, hover) in [("/2", 0.5, "Half of it"), ("*2", 2.0, "Twice as much")] {
+                let b = egui::Button::new(RichText::new(text).small()).min_size(vec2(HALF_W, 18.0));
+                ui.spacing_mut().button_padding = vec2(2.0, 0.0);
+                if ui.add_enabled(!driven, b).on_hover_text(hover).clicked() {
+                    p.set(p.value * by);
+                }
+            }
         }
         if reset
             && !driven
@@ -3460,9 +3560,9 @@ pub fn dashboard_section(
     }
 }
 
-/// Plain-number row (Advanced Output properties): `name · value · − + ·
-/// slider`, aligned with [`param_row`]. `slider: false` = spinner only
-/// (pixel positions). Double-click the name = `default`. Returns true on change.
+/// Plain-number row (Advanced Output properties): `name · − + · slider` with
+/// the value on it, aligned with [`param_row`]. `slider: false` = a value box
+/// instead (pixel positions). Double-click the name = `default`. Returns true on change.
 pub fn value_row(
     ui: &mut egui::Ui,
     label: &str,
@@ -3481,14 +3581,15 @@ pub fn value_row(
             *v = default;
         }
         let decimals = if step >= 1.0 { 0 } else { 2 };
-        let speed = if slider { (hi - lo) / 300.0 } else { step };
-        ui.add_sized(
-            [VALUE_W, ROW_H],
-            egui::DragValue::new(v)
-                .range(lo..=hi)
-                .speed(speed)
-                .max_decimals(decimals),
-        );
+        if !slider {
+            ui.add_sized(
+                [VALUE_W, ROW_H],
+                egui::DragValue::new(v)
+                    .range(lo..=hi)
+                    .speed(step)
+                    .max_decimals(decimals),
+            );
+        }
         let fine = ui.input(|i| i.modifiers.shift);
         let s = if fine { step / 10.0 } else { step };
         if small_button(ui, "−").on_hover_text("Decrease (Shift: fine)").clicked() {
@@ -3500,9 +3601,11 @@ pub fn value_row(
         if slider {
             ui.spacing_mut().slider_width = (ui.available_width() - 4.0).max(30.0);
             let mut x = *v as f64;
-            if wheel_slider(ui, &mut x, lo as f64..=hi as f64, Wheel::Linear, false).changed() {
+            let r = wheel_slider(ui, &mut x, lo as f64..=hi as f64, Wheel::Linear, false);
+            if r.changed() {
                 *v = x as f32;
             }
+            slider_text(ui, r.rect, &format!("{:.decimals$}", *v));
         }
     });
     row_separator(ui);
