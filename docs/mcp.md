@@ -89,6 +89,7 @@ says so.
 | `get_signals`, `edit_signals` | The signal bus: list values, formulas, LFOs, step sequencers and gesture loopers and control panels with their outputs; add, set, rename and remove them (LFO wave, unit, mode, length, phase, width, restart, record; sequencer advance, direction, steps, length, position, skips, restart / next / prev, and tracks: each track is a signal with a kind (number, bool, index, colour), glide, count, gate and its values per step; gesture loopers: source (own fader, a signal or a parameter address), bars, quantise, presses record / play / once / overdub / replace / stop / clear; control panels: their grid and controls (slider, button, toggle, XY pad, colour, multi-slider) with place, size, values and an expression, and export / import of a panel); bind them to parameters (with combine mode and transform; colour tracks to colour parameters; buttons and switches with mode press, switch or follow) and unbind |
 | `get_senders` (and `edit_signals` with `send`, `set_sender`, `unsend`) | Signals and parameters sent out as OSC, MIDI or DMX: destination, range, on / off |
 | `get_bins`, `edit_bins` | The Media Bins: list bins, pages and clips by slot; add bins, pages, files and grid clips; set voice, trigger, target layers; remove clips (their slots stay empty) and close the gaps |
+| `get_mixers`, `edit_mixers` | The two-channel mixers: list them; add, set (sides, curves, time, auto-fade, fader) and remove them |
 | `undo`, `redo` | As Ctrl+Z / Ctrl+Shift+Z |
 
 Addresses are the same as for OSC and MIDI, e.g.
@@ -111,6 +112,11 @@ a press: the next), `layer` (play on one layer: a number, 0 or "selected"
 for the selected layer), `layers/<n>` (tick layer n), `autopilot` (Off,
 Next, Previous, Random, like `voice`), `autoeject` and `preload` (on / off;
 a press flips them).
+
+Two-channel mixers have theirs under `/composition/mixers/<mixer>/` (its
+number or name): `fader` (0 = A, 1 = B), `time`, `autofade`, `curvea`,
+`curveb`, and the presses `cut` and `fade` (to the other side), `cuta`,
+`cutb`, `fadea`, `fadeb`.
 
 ## The REST endpoints behind it
 
@@ -154,6 +160,8 @@ webserver listens on the network: from elsewhere they answer 403.
 | POST | `bins/add_page`, `…/remove_page` | `{"bin": 1, "name": "Intro"}` → `{"page"}`, `{"bin": 1, "page": 2}` |
 | POST | `bins/add_files`, `…/copy_clip` | `{"bin": 1, "page": 1, "files": ["/abs/a.mov"]}` → `{"page", "slots", "skipped"}`, `{"bin": 1, "layer": 1, "column": 2}` → `{"page", "slot"}` |
 | POST | `bins/remove_clips`, `…/close_gaps` | `{"bin": 1, "slots": [2, 3]}` → `{"removed"}`, `{"bin": 1}` → `{"closed"}` |
+| GET | `mixers` | → the two-channel mixers: sides, fader, levels, curves, time, auto-fade |
+| POST | `mixers/add`, `…/set`, `…/remove` | `{"a": {"layer": 1}, "b": {"group": 1}, "time": 2, "auto_fade": true}` → `{"mixer"}`, `{"mixer": 1, "curve_b": "Hold", "rename": "Main"}`, `{"mixer": 1}` |
 | POST | `timeline/set` | `{"source": "smpte", "offset": 3600, "looping": true, "region": {"start": 0, "end": 30}}` |
 
 ## Safety

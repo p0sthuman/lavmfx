@@ -581,6 +581,18 @@ pub fn apply(comp: &mut Composition, sel: &Selection, address: &str, v: &Value) 
     if let ["bins", rest @ ..] = refs.as_slice() {
         return bin_action(comp, rest, v).unwrap_or(Outcome::Unknown);
     }
+    if let ["mixers", m, cmd] = refs.as_slice()
+        && crate::mixer::COMMANDS.iter().any(|(c, _)| c == cmd)
+    {
+        let Some(i) = crate::mixer::find(&comp.mixers, m) else {
+            return Outcome::Unknown;
+        };
+        if !v.pressed() {
+            return Outcome::Ignored;
+        }
+        crate::mixer::command(&mut comp.mixers[i], cmd);
+        return Outcome::Changed;
+    }
     if let Some(mut a) = action(&refs) {
         let pressed = v.pressed();
         if let Action::ConnectClip { on, .. } = &mut a {
@@ -953,6 +965,7 @@ pub fn owner_json(comp: &Composition, sel: &Selection, address: &str) -> Option<
         m.remove("cuelist");
         m.remove("timeline");
         m.remove("bins");
+        m.remove("mixers");
         m.remove("dmx");
         m.remove("view_state");
     }

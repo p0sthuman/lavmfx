@@ -61,6 +61,11 @@ pub struct Composition {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub senders: Vec<crate::signal::send::Sender>,
 
+    /// Two-channel mixers between any two layers or groups (not part of the
+    /// REST schema).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mixers: Vec<crate::mixer::Mixer>,
+
     /// Show timeline: media on tracks against show time (not part of the
     /// REST schema).
     #[serde(default, skip_serializing_if = "crate::timeline::Timeline::is_empty")]

@@ -106,6 +106,12 @@ pub fn undo_json(c: &Composition) -> J {
             b.remove("page");
         }
     }
+    // A mixer's fader is played, not edited (see `crate::mixer`).
+    if let Some(mixers) = v.get_mut("mixers").and_then(J::as_array_mut) {
+        for f in mixers.iter_mut().filter_map(|m| m.get_mut("fader")?.as_object_mut()) {
+            f.remove("value");
+        }
+    }
     v
 }
 

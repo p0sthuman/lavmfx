@@ -70,6 +70,11 @@ Status words used below:
 
 - Layer opacity, blend modes, transitions, layer groups with their own
   master, a crossfader and a composition master. *stable*
+- **Mixer** (View › Panels › Mixer): fades between any two layers or groups,
+  video and audio, with a curve for each side, Cut and Fade buttons and a
+  fade time. With Auto-fade on, launching a clip on one side fades to it.
+  Several mixers can run at once, and every control takes MIDI, OSC, keys
+  and signals. *new*
 - Effect chains on clips, layers, groups and the composition. *stable*
 - Undo and redo for every change, whether it came from the mouse, MIDI, OSC,
   REST or MCP. *stable*

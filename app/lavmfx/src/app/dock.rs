@@ -48,6 +48,8 @@ pub enum Tab {
     ControlMonitor,
     /// Signals and parameters sent out as OSC / MIDI / DMX.
     Senders,
+    /// Two-channel mixers between layers / groups.
+    Mixer,
     /// Media Bin n of the composition (by index: layouts are kept apart from
     /// compositions). Not in [`Tab::ALL`]: View › Panels lists the bins.
     Bin(u8),
@@ -108,7 +110,7 @@ impl Tab {
 }
 
 impl Tab {
-    pub const ALL: [Tab; 19] = [
+    pub const ALL: [Tab; 20] = [
         Tab::Clips,
         Tab::Monitor,
         Tab::Preview,
@@ -128,6 +130,7 @@ impl Tab {
         Tab::SignalEditor,
         Tab::ControlMonitor,
         Tab::Senders,
+        Tab::Mixer,
     ];
 
     pub fn title(self) -> &'static str {
@@ -149,6 +152,7 @@ impl Tab {
             Tab::Signals => "Signals",
             Tab::ControlMonitor => "Control Monitor",
             Tab::Senders => "Senders",
+            Tab::Mixer => "Mixer",
             Tab::SignalEditor => "Signal Editor",
             Tab::Bin(_) => "Media Bin",
             Tab::Surface(n) => match n {
@@ -617,9 +621,19 @@ pub fn open_signal_editor(dock: &mut DockState<Tab>) {
 /// Bring the Senders panel to the front; one that isn't open joins the
 /// Signal Editor, the Signals list or the Clip panel.
 pub fn open_senders(dock: &mut DockState<Tab>) {
-    let tab = Tab::Senders;
+    open_near(dock, Tab::Senders, &[Tab::SignalEditor, Tab::Signals, Tab::Clip]);
+}
+
+/// Bring the Mixer panel to the front; one that isn't open joins the Clip
+/// panel (the Layer panel stays in view).
+pub fn open_mixer(dock: &mut DockState<Tab>) {
+    open_near(dock, Tab::Mixer, &[Tab::Clip, Tab::Composition]);
+}
+
+/// Bring `tab` to the front, joining the first open one of `near` if it
+/// isn't open.
+fn open_near(dock: &mut DockState<Tab>, tab: Tab, near: &[Tab]) {
     if !is_open(dock, tab) {
-        let near = [Tab::SignalEditor, Tab::Signals, Tab::Clip];
         match near.iter().find_map(|t| dock.find_tab(t)) {
             Some(p) => dock[p.surface][p.node].append_tab(tab),
             None => toggle_tab(dock, tab),
@@ -811,6 +825,7 @@ impl TabViewer for Viewer<'_> {
             Tab::Signals => self.app.signals_panel(ui),
             Tab::ControlMonitor => self.app.control_monitor_panel(ui),
             Tab::Senders => self.app.senders_panel(ui),
+            Tab::Mixer => self.app.mixer_panel(ui),
             Tab::SignalEditor => self.app.signal_editor_panel(ui),
             Tab::Bin(n) => self.app.bin_panel(ui, usize::from(*n)),
             Tab::Surface(n) => self.app.surface_panel(ui, *n),
@@ -842,6 +857,7 @@ impl TabViewer for Viewer<'_> {
             Tab::Signals => "tab: signals",
             Tab::ControlMonitor => "tab: control monitor",
             Tab::Senders => "tab: senders",
+            Tab::Mixer => "tab: mixer",
             Tab::SignalEditor => "tab: signal editor",
             Tab::Bin(_) => "tab: bin",
             Tab::Surface(_) => "tab: control panel",
@@ -941,6 +957,7 @@ mod tests {
                         | Tab::SignalEditor
                         | Tab::ControlMonitor
                         | Tab::Senders
+                        | Tab::Mixer
                 ));
                 assert_eq!(
                     d.iter_all_tabs().filter(|(_, x)| **x == t).count(),
