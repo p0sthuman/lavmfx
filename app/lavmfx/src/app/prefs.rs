@@ -730,28 +730,53 @@ fn theme_list(ui: &mut egui::Ui, a: &mut Appearance) {
         Ok(l) => (l, None),
         Err(e) => (Vec::new(), Some(e)),
     };
-    ui.horizontal_wrapped(|ui| {
-        for t in themes::builtin() {
-            if ui.selectable_label(a.same_colours(&t.look), &t.name).clicked() {
-                a.set_colours(&t.look);
-                name.clear();
-            }
-        }
-        for t in &mine {
-            ui.separator();
-            if ui.selectable_label(a.same_colours(&t.look), &t.name).clicked() {
-                a.set_colours(&t.look);
-                // Save then updates this theme.
-                name = t.name.clone();
-            }
-            ui.menu_button(RichText::new("×").small(), |ui| {
-                if ui.button(format!("Delete \"{}\"", t.name)).clicked() {
-                    result = Some(themes::delete(&t.name));
+    // One drop-down: the built-in themes, then the user's own; it shows the
+    // one the colours are now (Custom: none of them).
+    let builtin = themes::builtin();
+    let current = builtin
+        .iter()
+        .chain(&mine)
+        .find(|t| a.same_colours(&t.look))
+        .map(|t| t.name.clone());
+    let own = current.as_ref().filter(|c| mine.iter().any(|t| &t.name == *c)).cloned();
+    ui.horizontal(|ui| {
+        ui.label("Theme");
+        egui::ComboBox::from_id_salt("theme-pick")
+            .width(220.0)
+            .truncate()
+            .height(400.0)
+            .selected_text(current.as_deref().unwrap_or("Custom"))
+            .show_ui(ui, |ui| {
+                for t in &builtin {
+                    if ui.selectable_label(a.same_colours(&t.look), &t.name).clicked() {
+                        a.set_colours(&t.look);
+                        name.clear();
+                    }
+                }
+                if !mine.is_empty() {
+                    ui.separator();
+                    ui.label(RichText::new("Yours").small().weak());
+                }
+                for t in &mine {
+                    if ui.selectable_label(a.same_colours(&t.look), &t.name).clicked() {
+                        a.set_colours(&t.look);
+                        // Save then updates this theme.
+                        name = t.name.clone();
+                    }
+                }
+            })
+            .response
+            .on_hover_text("Pick a theme to load its colours");
+        // Your own theme picked: it can be deleted (asks first).
+        if let Some(t) = &own {
+            ui.menu_button(RichText::new("Delete…").small(), |ui| {
+                if ui.button(format!("Delete \"{t}\"")).clicked() {
+                    result = Some(themes::delete(t));
                     ui.close();
                 }
             })
             .response
-            .on_hover_text("Delete this theme (asks first)");
+            .on_hover_text("Delete this theme of yours (asks first)");
         }
     });
     ui.horizontal(|ui| {
@@ -782,7 +807,7 @@ fn theme_list(ui: &mut egui::Ui, a: &mut Appearance) {
     ui.data_mut(|d| d.insert_temp(name_id, name));
     note(
         ui,
-        "Click a theme to load it; change the colours below and save them as your own theme. \
+        "Pick a theme to load it; change the colours below and save them as your own theme. \
          The UI scale isn't part of a theme.",
     );
 }
