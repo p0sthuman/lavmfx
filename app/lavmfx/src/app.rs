@@ -3314,8 +3314,8 @@ impl LavmfxApp {
                 let hover = match *name {
                     "Clip Launcher" => "The clip grid first, toolbar on top; Dark colours",
                     "Modular" => {
-                        "The Media Bin first (the grid behind it), signals, control panel and the Clock panel \
-                         instead of the toolbar; LightMustard colours"
+                        "The Media Bin instead of the clip grid, the Composition, Layer and Clip panels side by side, \
+                         the Clock panel instead of the toolbar, signals; LightMustard colours"
                     }
                     "Hybrid" => "The clip grid and the Media Bin side by side, with the Clock panel and signals; DarkFocus colours",
                     _ => "Moves the panels only",
