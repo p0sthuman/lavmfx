@@ -4,6 +4,8 @@ This file is for AI agents (Claude Code, Codex, Cursor, Copilot and others)
 working on LAVMFX. Human contributors: [CONTRIBUTING.md](CONTRIBUTING.md) has
 the same rules in more detail, and they apply to agents too.
 
+**Open handoff:** [docs/release-0.4.1-windows-handoff.md](docs/release-0.4.1-windows-handoff.md):
+build the 0.4.1 Windows installer.
 
 LAVMFX is a live VJ and projection-mapping app written from scratch in Rust
 (original code, not a fork or port of another app): a clip grid,
