@@ -11,6 +11,8 @@
   html, body { height: 100%; margin: 0; background: var(--ground); color: var(--text);
     font: 14px system-ui, sans-serif; overscroll-behavior: none; }
   body { display: flex; flex-direction: column; -webkit-user-select: none; user-select: none; }
+  /* Phones: no tap highlight box or long-press menu over the controls. */
+  * { -webkit-tap-highlight-color: transparent; -webkit-touch-callout: none; }
   nav { display: flex; gap: 6px; padding: 8px; overflow-x: auto; flex: none; align-items: center; }
   nav button { border: 0; border-radius: 4px; padding: 10px 14px; background: var(--button); color: var(--text);
     font: inherit; white-space: nowrap; }
