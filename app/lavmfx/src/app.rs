@@ -45,6 +45,7 @@ mod tablet;
 pub(crate) use dock::config_dir;
 mod bin_run;
 mod bin_ui;
+mod clock_ui;
 mod ffgl_host;
 mod fft_ui;
 mod gpu_check;
@@ -328,6 +329,9 @@ pub struct LavmfxApp {
     tap_flash: Option<Instant>,
     /// Tempo nudge held by a key, MIDI or OSC: -1 back, 1 forward, 0 none.
     held_nudge: f64,
+    /// A nudge button held on screen this frame (toolbar or Clock panel):
+    /// −1 / 1, 0 = none; `apply_nudge` uses it after the panels.
+    nudge_on_screen: f64,
     /// Beat detection: the input's onset count last frame; a beat this frame.
     beat_seen: u64,
     beat_now: bool,
@@ -539,6 +543,7 @@ impl LavmfxApp {
             link: None,
             tap_flash: None,
             held_nudge: 0.0,
+            nudge_on_screen: 0.0,
             beat_seen: 0,
             beat_now: false,
             signal_frame: Default::default(),
@@ -781,6 +786,18 @@ impl LavmfxApp {
                         Ok("osc-query") => app.debug_osc_query(),
                         // `=mixer`: the Mixer panel with layer 1 → layer 2 part way over.
                         Ok("mixer") => app.debug_mixer(),
+                        // `=clock`: the Clock panel, beside the External FFT panel;
+                        // `=clock-side`: in the Clip panel's (tall) column.
+                        Ok("clock") => {
+                            dock::toggle_tab(&mut app.dock, dock::Tab::Clock);
+                            dock::focus_tab(&mut app.dock, dock::Tab::Clock);
+                        }
+                        Ok("clock-side") => {
+                            if let Some(p) = app.dock.find_tab(&dock::Tab::Clip) {
+                                app.dock[p.surface][p.node].append_tab(dock::Tab::Clock);
+                            }
+                            dock::focus_tab(&mut app.dock, dock::Tab::Clock);
+                        }
                         Ok("smpte") => {
                             dock::toggle_tab(&mut app.dock, dock::Tab::Smpte);
                             dock::focus_tab(&mut app.dock, dock::Tab::Smpte);
@@ -3247,7 +3264,8 @@ impl LavmfxApp {
             ui.close();
         }
         ui.separator();
-        ui.checkbox(&mut self.view.toolbar, "Toolbar (BPM, FFT gain)");
+        ui.checkbox(&mut self.view.toolbar, "Toolbar (BPM, FFT gain)")
+            .on_hover_text("The Clock panel (Panels above) has the tempo controls too, bigger");
         ui.checkbox(&mut self.view.audio_controls, "Audio controls")
             .on_hover_text("Show audio controls: M / A faders in the layer headers and the Audio sections of the Composition, Group, Layer and Clip panels");
         ui.checkbox(&mut self.view.dashboards, "Dashboards").on_hover_text(
@@ -6267,6 +6285,7 @@ impl eframe::App for LavmfxApp {
         self.tick_surfaces(ui.ctx());
         self.tick_osc_query();
         egui::CentralPanel::no_frame().show(ui, |ui| dock::show(self, ui));
+        self.apply_nudge();
         self.signal_drop(&ctx);
         self.loop_parameter_request(&ctx);
         self.send_request(&ctx);

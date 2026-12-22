@@ -52,6 +52,8 @@ pub enum Tab {
     OscQuery,
     /// Two-channel mixers between layers / groups.
     Mixer,
+    /// The beat clock: tempo, tap, bar / beat, where the beat comes from.
+    Clock,
     /// Media Bin n of the composition (by index: layouts are kept apart from
     /// compositions). Not in [`Tab::ALL`]: View › Panels lists the bins.
     Bin(u8),
@@ -114,7 +116,7 @@ impl Tab {
 }
 
 impl Tab {
-    pub const ALL: [Tab; 21] = [
+    pub const ALL: [Tab; 22] = [
         Tab::Clips,
         Tab::Monitor,
         Tab::Preview,
@@ -136,6 +138,7 @@ impl Tab {
         Tab::Senders,
         Tab::OscQuery,
         Tab::Mixer,
+        Tab::Clock,
     ];
 
     pub fn title(self) -> &'static str {
@@ -159,6 +162,7 @@ impl Tab {
             Tab::Senders => "Senders",
             Tab::OscQuery => "OSC Query",
             Tab::Mixer => "Mixer",
+            Tab::Clock => "Clock",
             Tab::SignalEditor => "Signal Editor",
             Tab::Bin(_) => "Media Bin",
             Tab::Surface(n) => match n {
@@ -662,10 +666,10 @@ fn open_near(dock: &mut DockState<Tab>, tab: Tab, near: &[Tab]) {
 pub fn toggle_tab(dock: &mut DockState<Tab>, tab: Tab) {
     if let Some(path) = dock.find_tab(&tab) {
         dock.remove_tab(path);
-    } else if tab == Tab::Smpte
+    } else if matches!(tab, Tab::Smpte | Tab::Clock)
         && let Some(p) = dock.find_tab(&Tab::ExternalFft)
     {
-        // A small readout: with the browsers (bottom right), not over the grid.
+        // Small panels: with the browsers (bottom right), not over the grid.
         dock[p.surface][p.node].append_tab(tab);
         focus_tab(dock, tab);
     } else if dock.main_surface().is_empty() {
@@ -843,6 +847,7 @@ impl TabViewer for Viewer<'_> {
             Tab::Senders => self.app.senders_panel(ui),
             Tab::OscQuery => self.app.osc_query_panel(ui),
             Tab::Mixer => self.app.mixer_panel(ui),
+            Tab::Clock => self.app.clock_panel(ui),
             Tab::SignalEditor => self.app.signal_editor_panel(ui),
             Tab::Bin(n) => self.app.bin_panel(ui, usize::from(*n)),
             Tab::Surface(n) => self.app.surface_panel(ui, *n),
@@ -876,6 +881,7 @@ impl TabViewer for Viewer<'_> {
             Tab::Senders => "tab: senders",
             Tab::OscQuery => "tab: osc query",
             Tab::Mixer => "tab: mixer",
+            Tab::Clock => "tab: clock",
             Tab::SignalEditor => "tab: signal editor",
             Tab::Bin(_) => "tab: bin",
             Tab::Surface(_) => "tab: control panel",
@@ -986,6 +992,7 @@ mod tests {
                         | Tab::Senders
                         | Tab::OscQuery
                         | Tab::Mixer
+                        | Tab::Clock
                 ));
                 assert_eq!(
                     d.iter_all_tabs().filter(|(_, x)| **x == t).count(),

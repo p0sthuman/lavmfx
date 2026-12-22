@@ -304,6 +304,9 @@ Status words used below:
 
 - Docking panels: drag any panel elsewhere or pull it into its own window.
   There are five built-in layouts, and you can save your own. *stable*
+- **Clock panel** (View › Panels › Clock): the toolbar's tempo controls,
+  big, with the beat in the bar and where the beat comes from (Link, MIDI
+  clock, audio tempo or our own). The same mappings work on both. *new*
 - **Preview monitors**: View › Panels › New Preview Monitor adds up to
   seven more. Each picks what it shows at its top: the clip preview (a
   clicked thumbnail), or a layer or group as it plays, after its effects,
