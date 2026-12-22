@@ -1366,6 +1366,15 @@ mod sim {
         let mut overlap_frames = 0;
         let mut after_wrap = None;
         for _ in 0..50 {
+            // On a busy machine (the whole test suite at once) the second
+            // decoder can be late with its first frame; the wrap only swaps
+            // onto one that has shown. Hold the clock until it has (in the
+            // app the fade would just start later).
+            let t0 = Instant::now();
+            while pb.overlap_head().is_some() && !pb.overlap.shown && t0.elapsed().as_secs() < 10 {
+                pb.tick(0.0);
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
             let lap = pb.head.lap;
             let tick = pb.tick(0.04);
             if let Some(m) = pb.overlap_mix() {
@@ -1373,9 +1382,8 @@ mod sim {
             }
             if let Some(f) = pb.take_overlap_frame() {
                 // It shows the clip's start: the playhead's place in the overlap.
-                // The test runs faster than real time, so a decoder on a busy
-                // machine lags a little; 0.5 s still tells the start from the
-                // clip's end (3 s away).
+                // A decoder on a busy machine can lag a little; 0.5 s still
+                // tells the start from the clip's end (3 s away).
                 let into = pb.offset() - 3.0;
                 let (at, _) = pb.overlap_head().expect("in the overlap");
                 assert!((at - into).abs() < 1e-6, "sound at {at}, picture at {into}");
@@ -1391,7 +1399,8 @@ mod sim {
             {
                 after_wrap = Some(f.pts.as_secs_f64());
             }
-            std::thread::sleep(std::time::Duration::from_millis(15));
+            // Real time: a tick is 40 ms of the clip.
+            std::thread::sleep(std::time::Duration::from_millis(40));
         }
         let _ = std::fs::remove_file(&path);
         assert!(overlap_frames > 5, "{overlap_frames} overlap frames");
