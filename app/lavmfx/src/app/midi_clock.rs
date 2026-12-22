@@ -99,6 +99,8 @@ impl LavmfxApp {
         if jumped {
             st.epoch = Some(c.epoch);
             st.offset = if c.from_start {
+                // A Start: in step with the sender again.
+                self.clock.unfollow();
                 0.0
             } else {
                 self.clock.beats() - c.beats

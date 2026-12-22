@@ -15,6 +15,11 @@ pub struct Clock {
     paused: bool,
     /// Temporary tempo change while a nudge button is held (−0.5…0.5).
     nudge: f64,
+    /// Following another clock (Link, MIDI clock): how far nudges have moved
+    /// our beat from it, in beats. Only ours moves; the other apps don't.
+    ahead: f64,
+    /// When the nudge last went into `ahead` (while following).
+    followed_at: Option<Duration>,
     /// Virtual time (offline rendering): the clock reads this instead of
     /// the wall clock, so beats advance by rendered frames.
     held: Option<Duration>,
@@ -36,6 +41,8 @@ impl Clock {
             taps: Vec::new(),
             paused: false,
             nudge: 0.0,
+            ahead: 0.0,
+            followed_at: None,
             held: None,
         }
     }
@@ -103,14 +110,41 @@ impl Clock {
 
     /// Stop / restart the beat clock (BPM-synced clips and animations hold).
     pub fn set_paused(&mut self, p: bool) {
+        self.take_nudge(self.now());
         self.rebase(|c| c.paused = p);
     }
 
-    /// Nudge the tempo by a fraction while held (0 = release).
+    /// Nudge the tempo by a fraction while held (0 = release). Following
+    /// another clock, it moves our beat against that clock instead.
     pub fn set_nudge(&mut self, n: f64) {
         if n != self.nudge {
+            self.take_nudge(self.now());
             self.rebase(|c| c.nudge = n.clamp(-0.5, 0.5));
         }
+    }
+
+    /// While following: what the nudge held since the last call moved our
+    /// beat by goes into `ahead`.
+    fn take_nudge(&mut self, now: Duration) {
+        if let Some(t) = self.followed_at {
+            let secs = now.saturating_sub(t).as_secs_f64();
+            if !self.paused {
+                self.ahead += self.nudge * self.bpm / 60.0 * secs;
+            }
+            self.followed_at = Some(now);
+        }
+    }
+
+    /// How far nudges have moved our beat from the clock it follows (beats).
+    pub fn nudged_ahead(&self) -> f64 {
+        self.ahead
+    }
+
+    /// Stop following (or start over): our beat is the other clock's again
+    /// next time.
+    pub fn unfollow(&mut self) {
+        self.ahead = 0.0;
+        self.followed_at = None;
     }
 
     /// Change tempo without jumping the beat position.
@@ -158,11 +192,18 @@ impl Clock {
         bpm.map(|_| self.bpm)
     }
 
-    /// Follow an external clock (Ableton Link): tempo and beat position now.
+    /// Follow an external clock (Ableton Link): tempo and beat position now
+    /// (plus what nudges moved ours by).
     pub fn follow(&mut self, bpm: f64, beats: f64) {
+        self.follow_at(bpm, beats, self.now());
+    }
+
+    fn follow_at(&mut self, bpm: f64, beats: f64, now: Duration) {
+        self.take_nudge(now);
+        self.followed_at = Some(now);
         self.bpm = bpm.clamp(20.0, 500.0);
-        self.beat_offset = beats;
-        self.beat_anchor = self.now();
+        self.beat_offset = beats + self.ahead;
+        self.beat_anchor = now;
     }
 
     /// Follow a clock that is measured, not known (MIDI clock): small
@@ -173,6 +214,9 @@ impl Clock {
     }
 
     fn follow_smoothly_at(&mut self, bpm: f64, beats: f64, now: Duration) {
+        self.take_nudge(now);
+        self.followed_at = Some(now);
+        let beats = beats + self.ahead;
         let here = self.beats_at(now);
         let off = beats - here;
         self.beat_offset = if off.abs() > 0.5 {
@@ -194,6 +238,51 @@ impl Clock {
     pub fn resync(&mut self) {
         self.beat_anchor = self.now();
         self.beat_offset = 0.0;
+        self.ahead = 0.0;
+    }
+}
+
+/// Which way the tempo nudge is held: −1 slower, 1 faster, 0 none. A
+/// button on screen counts while the pointer is down on it, drawn each
+/// frame; a key, MIDI note or OSC / REST message from its press to its
+/// release. The button wins while both are held.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct NudgeHold {
+    held: f64,
+    on_screen: f64,
+}
+
+impl NudgeHold {
+    /// A press (`on`) or release of `dir` by a key, MIDI or a message. The
+    /// release of the other direction doesn't let go of this one.
+    pub fn command(&mut self, dir: f64, on: bool) {
+        if on {
+            self.held = dir;
+        } else if self.held == dir {
+            self.held = 0.0;
+        }
+    }
+
+    /// The pointer is down on the `dir` button this frame.
+    pub fn on_screen(&mut self, dir: f64) {
+        self.on_screen = dir;
+    }
+
+    /// The direction held now (the button's until the frame ends).
+    pub fn dir(&self) -> f64 {
+        if self.on_screen != 0.0 {
+            self.on_screen
+        } else {
+            self.held
+        }
+    }
+
+    /// End of the frame: the direction for it; the button has to say it
+    /// is still held next frame.
+    pub fn end_frame(&mut self) -> f64 {
+        let d = self.dir();
+        self.on_screen = 0.0;
+        d
     }
 }
 
@@ -228,6 +317,106 @@ mod tests {
         assert!((c.effective_bpm() - 132.0).abs() < 1e-9);
         c.set_nudge(0.0);
         assert_eq!(c.effective_bpm(), 120.0);
+    }
+
+    /// Following Link: a nudge moves our beat against the session's, and the
+    /// shift stays after the release (nothing else moves).
+    #[test]
+    fn a_nudge_moves_the_beat_against_a_followed_clock() {
+        let s = Duration::from_secs_f64;
+        let mut c = Clock::new(120.0);
+        c.hold();
+        // The session: 120 BPM, beat = 2 × seconds. 10 frames a second.
+        let session = |t: f64| 2.0 * t;
+        let mut t = 0.0;
+        let mut step = |c: &mut Clock, secs: f64| {
+            for _ in 0..(secs * 10.0).round() as usize {
+                t += 0.1;
+                c.advance(0.1);
+                c.follow_at(120.0, session(t), s(10.0) + s(t));
+            }
+            t
+        };
+        // `hold` started the virtual time at the wall clock; follow at the same times.
+        c.held = Some(s(10.0));
+        step(&mut c, 1.0);
+        assert!((c.beats() - session(1.0)).abs() < 1e-9, "follows");
+        c.set_nudge(0.1);
+        step(&mut c, 1.0);
+        // 1 s at 120 BPM + 10 % = 0.2 beat ahead.
+        assert!((c.nudged_ahead() - 0.2).abs() < 1e-9, "{}", c.nudged_ahead());
+        assert!((c.beats() - session(2.0) - 0.2).abs() < 1e-9);
+        c.set_nudge(0.0);
+        let t = step(&mut c, 1.0);
+        assert!((c.beats() - session(t) - 0.2).abs() < 1e-9, "the shift stays");
+        c.set_nudge(-0.1);
+        let t = step(&mut c, 2.0);
+        c.set_nudge(0.0);
+        assert!((c.beats() - session(t) + 0.2).abs() < 1e-9, "pulled back past it");
+        c.unfollow();
+        let t = step(&mut c, 0.5);
+        assert!((c.beats() - session(t)).abs() < 1e-9, "unfollowing forgets it");
+        c.set_nudge(0.1);
+        step(&mut c, 1.0);
+        c.resync();
+        assert_eq!(c.nudged_ahead(), 0.0, "resync starts over");
+    }
+
+    /// MIDI clock: the nudge moves the target the follower eases to.
+    #[test]
+    fn a_nudge_moves_the_beat_against_a_measured_clock() {
+        let mut c = Clock::new(120.0);
+        c.hold();
+        c.held = Some(Duration::ZERO);
+        // 60 frames a second; the MIDI clock's beat = 2 × seconds.
+        let mut t = 0.0;
+        let mut follow = |c: &mut Clock, frames: usize| {
+            for _ in 0..frames {
+                t += 1.0 / 60.0;
+                c.advance(1.0 / 60.0);
+                c.follow_smoothly(120.0, 2.0 * t);
+            }
+            t
+        };
+        follow(&mut c, 60);
+        c.set_nudge(0.1);
+        follow(&mut c, 60);
+        c.set_nudge(0.0);
+        let t = follow(&mut c, 240);
+        assert!(
+            (c.nudged_ahead() - 0.2).abs() < 1e-6,
+            "1 s nudged: {}",
+            c.nudged_ahead()
+        );
+        assert!(
+            (c.beats() - (2.0 * t + 0.2)).abs() < 0.01,
+            "eased in: {}",
+            c.beats() - 2.0 * t
+        );
+    }
+
+    #[test]
+    fn nudge_holds() {
+        let mut h = NudgeHold::default();
+        assert_eq!(h.end_frame(), 0.0);
+        // A key: from press to release.
+        h.command(1.0, true);
+        assert_eq!(h.end_frame(), 1.0);
+        assert_eq!(h.end_frame(), 1.0, "still held");
+        h.command(-1.0, false);
+        assert_eq!(h.end_frame(), 1.0, "the other key's release doesn't let go");
+        h.command(1.0, false);
+        assert_eq!(h.end_frame(), 0.0);
+        // A button: only the frames it says so.
+        h.on_screen(-1.0);
+        assert_eq!(h.dir(), -1.0);
+        assert_eq!(h.end_frame(), -1.0);
+        assert_eq!(h.end_frame(), 0.0, "pointer up");
+        // Both: the button wins.
+        h.command(1.0, true);
+        h.on_screen(-1.0);
+        assert_eq!(h.end_frame(), -1.0);
+        assert_eq!(h.end_frame(), 1.0);
     }
 
     #[test]
