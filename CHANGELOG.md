@@ -32,6 +32,7 @@ What changed in each LAVMFX release. Downloads are on the
 
 ### Fixed
 
+- Linux: a display plugged in while the app runs now shows up in the Output menu and Advanced Output within about 2 s, and output windows can go full screen on it. Before, it needed a restart.
 - Right-click › Unlink and Remove all inputs did nothing on lists (a Media
   Bin's layer, other drop-downs) that a signal drives.
 - A toggle or button linked to a list (a Media Bin's layer) only reached its
