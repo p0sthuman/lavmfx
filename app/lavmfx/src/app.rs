@@ -5562,7 +5562,7 @@ impl LavmfxApp {
         }
         srt.item(ui, "Autopilot", |ui| {
             section(ui, "Autopilot", |ui| {
-                widgets::autopilot_buttons(ui, layer, ids);
+                widgets::autopilot_buttons(ui, li, layer, ids);
                 ui.label(
                     RichText::new("Moves on when a clip has played its Loops (Clip panel › Autopilot).")
                         .weak()

@@ -57,26 +57,43 @@ pub fn toggle(ui: &mut egui::Ui, value: &mut bool, label: &str, hover: &str) {
 }
 
 /// Layer Autopilot buttons: Previous · Off · Next · Random (one lit), and On
-/// beat.
+/// beat, for layer `li` (from 0). Each can be linked to a signal or learnt
+/// (`/composition/layers/{l}/autopilot/next` …).
 /// Returns true on change.
-pub fn autopilot_buttons(ui: &mut egui::Ui, layer: &mut lavmfx_core::Layer, ids: &mut lavmfx_core::IdGen) -> bool {
+pub fn autopilot_buttons(
+    ui: &mut egui::Ui,
+    li: usize,
+    layer: &mut lavmfx_core::Layer,
+    ids: &mut lavmfx_core::IdGen,
+) -> bool {
     use lavmfx_core::autopilot::Step;
     let cur = layer.autopilot_step();
     let mut changed = false;
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = vec2(2.0, 2.0);
-        for (label, step, hover) in [
+        let target = |cmd: &str| {
+            super::shortcuts::LearnTarget::Address(format!("/composition/layers/{}/autopilot/{cmd}", li + 1))
+        };
+        for (label, step, cmd, hover) in [
             (
                 "◀ Prev",
                 Some(Step::Previous),
+                "previous",
                 "Play the layer's clips in reverse order",
             ),
-            ("Off", None, "Autopilot off: you're in command"),
-            ("Next ▶", Some(Step::Next), "Play the layer's clips in order"),
-            ("Random", Some(Step::Random), "Play the layer's clips in random order"),
+            ("Off", None, "off", "Autopilot off: you're in command"),
+            ("Next ▶", Some(Step::Next), "next", "Play the layer's clips in order"),
+            (
+                "Random",
+                Some(Step::Random),
+                "random",
+                "Play the layer's clips in random order",
+            ),
         ] {
             let mut on = cur == step;
-            if toggle_box(ui, &mut on, label, hover, vec2(52.0, 20.0)).clicked() && cur != step {
+            let r = toggle_box(ui, &mut on, label, hover, vec2(52.0, 20.0));
+            super::signals_ui::button_target(ui, &r, target(cmd));
+            if r.clicked() && cur != step {
                 layer.set_autopilot(ids, step);
                 changed = true;
             }
@@ -85,7 +102,9 @@ pub fn autopilot_buttons(ui: &mut egui::Ui, layer: &mut lavmfx_core::Layer, ids:
         let mut on_beat = layer.autopilot_on_beat();
         let hover = "Change on the next beat detected on the External FFT input instead of the next bar \
                      (without a beat within a bar it changes anyway)";
-        if toggle_box(ui, &mut on_beat, "On beat", hover, vec2(52.0, 20.0)).clicked() {
+        let r = toggle_box(ui, &mut on_beat, "On beat", hover, vec2(52.0, 20.0));
+        super::signals_ui::button_target(ui, &r, target("onbeat"));
+        if r.clicked() {
             layer.set_autopilot_on_beat(ids, on_beat);
             changed = true;
         }
