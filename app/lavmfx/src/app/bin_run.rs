@@ -268,15 +268,21 @@ impl LavmfxApp {
         Some(c)
     }
 
-    /// Stop every layer playing (or opening) a clip of bin `bin_id`, and
-    /// drop the bin's waiting launches: the bin's ×.
+    /// The bin's ×: the grid layer's × on the layer the bin plays on (its
+    /// layer menu; the selected one for a bin spread over several layers by
+    /// OSC / REST). Whatever plays there stops, from the grid or any bin:
+    /// a layer has one clip. Other layers play on. The bin's waiting
+    /// launches go too, so none starts right after.
     pub(crate) fn bin_clear(&mut self, bin_id: Id) {
         self.bin_run.queue.retain(|q| q.1 != bin_id);
         let Some(b) = self.comp.bin(bin_id) else { return };
-        let mine: Vec<usize> = (0..self.playing.len())
-            .filter(|&li| self.bin_clip_on(li).is_some_and(|c| b.find(c).is_some()))
-            .collect();
-        for li in mine {
+        let ids: Vec<Id> = self.comp.layers.iter().map(|l| l.id).collect();
+        let selected = self.bin_selected_layer();
+        let layer = match b.one_layer(&ids, selected) {
+            Some((id, _)) => id,
+            None => selected,
+        };
+        if let Some(li) = layer.and_then(|id| ids.iter().position(|l| *l == id)) {
             self.stop_layer(li);
         }
     }

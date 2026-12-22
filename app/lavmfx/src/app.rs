@@ -2301,7 +2301,8 @@ impl LavmfxApp {
 
     /// Select layer `li` and, when it plays a clip (of the deck on view, or
     /// from a Media Bin), that clip: the Clip panel shows it, and the grid
-    /// scrolls to it. The selected group stays.
+    /// scrolls to it (a bin clip: to the same file in the layer's row, if
+    /// it's there; the bins never move). The selected group stays.
     fn pick_layer(&mut self, li: usize) {
         self.selected_layer = Some(li);
         let deck = self.comp.active_deck();
@@ -2311,6 +2312,11 @@ impl LavmfxApp {
             self.selected_bin_clip = Some(id);
             self.selected_clip = None;
             self.selection.clear();
+            let row = self.comp.layers.get(li).map(|l| l.clips.as_slice()).unwrap_or_default();
+            let clip = self.comp.find_bin_clip(id).and_then(|(b, s)| self.comp.bins[b].clip(s));
+            if let Some(col) = clip.and_then(|c| lavmfx_core::bin::same_file_slot(row, c)) {
+                self.reveal = Some((li, col));
+            }
         } else if let Some(s) = opening.or(playing).filter(|s| s.deck == deck) {
             self.selected_clip = Some((li, s.col));
             self.selection = BTreeSet::from([(li, s.col)]);
