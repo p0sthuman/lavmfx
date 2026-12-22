@@ -394,6 +394,9 @@ pub struct Preferences {
     pub recent: Vec<String>,
     /// Preferences › Schedule.
     pub schedule: Vec<lavmfx_core::schedule::Entry>,
+    /// Height of the External FFT panel's spectrum, set with the handle
+    /// under it; None = it fills the panel's visible room.
+    pub fft_panel_height: Option<f32>,
 }
 
 fn path() -> PathBuf {
