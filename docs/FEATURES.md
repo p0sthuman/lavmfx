@@ -60,7 +60,11 @@ Status words used below:
   stay on the same clips, with LED feedback. The bar's layer, trigger,
   autopilot, < > ? ×, Auto-eject and Preload take MIDI / key learn, OSC and
   signals. Drag clips between the bin, the grid, layer headers and timeline
-  tracks. *new*
+  tracks. Select clips with Ctrl / Shift-click or by dragging a box, and
+  remove them with Delete. Alt-click previews a clip on the Preview Monitor
+  without playing it (a per-bin switch makes a plain click preview instead).
+  The arrow keys move through the clips, Enter plays the picked one and
+  Alt+Enter previews it. *new*
 - Media Manager: lists every file a composition uses and marks the missing
   ones. You can relink them one by one, search a folder for them, or swap a
   path prefix. *stable*
