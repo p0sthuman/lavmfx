@@ -162,16 +162,23 @@ impl LavmfxApp {
             .get_or_insert_with(lavmfx_audio::list)
             .clone();
         let before = self.prefs.audio.clone();
-        // The spectrum comes first and takes the height the rest leaves, so a
-        // tall (docked beside the Effects browser) panel gets a tall one and a
-        // low one still shows the tracks.
+        // The spectrum comes first. Unless its handle set a height, it takes
+        // what the rest leaves of the panel's visible room (not of the scrolled
+        // content, which would keep the height it once had), so a tall panel
+        // gets a tall one and a low one still shows the tracks.
         let gap = ui.spacing().item_spacing.y;
         let mut tracks = self.comp.fft_tracks.clone().unwrap_or_default();
         let rows = fft_ui::rows_height(ui, tracks.list().len());
-        let h = (ui.available_height() - fft_ui::AXIS_H - rows - 3.0 * gap - SETTINGS_H).max(90.0);
+        let room = ui.clip_rect().bottom() - ui.cursor().top();
+        let fill = (room - fft_ui::AXIS_H - fft_ui::HANDLE_H - rows - 4.0 * gap - SETTINGS_H).max(90.0);
+        let h = self.prefs.fft_panel_height.unwrap_or(fill);
         let thr = self.prefs.audio.fft_threshold;
         fft_ui::track_editor(ui, h, &self.fft_external, thr, &mut tracks, &self.comp.signals);
         fft_ui::axis(ui);
+        if let Some(set) = fft_ui::height_handle(ui, h) {
+            self.prefs.fft_panel_height = set;
+            self.prefs_dirty = Some(Instant::now());
+        }
         let edit = fft_ui::track_rows(ui, &mut tracks, &self.comp.signals, |t| self.fft_users(t));
         if self.comp.fft_tracks.as_ref() != Some(&tracks) {
             self.comp.fft_tracks = Some(tracks);

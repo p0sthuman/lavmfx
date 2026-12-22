@@ -15,6 +15,37 @@ pub const GAIN_MIN: f64 = 0.1;
 pub const GAIN_MAX: f64 = 40.0;
 /// Height of the frequency axis under a spectrum.
 pub const AXIS_H: f32 = 14.0;
+/// Height of the [`height_handle`].
+pub const HANDLE_H: f32 = 8.0;
+/// Least and most height the handle gives the spectrum.
+const SPECTRUM_H: std::ops::RangeInclusive<f32> = 60.0..=1200.0;
+
+/// A handle to drag for the spectrum's height (`h` now): the new height
+/// while dragged, `Some(None)` on a double-click (back to filling the panel).
+pub fn height_handle(ui: &mut egui::Ui, h: f32) -> Option<Option<f32>> {
+    let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), HANDLE_H), egui::Sense::click_and_drag());
+    let r = r
+        .on_hover_cursor(egui::CursorIcon::ResizeVertical)
+        .on_hover_text("Drag: the spectrum's height. Double-click: fill the panel again");
+    let pal = theme::cur();
+    let grip = if r.hovered() || r.dragged() {
+        pal.text
+    } else {
+        pal.text_weak
+    };
+    let c = rect.center();
+    for dy in [-1.5, 1.5] {
+        ui.painter().line_segment(
+            [pos2(c.x - 16.0, c.y + dy), pos2(c.x + 16.0, c.y + dy)],
+            egui::Stroke::new(1.0, grip),
+        );
+    }
+    if r.double_clicked() {
+        return Some(None);
+    }
+    let dy = r.drag_delta().y;
+    (r.dragged() && dy != 0.0).then(|| Some((h + dy).clamp(*SPECTRUM_H.start(), *SPECTRUM_H.end())))
+}
 /// Least room between two of its labels.
 const AXIS_LABEL_GAP: f32 = 26.0;
 
