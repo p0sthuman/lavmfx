@@ -455,6 +455,7 @@ impl LavmfxApp {
             "selected_layer": sel.layer.map(|l| l + 1),
             "selected_clip": sel.clip.map(|(l, c)| json!({ "layer": l + 1, "column": c + 1 })),
             "layers": layers,
+            "performance": performance(),
         })
     }
 
@@ -794,6 +795,18 @@ fn source_names() -> J {
         .map(|s| json!({ "name": s.name(), "display_name": s.title, "renders": s.runs() }))
         .collect();
     json!({ "builtin": builtin, "isf": isf })
+}
+
+/// Hitches since the app started: steps of the UI frame (which also draws
+/// the outputs) slower than `hitch_ms`, and the slowest one.
+fn performance() -> J {
+    let h = super::prof::hitches();
+    json!({
+        "hitch_ms": super::prof::HITCH_MS,
+        "hitches": h.count,
+        "worst_step": h.worst.map(|w| w.0),
+        "worst_ms": h.worst.map(|w| (w.1 * 10.0).round() / 10.0),
+    })
 }
 
 #[cfg(test)]

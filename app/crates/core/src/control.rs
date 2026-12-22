@@ -1488,8 +1488,9 @@ fn with_param<R>(
 }
 
 /// `g` on the JSON of the object owning `path`, with the rest of the path
-/// (see [`owner_len`]). The composition goes without its child lists and cue
-/// list (they'd make every write cost as much as the whole show).
+/// (see [`owner_len`]). The composition goes without its child lists, cue
+/// list and (unless `path` is in one) Media Bins: they'd make every write
+/// cost as much as the whole show.
 fn with_owner<R>(
     comp: &mut Composition,
     path: &[&str],
@@ -1513,13 +1514,42 @@ fn with_owner<R>(
         }
         ["columns", c, rest @ ..] => round_trip_json(comp.columns.get_mut(index(c)?)?, write_back, |j| g(j, rest)),
         ["decks", d, rest @ ..] => round_trip_json(comp.decks.get_mut(index(d)?)?, write_back, |j| g(j, rest)),
+        // A Media Bin's clip, or the bin without its pages: a bin holds every
+        // staged clip, megabytes in a big show.
+        ["bins", b, "pages", p, "clips", c, rest @ ..] if index(b).is_some() => {
+            let clip = comp
+                .bins
+                .get_mut(index(b)?)?
+                .pages
+                .get_mut(index(p)?)?
+                .clips
+                .get_mut(index(c)?)?;
+            round_trip_json(clip, write_back, |j| g(j, rest))
+        }
+        ["bins", b, rest @ ..] if index(b).is_some() && rest.first() != Some(&"pages") => {
+            let bin = comp.bins.get_mut(index(b)?)?;
+            let pages = std::mem::take(&mut bin.pages);
+            let r = round_trip_json(bin, write_back, |j| g(j, rest));
+            bin.pages = pages;
+            r
+        }
         _ => {
             let decks = std::mem::take(&mut comp.decks);
             let layers = std::mem::take(&mut comp.layers);
             let columns = std::mem::take(&mut comp.columns);
             let groups = std::mem::take(&mut comp.layergroups);
             let cues = std::mem::take(&mut comp.cuelist);
+            // Media Bins hold every staged clip (megabytes in a big show):
+            // only an address inside one needs them.
+            let bins = if path.first() == Some(&"bins") {
+                Vec::new()
+            } else {
+                std::mem::take(&mut comp.bins)
+            };
             let r = round_trip_json(comp, write_back, |j| g(j, path));
+            if path.first() != Some(&"bins") {
+                comp.bins = bins;
+            }
             comp.decks = decks;
             comp.layers = layers;
             comp.columns = columns;
@@ -2112,6 +2142,45 @@ mod tests {
         assert_eq!(go("preload", Value::Str("off".into())), bin(Preload(false)));
         assert_eq!(go("clickpreview", Value::Trigger), bin(ClickPreviews(true)));
         assert_eq!(go("clickpreview", Value::Float(0.2)), bin(ClickPreviews(false)));
+    }
+
+    #[test]
+    fn bin_clip_parameters_and_composition_ones_skip_the_bins() {
+        let mut c = Composition::new("T", 1, 1);
+        let id = c.add_bin("Bin 1");
+        let mut clip = crate::model::Clip::empty(&mut c.ids);
+        let info = crate::model::VideoFileInfo {
+            path: "/m/a.mov".into(),
+            exists: true,
+            duration: String::new(),
+            duration_ms: 1000.0,
+            framerate: crate::model::FrameRate { num: 30, denom: 1 },
+            width: 1,
+            height: 1,
+        };
+        clip.load_video(&mut c.ids, "c", info);
+        c.bin_mut(id).unwrap().insert(0, usize::MAX, clip);
+        let s = Selection::default();
+        let a = "/composition/bins/1/pages/1/clips/1/video/opacity";
+        let before = read(&mut c, &s, a);
+        assert!(
+            matches!(before, Some(Value::Float(_))),
+            "read through the clip alone: {before:?}"
+        );
+        assert!(param_id(&mut c, &s, a).is_some());
+        assert_eq!(
+            param_id(&mut c, &s, "/composition/bins/1/connectnextclip"),
+            None,
+            "a command"
+        );
+        // A composition parameter written with the bins left out keeps them.
+        assert_eq!(
+            apply(&mut c, &s, "/composition/master", &Value::Float(0.5)),
+            Outcome::Changed
+        );
+        assert_eq!(c.bins.len(), 1);
+        assert_eq!(c.bins[0].pages[0].clips.len(), 1, "the bin's clips are back");
+        assert_eq!(read(&mut c, &s, a), before);
     }
 
     #[test]

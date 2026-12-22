@@ -16,6 +16,7 @@ What changed in each LAVMFX release. Downloads are on the
 
 ### Added
 
+- The log names every step of a frame that takes over 50 ms ("hitch: 'publish signals' took 155 ms"), at most once every 5 s with a count of the rest, and the REST / MCP overview gives `performance`: the number of hitches since the start and the slowest step. `tools/mcp-check.py` checks 10 s of playback for hitches, and `--only <text>` runs just the matching checks.
 - "Link to the selected layer" (Signals panel, a control panel's settings while editing, the Edit … Shortcuts window): a layer's buttons, switches and lists (Autopilot, dashboard switches…) that you then link a signal or control panel control to, or map a shortcut to, are saved as `/composition/selectedlayer/…`, so one controller button or panel button works on whichever layer is selected. Sliders a signal is dropped on still follow on their own layer.
 - **Blend mode on the preview monitor**: a monitor showing a layer or group
   has its blend mode in the top right corner. It is the same setting as the
@@ -33,6 +34,7 @@ What changed in each LAVMFX release. Downloads are on the
 
 ### Fixed
 
+- OSC / MIDI / REST control of composition-level parameters (master, bypass, tempo buttons, the composition's effects) serialised every Media Bin each time: ~25 ms per message in a show with full bins. It now leaves the bins out (~1 ms).
 - Playback stuttered once a second in compositions with signal links (a 24 MB composition with 24 links: a ~190 ms frame every second). The app looked up every link's parameter again on a timer; it now does so only when layers, clips, effects or signals change.
 - Control panels' web page on phones: touching a control no longer draws the browser's blue highlight box around it (or around a whole multi-slider).
 - The Layer panel's Autopilot buttons (◀ Prev, Off, Next ▶, Random, On beat) could not be linked to a signal or a control panel control, nor learnt. Each now can, and has its own address: `/composition/layers/N/autopilot/previous`, `off`, `next`, `random` (a press picks it) and `onbeat` (on / off).
