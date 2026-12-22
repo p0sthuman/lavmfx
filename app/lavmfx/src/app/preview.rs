@@ -197,7 +197,7 @@ impl LavmfxApp {
             if !dock::is_open(&self.dock, tab) {
                 continue;
             }
-            let r = match *src {
+            let r = match self.resolve_source(*src) {
                 PreviewSource::Layer(l) if l < self.comp.layers.len() => Route::Layer(l as u32),
                 PreviewSource::Group(g) if g < self.comp.layergroups.len() => Route::Group(g as u32),
                 _ => continue,
@@ -209,10 +209,26 @@ impl LavmfxApp {
         out
     }
 
+    /// What `src` shows now: Selected layer is the layer selected at the
+    /// moment (stays Selected layer while none is).
+    fn resolve_source(&self, src: PreviewSource) -> PreviewSource {
+        match src {
+            PreviewSource::SelectedLayer => self
+                .launch_layer()
+                .filter(|l| *l < self.comp.layers.len())
+                .map_or(src, PreviewSource::Layer),
+            s => s,
+        }
+    }
+
     fn preview_source_name(&self, src: PreviewSource) -> String {
         match src {
             PreviewSource::Clip => "Clip preview".into(),
             PreviewSource::Composition => "Composition".into(),
+            PreviewSource::SelectedLayer => match self.resolve_source(src) {
+                PreviewSource::Layer(l) => format!("Selected: {}", self.preview_source_name(PreviewSource::Layer(l))),
+                _ => "Selected layer".into(),
+            },
             PreviewSource::Layer(l) => numbered("Layer", l, self.comp.layers.get(l).map(|x| &x.name.value)),
             PreviewSource::Group(g) => numbered("Group", g, self.comp.layergroups.get(g).map(|x| &x.name.value)),
         }
@@ -224,8 +240,10 @@ impl LavmfxApp {
     pub(super) fn preview_monitor(&mut self, ui: &mut egui::Ui, m: usize) {
         let src = self.view.preview_sources.get(m).copied().unwrap_or_default();
         let mut pick = src;
+        // What it shows now (Selected layer: that layer).
+        let shows = self.resolve_source(src);
         // Room for the blend mode on the right.
-        let blend_w = if blend_target(src).is_some() { 130.0 } else { 0.0 };
+        let blend_w = if blend_target(shows).is_some() { 130.0 } else { 0.0 };
         ui.horizontal(|ui| {
             let gap = if blend_w > 0.0 {
                 blend_w + ui.spacing().item_spacing.x
@@ -243,6 +261,12 @@ impl LavmfxApp {
                         .on_hover_text("The whole composition, as the outputs get it");
                     if !self.comp.layers.is_empty() {
                         ui.separator();
+                        ui.selectable_value(&mut pick, PreviewSource::SelectedLayer, "Selected layer")
+                            .on_hover_text(
+                                "Whichever layer is selected, as it plays: it changes when you select \
+                                 another one (in the grid, a control panel, MIDI…), e.g. the layer a Media \
+                                 Bin plays on",
+                            );
                     }
                     for l in (0..self.comp.layers.len()).rev() {
                         let s = PreviewSource::Layer(l);
@@ -258,13 +282,14 @@ impl LavmfxApp {
                 })
                 .response
                 .on_hover_text(
-                    "What this monitor shows: the clip preview, the composition, or a layer / group \
-                     as it plays (after its effects, before its opacity), e.g. the layer a Media Bin plays on",
+                    "What this monitor shows: the clip preview, the composition, the selected layer, or a \
+                     layer / group as it plays (after its effects, before its opacity), e.g. the layer a \
+                     Media Bin plays on",
                 );
             if blend_w > 0.0 {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.spacing_mut().combo_width = blend_w.min(ui.available_width()).max(40.0);
-                    self.preview_blend(ui, m, src);
+                    self.preview_blend(ui, m, shows);
                 });
             }
         });
@@ -273,11 +298,14 @@ impl LavmfxApp {
         {
             *s = pick;
         }
+        let pick = self.resolve_source(pick);
         match pick {
             PreviewSource::Clip => self.preview_clip_view(ui),
             PreviewSource::Composition => self.composition_view(ui),
             PreviewSource::Layer(l) => self.preview_route_view(ui, m, pick, l < self.comp.layers.len()),
             PreviewSource::Group(g) => self.preview_route_view(ui, m, pick, g < self.comp.layergroups.len()),
+            // No layer selected.
+            PreviewSource::SelectedLayer => empty_monitor(ui, "Select a layer"),
         }
     }
 
@@ -315,7 +343,7 @@ impl LavmfxApp {
                 ),
                 _ => return,
             },
-            PreviewSource::Clip | PreviewSource::Composition => return,
+            PreviewSource::Clip | PreviewSource::Composition | PreviewSource::SelectedLayer => return,
         };
         let mut pick = shown.clone();
         let r = ui.scope(|ui| {
@@ -351,7 +379,7 @@ impl LavmfxApp {
         let r = match src {
             PreviewSource::Layer(l) => Route::Layer(l as u32),
             PreviewSource::Group(g) => Route::Group(g as u32),
-            PreviewSource::Clip | PreviewSource::Composition => return,
+            PreviewSource::Clip | PreviewSource::Composition | PreviewSource::SelectedLayer => return,
         };
         let view = exists.then(|| self.compositor.route_view(r)).flatten();
         let Some(view) = view else {
@@ -405,7 +433,7 @@ impl LavmfxApp {
                     self.selected_group = Some(g);
                     self.focus_tab = Some(Tab::Group);
                 }
-                PreviewSource::Clip | PreviewSource::Composition => {}
+                PreviewSource::Clip | PreviewSource::Composition | PreviewSource::SelectedLayer => {}
             }
         }
     }
