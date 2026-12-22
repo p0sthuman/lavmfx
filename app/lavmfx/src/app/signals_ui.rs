@@ -64,12 +64,17 @@ struct Links {
     layer: Option<usize>,
 }
 
-/// The ids of linked parameters, looked up again when the links change and
-/// now and then (a layer may have moved to another address).
+/// The ids of linked parameters. An address is looked up once and kept
+/// until the composition's shape changes ([`lavmfx_core::control::shape_key`]:
+/// a layer moved, an effect was added…); `selectedlayer` ones also when
+/// another layer is selected. Lookups serialise part of the composition, so
+/// they are never repeated on a timer.
 #[derive(Default)]
 pub struct LinkParams {
     links: Arc<Links>,
-    at: Option<Instant>,
+    cache: HashMap<String, Option<Id>>,
+    shape: u64,
+    checked: Option<Instant>,
 }
 
 fn any_layer_id() -> egui::Id {
@@ -1715,13 +1720,29 @@ impl LavmfxApp {
     pub(super) fn publish_signals(&mut self, ctx: &egui::Context) {
         let sel = self.control_selection();
         let c = &mut self.link_params;
-        let changed = c.links.list != self.comp.signal_links || c.links.layer != sel.layer;
-        let old = !c.links.list.is_empty() && c.at.is_none_or(|t| t.elapsed().as_secs_f32() > 1.0);
-        if changed || old {
+        let mut dirty = c.links.list != self.comp.signal_links;
+        if !self.comp.signal_links.is_empty() && c.checked.is_none_or(|t| t.elapsed().as_secs_f32() > 0.25) {
+            c.checked = Some(Instant::now());
+            let shape = lavmfx_core::control::shape_key(&self.comp);
+            if shape != c.shape {
+                c.shape = shape;
+                c.cache.clear();
+                dirty = true;
+            }
+        }
+        if c.links.layer != sel.layer {
+            c.cache.retain(|a, _| !a.starts_with("/composition/selectedlayer/"));
+            dirty = true;
+        }
+        if dirty {
             let list = self.comp.signal_links.clone();
             let mut params = HashMap::new();
             for l in &list {
-                if let Some(id) = lavmfx_core::control::param_id(&mut self.comp, &sel, &l.address) {
+                let id = *c
+                    .cache
+                    .entry(l.address.clone())
+                    .or_insert_with(|| lavmfx_core::control::param_id(&mut self.comp, &sel, &l.address));
+                if let Some(id) = id {
                     params.insert(id, l.address.clone());
                 }
             }
@@ -1730,7 +1751,6 @@ impl LavmfxApp {
                 params,
                 layer: sel.layer,
             });
-            c.at = Some(Instant::now());
         }
         publish(ctx, &self.comp.signals, c.links.clone());
         super::fft_ui::publish(ctx, self.comp.fft_tracks.clone().unwrap_or_default());

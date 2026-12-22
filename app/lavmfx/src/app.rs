@@ -6116,10 +6116,12 @@ impl eframe::App for LavmfxApp {
             }
         }
         widgets::guard_wheel(&ctx);
+        prof::mark("before display check");
         if self.monitors_polled.is_none_or(|t| t.elapsed().as_secs_f32() > 2.0) {
             self.monitors_polled = Some(Instant::now());
             self.outputs.poll_monitors(frame);
         }
+        prof::mark("display check");
         self.fps.tick();
         let (hovering, dropping) = ctx.input(|i| (i.raw.hovered_files.len(), !i.raw.dropped_files.is_empty()));
         self.drag = if hovering > 0 || dropping {
@@ -6376,7 +6378,9 @@ impl eframe::App for LavmfxApp {
         self.preview_fx_keep = false;
         prof::mark("menu/toolbar/status");
         self.math_request(&ctx);
+        prof::mark("math request");
         self.publish_signals(&ctx);
+        prof::mark("publish signals");
         self.publish_takeover(&ctx);
         self.bin_drops.new_frame();
         self.tick_surfaces(ui.ctx());

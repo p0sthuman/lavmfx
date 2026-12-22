@@ -33,6 +33,7 @@ What changed in each LAVMFX release. Downloads are on the
 
 ### Fixed
 
+- Playback stuttered once a second in compositions with signal links (a 24 MB composition with 24 links: a ~190 ms frame every second). The app looked up every link's parameter again on a timer; it now does so only when layers, clips, effects or signals change.
 - Control panels' web page on phones: touching a control no longer draws the browser's blue highlight box around it (or around a whole multi-slider).
 - The Layer panel's Autopilot buttons (◀ Prev, Off, Next ▶, Random, On beat) could not be linked to a signal or a control panel control, nor learnt. Each now can, and has its own address: `/composition/layers/N/autopilot/previous`, `off`, `next`, `random` (a press picks it) and `onbeat` (on / off).
 - Linux: a display plugged in while the app runs now shows up in the Output menu and Advanced Output within about 2 s, and output windows can go full screen on it. Before, it needed a restart.

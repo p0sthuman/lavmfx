@@ -1293,6 +1293,46 @@ pub fn param_addresses(comp: &Composition) -> std::collections::HashMap<crate::I
     out
 }
 
+/// A cheap fingerprint of what moves parameters to other addresses: the
+/// order of layers, groups and clips, the effect chains, the columns, bins
+/// and signals. Equal keys: an address still names the same parameter.
+/// Hashes ids only, nothing is serialised (a large composition takes
+/// ~8 ms to serialise per lookup, so looking addresses up again on a timer
+/// stuttered playback).
+pub fn shape_key(comp: &Composition) -> u64 {
+    use crate::effects::FxTarget;
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    let chain = |h: &mut std::collections::hash_map::DefaultHasher, t: FxTarget| {
+        comp.effects(t)
+            .map(|e| e.iter().map(|x| x.id).collect::<Vec<_>>())
+            .hash(h);
+        comp.audio_effects(t)
+            .map(|e| e.iter().map(|x| x.id).collect::<Vec<_>>())
+            .hash(h);
+    };
+    chain(&mut h, FxTarget::Composition);
+    for (g, group) in comp.layergroups.iter().enumerate() {
+        group.id.hash(&mut h);
+        chain(&mut h, FxTarget::Group(g));
+    }
+    for (l, layer) in comp.layers.iter().enumerate() {
+        layer.id.hash(&mut h);
+        chain(&mut h, FxTarget::Layer(l));
+        for (c, clip) in layer.clips.iter().enumerate() {
+            clip.id.hash(&mut h);
+            chain(&mut h, FxTarget::Clip(l, c));
+        }
+    }
+    comp.columns.len().hash(&mut h);
+    comp.bins.len().hash(&mut h);
+    comp.mixers.len().hash(&mut h);
+    for o in comp.signals.outputs() {
+        (o.id, o.name).hash(&mut h);
+    }
+    h.finish()
+}
+
 /// [`param_addresses`] of one effect chain only: cheap enough for every
 /// second (the full map serialises the whole composition, ~100 ms for a
 /// 10 000-slot `.avc`).
@@ -1838,6 +1878,23 @@ mod tests {
             Outcome::Changed
         );
         assert_eq!(c.signals.value_of(id), Some(0.5));
+    }
+
+    #[test]
+    fn shape_key_follows_what_moves_addresses() {
+        let mut c = Composition::new("T", 2, 2);
+        let k = shape_key(&c);
+        c.layers[0].master.set(0.3);
+        assert_eq!(shape_key(&c), k, "a value isn't a shape");
+        c.layers.swap(0, 1);
+        let swapped = shape_key(&c);
+        assert_ne!(swapped, k, "layers moved");
+        let id = c.signals.add_value(&mut c.ids, 0.0);
+        assert_ne!(shape_key(&c), swapped, "a new signal");
+        c.signals.rename(id, "Fader").unwrap();
+        let named = shape_key(&c);
+        c.signals.rename(id, "Other").unwrap();
+        assert_ne!(shape_key(&c), named, "signals are addressed by name");
     }
 
     #[test]
