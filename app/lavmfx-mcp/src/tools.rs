@@ -497,7 +497,7 @@ fn tools() -> Vec<Tool> {
                 any other address (a command or switch, e.g. '/composition/bins/1/connectnextclip', \
                 '/composition/bins/1/autoeject', a layer's bypassed) gets a link: mode? (press: pressed each \
                 time the signal rises through 0.5; follow, default: its value sent when it changes) → {link};\n\
-                unbind {address, signal? (none = all)};\n\
+                unbind {address, signal? (none = all); the last one going puts back the value from before the inputs};\n\
                 send {signal | address (a range parameter), to (osc, midi, dmx), sender keys?} → {sender}: send it \
                 out to other apps, controllers or lights; set_sender {sender, to?, sender keys?} and unsend \
                 {sender} take its number (get_senders);\n\

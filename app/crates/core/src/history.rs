@@ -175,6 +175,11 @@ fn strip(v: &mut J) {
             if driven {
                 m.remove("value");
             }
+            // The own value under bound inputs moves with a hand on the
+            // slider, like the value it stands in for.
+            if let Some(i) = m.get_mut("inputs").and_then(J::as_object_mut) {
+                i.remove("own");
+            }
             // Toggles that stand for the layers show the selection.
             if m.get("control").and_then(J::as_str) == Some("Toggles")
                 && m.get("layers") == Some(&J::Bool(true))

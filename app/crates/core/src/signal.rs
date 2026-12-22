@@ -2030,12 +2030,29 @@ mod tests {
         }
         assert_eq!(run(&mut c, 0.4), "#123456ff");
         assert_eq!(run(&mut c, 0.5), "#ff0000ff");
+        assert!(!h.commit(&c), "a hand pick under a track isn't an edit either");
         // Saved with the binding, not the runtime state.
         let json = serde_json::to_string(&c.dashboard).unwrap();
         assert!(json.contains("\"bindings\"") && !json.contains("rt_last"), "{json}");
         // A plain colour keeps its JSON.
         let plain = serde_json::to_value(ColorParam::new(1, "#fff")).unwrap();
         assert!(plain.get("inputs").is_none());
+        // Unbinding the track puts back the own colour: the last hand pick.
+        if let Some(Param::Color(p)) = c.dashboard.get_mut("Tint") {
+            assert!(p.unbind_input(None));
+            assert_eq!(p.value, "#123456ff");
+            assert!(p.inputs.is_none());
+        }
+        assert!(h.commit(&c), "removing the input is an edit");
+        // Without a hand pick: the colour from before the track.
+        if let Some(Param::Color(p)) = c.dashboard.get_mut("Tint") {
+            p.inputs.get_or_insert_with(Default::default).bind(t);
+        }
+        assert_eq!(run(&mut c, 1.0), "#ff0000ff");
+        if let Some(Param::Color(p)) = c.dashboard.get_mut("Tint") {
+            p.unbind_input(Some(t));
+            assert_eq!(p.value, "#123456ff");
+        }
     }
 
     /// A parameter loops its own moves: the drive taps it, the looper

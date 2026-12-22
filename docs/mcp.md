@@ -201,7 +201,7 @@ webserver listens on the network: from elsewhere they answer 403.
 | GET | `signals` | → every signal with its settings, output and error |
 | POST | `signals/add`, `…/set`, `…/remove` | `{"type": "value", "name": "Amount", "min": 0.2, "max": 0.8}` → `{"name"}`, `{"name": "Amount", "value": 0.5}`, `{"name": "Amount"}` |
 | POST | `signals/add` (panels) | `{"type": "panel"}`, then `{"type": "control", "panel": "Panel 1", "kind": "multi select", "toggles": 3, "layers": true}` → `{"name"}` |
-| POST | `signals/bind`, `…/unbind` | `{"address": "/composition/master", "signal": "Amount"}` → `{"inputs"}` or `{"link"}`; without `signal`, `unbind` removes them all |
+| POST | `signals/bind`, `…/unbind` | `{"address": "/composition/master", "signal": "Amount"}` → `{"inputs"}` or `{"link"}`; without `signal`, `unbind` removes them all; when the last input goes, the parameter returns to its own value (from before the inputs, or where a hand / OSC / cue put it since) |
 | POST | `signals/export`, `…/import` | `{"name": "Panel 1"}` → `{"panel"}`, `{"panel": {…}}` → `{"name"}` |
 | GET | `senders` | → what is sent out, numbered |
 | POST | `signals/send`, `…/set_sender`, `…/unsend` | `{"signal": "Amount", "to": "osc", "osc_address": "/amount", "host": "127.0.0.1:9000"}` → `{"sender"}`, `{"sender": 1, "enabled": false}`, `{"sender": 1}` |

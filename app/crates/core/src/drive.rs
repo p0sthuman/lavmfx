@@ -380,11 +380,17 @@ impl RangeParam {
         self.drive.as_ref().is_some_and(|d| d.source != Source::Basic)
     }
 
-    /// Choose the drive source (P menu). Basic restores the value from before.
+    /// Choose the drive source (P menu). Basic restores the value from before
+    /// (from before the signal inputs too, when they drove it then).
     pub fn set_source(&mut self, source: Source) {
+        let own = self.own_value();
         match (&mut self.drive, source) {
             (None, Source::Basic) => {}
-            (None, s) => self.drive = Some(Box::new(Drive::new(self, s))),
+            (None, s) => {
+                let mut d = Drive::new(self, s);
+                d.base = own;
+                self.drive = Some(Box::new(d));
+            }
             (Some(d), Source::Basic) => {
                 let base = d.base;
                 d.source = Source::Basic;
@@ -392,7 +398,7 @@ impl RangeParam {
             }
             (Some(d), s) => {
                 if d.source == Source::Basic {
-                    d.base = self.value;
+                    d.base = own;
                 }
                 d.source = s;
                 d.restart();
@@ -458,6 +464,51 @@ impl RangeParam {
     /// Has enabled bound inputs (its value moves by itself).
     pub fn has_inputs(&self) -> bool {
         self.inputs.as_ref().is_some_and(|i| i.is_active())
+    }
+
+    /// The value without its signal inputs: while enabled inputs drive it,
+    /// its own value (from before them, or the last hand / OSC / cue / drive
+    /// change since); otherwise the value.
+    pub fn own_value(&self) -> f64 {
+        self.inputs
+            .as_ref()
+            .filter(|i| i.is_active())
+            .and_then(|i| i.own_value())
+            .unwrap_or(self.value)
+    }
+
+    /// Remove every bound signal input; the value goes back to
+    /// [`Self::own_value`]. False if it had none.
+    pub fn remove_inputs(&mut self) -> bool {
+        let own = self.own_value();
+        if self.inputs.take().is_none() {
+            return false;
+        }
+        self.set(own);
+        true
+    }
+
+    /// Unbind `signal` (`None`: all). When no enabled input is left, the
+    /// value goes back to [`Self::own_value`]; with no input left at all the
+    /// inputs go. True if any went.
+    pub fn unbind_input(&mut self, signal: Option<crate::Id>) -> bool {
+        let own = self.own_value();
+        let was_active = self.has_inputs();
+        let Some(inp) = &mut self.inputs else { return false };
+        let gone = inp.unbind(signal);
+        if inp.bindings.is_empty() {
+            self.inputs = None;
+        }
+        if was_active && !self.has_inputs() {
+            self.set(own);
+        }
+        gone
+    }
+
+    /// Remove input `k` (by place in the list), like [`Self::unbind_input`].
+    pub fn remove_input_at(&mut self, k: usize) -> bool {
+        let id = self.inputs.as_ref().and_then(|i| i.bindings.get(k)).map(|b| b.signal);
+        id.is_some_and(|id| self.unbind_input(Some(id)))
     }
 }
 

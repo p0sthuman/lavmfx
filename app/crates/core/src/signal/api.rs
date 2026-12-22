@@ -1358,30 +1358,20 @@ fn unbind(comp: &mut Composition, sel: &Selection, body: &J) -> Result<J, ApiErr
     }
     let signals = comp.signals.clone();
     if let Some(inputs) = control::with_color(comp, sel, address, |p| {
-        if let Some(inp) = p.inputs.as_mut() {
-            inp.unbind(signal);
-        }
-        if p.inputs.as_ref().is_some_and(|i| i.bindings.is_empty()) {
-            p.inputs = None;
-        }
+        p.unbind_input(signal);
         (color_inputs_json(&signals, p.inputs.as_deref()), true)
     }) {
         return Ok(json!({ "inputs": inputs }));
     }
     control::with_range(comp, sel, address, |p| {
-        // An FFT track (or everything): its External FFT animation.
+        // The last input going puts back the value from before the inputs;
+        // then an FFT track's (or everything's) External FFT animation stops
+        // and puts back the value from before it, which is older.
+        p.unbind_input(signal);
         if p.followed_track()
             .is_some_and(|t| signal.is_none_or(|s| s == super::fft_id(t)))
         {
             p.set_source(crate::drive::Source::Basic);
-        }
-        match (signal, p.inputs.as_mut()) {
-            (Some(id), Some(inp)) => inp.bindings.retain(|b| b.signal != id),
-            (None, Some(inp)) => inp.bindings.clear(),
-            (_, None) => {}
-        }
-        if p.inputs.as_ref().is_some_and(|i| i.bindings.is_empty()) {
-            p.inputs = None;
         }
         (inputs_json(&signals, p.inputs.as_deref()), true)
     })
