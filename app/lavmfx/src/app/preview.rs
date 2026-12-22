@@ -11,6 +11,7 @@ use lavmfx_render::{FrameInput, LayerDraw};
 use super::dock::{self, PreviewSource, Tab};
 use super::{LavmfxApp, file_name};
 use crate::playback::{Opening, Playback, Slot, Tick};
+use lavmfx_core::Id;
 use lavmfx_core::transport::TransportSettings;
 
 /// Preview render size (16:9; the monitor panel is small).
@@ -28,6 +29,41 @@ impl LavmfxApp {
             layer: li,
             col: ci,
             clip: clip.id,
+        };
+        self.preview_slot(slot);
+    }
+
+    /// Start previewing clip `clip` of Media Bin `bin_id`: a copy of it is
+    /// staged (as for a launch) and shown with the effects of the layer the
+    /// bin would play it on.
+    pub(crate) fn preview_bin_clip(&mut self, bin_id: Id, clip: Id) {
+        let Some(b) = self.comp.bin(bin_id) else { return };
+        if b.find(clip)
+            .and_then(|s| b.clip(s))
+            .is_none_or(lavmfx_core::Clip::is_empty)
+        {
+            return;
+        }
+        let ids: Vec<Id> = self.comp.layers.iter().map(|l| l.id).collect();
+        let fixed = (b.voice != lavmfx_core::bin::Voice::Selected)
+            .then(|| b.targets.iter().find_map(|t| ids.iter().position(|i| i == t)))
+            .flatten();
+        let layer = fixed.or(self.launch_layer()).unwrap_or(0);
+        let Some(col) = lavmfx_core::bin::stage(&mut self.comp, clip) else {
+            return;
+        };
+        self.preview_slot(Slot {
+            deck: lavmfx_core::timeline::STAGE_DECK,
+            layer,
+            col,
+            clip,
+        });
+    }
+
+    /// Start previewing the clip at `slot` (a grid slot, or a staged one).
+    fn preview_slot(&mut self, slot: Slot) {
+        let Some(clip) = self.comp.clip(slot.deck, slot.layer, slot.col) else {
+            return;
         };
         if self.preview.as_ref().is_some_and(|p| p.slot.clip == slot.clip) {
             return; // already previewing it
@@ -74,8 +110,10 @@ impl LavmfxApp {
         let Some(pb) = &mut self.preview else { return };
         pb.connect_live();
         let s = pb.slot;
+        // A bin clip taken out of its bin stops like an ejected grid clip.
+        let gone = s.deck == lavmfx_core::timeline::STAGE_DECK && self.comp.find_bin_clip(s.clip).is_none();
         let ended = match self.comp.clip(s.deck, s.layer, s.col) {
-            Some(c) if c.id == s.clip => {
+            Some(c) if c.id == s.clip && !gone => {
                 pb.settings = TransportSettings::for_clip(c, bpm);
                 pb.settings.speed *= self.comp.layer_speed(s.layer);
                 pb.smpte_time = super::smpte::clip_time(&self.smpte.now, &pb.settings);
@@ -292,7 +330,7 @@ impl LavmfxApp {
             let text = if self.preview_opening.is_some() {
                 "Opening…"
             } else {
-                "Click a clip's thumbnail to preview it here"
+                "Click a clip's thumbnail (or Alt-click a Media Bin clip) to preview it here"
             };
             empty_monitor(ui, text);
             return;
@@ -302,7 +340,17 @@ impl LavmfxApp {
             .clip(pb.slot.deck, pb.slot.layer, pb.slot.col)
             .map(|c| c.name.value.clone())
             .unwrap_or_default();
-        let label = format!("{name} · Layer {} · Clip {}", pb.slot.layer + 1, pb.slot.col + 1);
+        let from_bin = pb.slot.deck == lavmfx_core::timeline::STAGE_DECK;
+        let label = if from_bin {
+            let bin = self
+                .comp
+                .find_bin_clip(pb.slot.clip)
+                .map(|(b, _)| self.comp.bins[b].name.clone())
+                .unwrap_or_default();
+            format!("{name} · {bin}")
+        } else {
+            format!("{name} · Layer {} · Clip {}", pb.slot.layer + 1, pb.slot.col + 1)
+        };
         let (w, h) = self.preview_comp.size();
         let aspect = w as f32 / h as f32;
         let avail = ui.available_size();
@@ -311,13 +359,18 @@ impl LavmfxApp {
         // Click the picture = select the previewed clip (Clip panel); the
         // group / layer panels keep what they show.
         let slot = pb.slot;
-        let in_deck = slot.deck == self.comp.active_deck();
+        let in_deck = slot.deck == self.comp.active_deck() || from_bin;
         let pic = pic.on_hover_text(if in_deck {
             "Click: show this clip in the Clip panel"
         } else {
             "This clip is on another deck"
         });
-        if pic.clicked() && in_deck {
+        if pic.clicked() && from_bin {
+            self.selected_bin_clip = Some(slot.clip);
+            self.selected_clip = None;
+            self.selection.clear();
+            self.focus_tab = Some(super::dock::Tab::Clip);
+        } else if pic.clicked() && in_deck {
             self.selected_clip = Some((slot.layer, slot.col));
             self.selection = std::collections::BTreeSet::from([(slot.layer, slot.col)]);
             self.focus_tab = Some(super::dock::Tab::Clip);

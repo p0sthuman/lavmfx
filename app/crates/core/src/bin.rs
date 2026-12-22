@@ -238,6 +238,9 @@ pub struct MediaBin {
     pub quantise: String,
     /// Open the files of the shown page ahead, so a launch starts at once.
     pub preload: bool,
+    /// A click on a clip previews it (Preview Monitor) instead of playing
+    /// it; Alt-click does the other.
+    pub click_previews: bool,
     /// Files from when a bin had an autopilot of its own: moved to its
     /// layers on load ([`Composition::repair_bins`]) and not written again.
     #[serde(rename = "autopilot", skip_serializing)]
@@ -259,6 +262,7 @@ impl Default for MediaBin {
             auto_eject: false,
             quantise: CLIP_BEAT_SNAP[0].to_string(),
             preload: false,
+            click_previews: false,
             old_autopilot: BinAutoPilot::Off,
             cycle: 0,
         }

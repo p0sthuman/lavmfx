@@ -152,7 +152,8 @@ pub enum BinCmd {
     /// The next (1) / previous (-1) page.
     StepPage(isize),
     /// Settings of the bin's bar (`voice`, `trigger`, `layer`, `layers/<n>`,
-    /// `autoeject`, `preload`, `autopilot`), resolved against the bin as it is.
+    /// `autoeject`, `preload`, `clickpreview`, `autopilot`), resolved against
+    /// the bin as it is.
     Voice(crate::bin::Voice),
     /// A [`CLIP_BEAT_SNAP`](crate::defaults::CLIP_BEAT_SNAP) option.
     Trigger(&'static str),
@@ -165,6 +166,8 @@ pub enum BinCmd {
     },
     AutoEject(bool),
     Preload(bool),
+    /// A click previews instead of playing.
+    ClickPreviews(bool),
     AutoPilot(crate::bin::BinAutoPilot),
 }
 
@@ -428,6 +431,9 @@ fn bin_action(comp: &Composition, sel: &Selection, segs: &[&str], v: &Value) -> 
         }
         ["autoeject"] => Some(switch_value(bin.auto_eject, v).map_or(Outcome::Ignored, |on| out(AutoEject(on)))),
         ["preload"] => Some(switch_value(bin.preload, v).map_or(Outcome::Ignored, |on| out(Preload(on)))),
+        ["clickpreview"] => {
+            Some(switch_value(bin.click_previews, v).map_or(Outcome::Ignored, |on| out(ClickPreviews(on))))
+        }
         ["page"] => Some(match *v {
             Value::Str(ref s) => {
                 let page = match s.trim().parse::<usize>() {
@@ -1931,6 +1937,8 @@ mod tests {
         assert_eq!(go("autoeject", Value::Float(0.7)), bin(AutoEject(true)));
         assert_eq!(go("preload", Value::Trigger), bin(Preload(true)));
         assert_eq!(go("preload", Value::Str("off".into())), bin(Preload(false)));
+        assert_eq!(go("clickpreview", Value::Trigger), bin(ClickPreviews(true)));
+        assert_eq!(go("clickpreview", Value::Float(0.2)), bin(ClickPreviews(false)));
     }
 
     #[test]
