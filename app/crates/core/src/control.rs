@@ -717,6 +717,9 @@ pub fn apply(comp: &mut Composition, sel: &Selection, address: &str, v: &Value) 
         crate::mixer::command(&mut comp.mixers[i], cmd);
         return Outcome::Changed;
     }
+    if let Some(out) = layer_autopilot(comp, &refs, v) {
+        return out;
+    }
     if let Some(mut a) = action(&refs) {
         let pressed = v.pressed();
         if let Action::ConnectClip { on, .. } | Action::Tempo(TempoCmd::Pull(on) | TempoCmd::Push(on)) = &mut a {
@@ -736,6 +739,43 @@ pub fn apply(comp: &mut Composition, sel: &Selection, address: &str, v: &Value) 
         Some(false) => Outcome::Ignored,
         None => Outcome::Unknown,
     }
+}
+
+/// A layer's Autopilot buttons: `…/layers/{l}/autopilot/previous` (`prev`),
+/// `off`, `next` and `random` pick that way on a press; `onbeat` switches
+/// changing on the beat (made when the layer has no such setting yet).
+/// `…/autopilot/target` stays the plain parameter.
+fn layer_autopilot(comp: &mut Composition, refs: &[&str], v: &Value) -> Option<Outcome> {
+    use crate::autopilot::Step;
+    let ["layers", l, "autopilot", cmd] = refs else {
+        return None;
+    };
+    let step = match *cmd {
+        "previous" | "prev" => Some(Some(Step::Previous)),
+        "off" => Some(None),
+        "next" => Some(Some(Step::Next)),
+        "random" => Some(Some(Step::Random)),
+        "onbeat" => None,
+        _ => return None,
+    };
+    let ids = &mut comp.ids;
+    let Some(layer) = index(l).and_then(|l| comp.layers.get_mut(l)) else {
+        return Some(Outcome::Unknown);
+    };
+    Some(match step {
+        Some(step) if v.pressed() && layer.autopilot_step() != step => {
+            layer.set_autopilot(ids, step);
+            Outcome::Changed
+        }
+        Some(_) => Outcome::Ignored,
+        None => match switch_value(layer.autopilot_on_beat(), v) {
+            Some(on) if on != layer.autopilot_on_beat() => {
+                layer.set_autopilot_on_beat(ids, on);
+                Outcome::Changed
+            }
+            _ => Outcome::Ignored,
+        },
+    })
 }
 
 /// `f` on the range parameter at `address` as a [`crate::RangeParam`]
@@ -1786,6 +1826,41 @@ mod tests {
             Outcome::Changed
         );
         assert_eq!(c.signals.value_of(id), Some(0.5));
+    }
+
+    #[test]
+    fn layer_autopilot_buttons() {
+        use crate::autopilot::Step;
+        let mut c = Composition::new("T", 2, 1);
+        let go = |c: &mut Composition, end: &str, v: Value| {
+            apply(c, &sel(), &format!("/composition/layers/2/autopilot/{end}"), &v)
+        };
+        assert_eq!(go(&mut c, "next", Value::Trigger), Outcome::Changed);
+        assert_eq!(c.layers[1].autopilot_step(), Some(Step::Next));
+        assert_eq!(go(&mut c, "next", Value::Bool(false)), Outcome::Ignored, "a release");
+        assert_eq!(go(&mut c, "next", Value::Trigger), Outcome::Ignored, "already on");
+        go(&mut c, "prev", Value::Float(1.0));
+        assert_eq!(c.layers[1].autopilot_step(), Some(Step::Previous));
+        go(&mut c, "random", Value::Trigger);
+        assert_eq!(c.layers[1].autopilot_step(), Some(Step::Random));
+        go(&mut c, "off", Value::Trigger);
+        assert_eq!(c.layers[1].autopilot_step(), None);
+        assert!(!c.layers[1].autopilot_on_beat());
+        assert_eq!(go(&mut c, "onbeat", Value::Bool(true)), Outcome::Changed);
+        assert!(c.layers[1].autopilot_on_beat());
+        go(&mut c, "onbeat", Value::Trigger);
+        assert!(!c.layers[1].autopilot_on_beat(), "a press flips it");
+        assert_eq!(go(&mut c, "sideways", Value::Trigger), Outcome::Unknown);
+        assert_eq!(
+            apply(&mut c, &sel(), "/composition/layers/9/autopilot/next", &Value::Trigger),
+            Outcome::Unknown
+        );
+        // The setting itself is still a plain parameter.
+        assert_eq!(
+            read(&mut c, &sel(), "/composition/layers/2/autopilot/target"),
+            Some(Value::Int(1)),
+            "Off"
+        );
     }
 
     fn sel() -> Selection {

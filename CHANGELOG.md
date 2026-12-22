@@ -32,6 +32,7 @@ What changed in each LAVMFX release. Downloads are on the
 
 ### Fixed
 
+- The Layer panel's Autopilot buttons (◀ Prev, Off, Next ▶, Random, On beat) could not be linked to a signal or a control panel control, nor learnt. Each now can, and has its own address: `/composition/layers/N/autopilot/previous`, `off`, `next`, `random` (a press picks it) and `onbeat` (on / off).
 - Linux: a display plugged in while the app runs now shows up in the Output menu and Advanced Output within about 2 s, and output windows can go full screen on it. Before, it needed a restart.
 - Right-click › Unlink and Remove all inputs did nothing on lists (a Media
   Bin's layer, other drop-downs) that a signal drives.
