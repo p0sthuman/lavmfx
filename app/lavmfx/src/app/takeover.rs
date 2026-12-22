@@ -86,7 +86,7 @@ impl LavmfxApp {
         }
         self.start_learn(LearnKind::Midi);
         if let Some(l) = &mut self.learn {
-            l.target = Some(address.into());
+            l.pick(address);
         }
     }
 

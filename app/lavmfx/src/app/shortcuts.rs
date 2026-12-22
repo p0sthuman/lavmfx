@@ -193,10 +193,33 @@ pub enum LearnTarget {
     Mark(Id, usize),
 }
 
+impl Learn {
+    /// `target` from the clicked control and the Selected layer choice.
+    fn retarget(&mut self) {
+        self.target = self.picked.as_ref().map(|a| {
+            self.any_layer
+                .then(|| control::on_selected_layer(a))
+                .flatten()
+                .unwrap_or_else(|| a.clone())
+        });
+    }
+
+    /// Select the control at `address` (as a click on it does).
+    pub fn pick(&mut self, address: &str) {
+        self.picked = Some(address.to_owned());
+        self.retarget();
+    }
+}
+
 pub struct Learn {
     pub kind: LearnKind,
-    /// Selected target: its address.
+    /// Selected target: the address its shortcuts are saved under.
     pub target: Option<String>,
+    /// The control clicked (`target` is its selected-layer form while
+    /// `any_layer` is on).
+    picked: Option<String>,
+    /// Map a layer's controls for whichever layer is selected.
+    any_layer: bool,
     /// Targets drawn last frame (screen rect, address).
     rects: Vec<(egui::Rect, String)>,
     /// Param id → address, refreshed while learning.
@@ -837,6 +860,8 @@ impl LavmfxApp {
         self.learn = Some(Learn {
             kind,
             target: None,
+            picked: None,
+            any_layer: self.learn_any_layer,
             rects: Vec::new(),
             addresses: HashMap::new(),
             addresses_at: None,
@@ -881,12 +906,13 @@ impl LavmfxApp {
         let Some(l) = &mut self.learn else { return };
         if let Some(p) = l.clicked.take() {
             // Smallest rect under the click (a param row inside a section…).
-            l.target = l
+            l.picked = l
                 .rects
                 .iter()
                 .filter(|(r, _)| r.contains(p))
                 .min_by(|a, b| a.0.area().total_cmp(&b.0.area()))
                 .map(|(_, a)| a.clone());
+            l.retarget();
         }
         if ctx.egui_wants_keyboard_input() {
             return;
@@ -1003,8 +1029,12 @@ impl LavmfxApp {
             if l.window.is_some_and(|w| w.contains(r.center())) {
                 continue;
             }
-            let sel = l.target.as_deref() == Some(a.as_str());
-            let mapped = labels.get(a.as_str());
+            let sel = l.picked.as_deref() == Some(a.as_str());
+            // Mapped for this layer, or (while Selected layer is on) for any.
+            let any = l.any_layer.then(|| control::on_selected_layer(a)).flatten();
+            let mapped = labels
+                .get(a.as_str())
+                .or_else(|| any.as_deref().and_then(|x| labels.get(x)));
             let fill = if sel {
                 pal.pending.gamma_multiply(0.45)
             } else if mapped.is_some() {
@@ -1036,6 +1066,7 @@ impl LavmfxApp {
         let Some(l) = &self.learn else { return };
         let kind = l.kind;
         let target = l.target.clone();
+        let mut any_layer = l.any_layer;
         let (title, what) = match kind {
             LearnKind::Keyboard => ("Edit Keyboard Shortcuts", "press a key"),
             LearnKind::Midi => ("Edit MIDI Shortcuts", "move / press a MIDI control"),
@@ -1058,6 +1089,10 @@ impl LavmfxApp {
             .show(ctx, |ui| {
                 ui.set_width(300.0);
                 let pal = theme::pal(ui);
+                ui.checkbox(&mut any_layer, "Selected layer").on_hover_text(
+                    "Map a layer's controls (Autopilot, dashboard, opacity…) for whichever layer is selected, \
+                     so one set of controller buttons works on every layer. Clip slots stay where they are.",
+                );
                 match &target {
                     None => {
                         ui.label("Click a highlighted control.");
@@ -1233,7 +1268,12 @@ impl LavmfxApp {
             });
         if let Some(l) = &mut self.learn {
             l.window = shown.map(|r| r.response.rect);
+            if l.any_layer != any_layer {
+                l.any_layer = any_layer;
+                l.retarget();
+            }
         }
+        self.learn_any_layer = any_layer;
         if let Some(t) = set_all {
             self.shortcuts.takeover = t;
             self.save_shortcuts();
