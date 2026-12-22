@@ -6344,6 +6344,7 @@ impl eframe::App for LavmfxApp {
         self.apply_nudge();
         self.signal_drop(&ctx);
         self.loop_parameter_request(&ctx);
+        self.calc_request(&ctx);
         self.send_request(&ctx);
         self.signal_link_edits(&ctx);
         self.colour_seq_request(&ctx);
