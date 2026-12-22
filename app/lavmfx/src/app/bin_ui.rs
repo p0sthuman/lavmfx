@@ -43,6 +43,10 @@ pub struct BinView {
     selected: Vec<Id>,
     /// Where a Shift-click range starts.
     anchor: Option<Id>,
+    /// A box selection being dragged on the free space: where it started
+    /// (from the top-left of the scrolled clips, so it scrolls with them)
+    /// and the clips selected before (kept with Ctrl / Shift).
+    marquee: Option<(egui::Vec2, Vec<Id>)>,
 }
 
 impl Default for BinView {
@@ -56,6 +60,7 @@ impl Default for BinView {
             page_rename: None,
             selected: Vec::new(),
             anchor: None,
+            marquee: None,
         }
     }
 }
@@ -246,6 +251,20 @@ fn page_items(ui: &mut egui::Ui, acts: &mut Vec<Act>, gap: Option<usize>, has_ga
         acts.push(Act::CloseAllGaps);
         ui.close();
     }
+}
+
+/// The clips a box selection `rect` touches (gaps left out), after the ones
+/// in `base`: `tiles` are the shown tiles' rectangles with their indices on
+/// `page`.
+fn boxed_clips(base: &[Id], page: &lavmfx_core::bin::BinPage, tiles: &[(Rect, usize)], rect: Rect) -> Vec<Id> {
+    let mut sel = base.to_vec();
+    for &(r, i) in tiles {
+        let Some(clip) = page.clips.get(i) else { continue };
+        if !clip.is_empty() && r.intersects(rect) && !sel.contains(&clip.id) {
+            sel.push(clip.id);
+        }
+    }
+    sel
 }
 
 /// A change to a bin view's clip selection, from a click or a menu.
@@ -730,14 +749,18 @@ impl LavmfxApp {
         let has_gaps = page.clips.iter().any(lavmfx_core::Clip::is_empty);
         let mut sels: Vec<Sel> = Vec::new();
         // The empty space between and after the tiles: a click there selects
-        // nothing, a right-click opens the page menu.
-        let bg = ui.interact(area, ui.scope_id().with(("bin-area", n)), Sense::click());
+        // nothing, a drag draws a box that selects, a right-click opens the
+        // page menu.
+        let bg = ui.interact(area, ui.scope_id().with(("bin-area", n)), Sense::click_and_drag());
+        // Top-left of the scrolled clips: a box selection is kept from it.
+        let mut origin = area.min;
         // In learn mode the free space maps a fader to the slots (`…/clip`).
         learn_target(ui, area, LearnTarget::Address(format!("{}/clip", bin_address(n))));
         egui::ScrollArea::vertical()
             .id_salt(("bin-scroll", n))
             .auto_shrink([false, false])
             .show(ui, |ui| {
+                origin = ui.max_rect().min;
                 let draw_clip = |ui: &mut egui::Ui, rect: Rect, i: usize, thumbs: &mut crate::thumbs::Thumbs| {
                     let clip = &page.clips[i];
                     let r = ui.interact(rect, ui.scope_id().with(("bin-clip", clip.id)), Sense::click_and_drag());
@@ -1019,6 +1042,17 @@ impl LavmfxApp {
         if bg.clicked() {
             sels.push(Sel::None);
         }
+        if bg.drag_started()
+            && let Some(start) = ctx.input(|i| i.pointer.press_origin())
+        {
+            let base = if mods.command || mods.shift {
+                view.selected.clone()
+            } else {
+                Vec::new()
+            };
+            view.marquee = Some((start - origin, base));
+        }
+        let boxed = Self::bin_marquee(ui, area, origin, view, page, &tile_rects);
         bg.context_menu(|ui| {
             select_items(ui, &mut sels);
             if ui
@@ -1095,7 +1129,7 @@ impl LavmfxApp {
                 }
             }
         }
-        let picked_now = !sels.is_empty();
+        let picked_now = !sels.is_empty() || boxed;
         for sel in sels {
             match sel {
                 Sel::Only(id) => {
@@ -1127,6 +1161,59 @@ impl LavmfxApp {
         }
     }
 
+    /// While a box selection is dragged on a bin's free space: the box, and
+    /// every clip it touches selected (added to the ones selected before when
+    /// Ctrl / Shift was held at the start). Whether it changed the selection.
+    fn bin_marquee(
+        ui: &egui::Ui,
+        area: Rect,
+        origin: egui::Pos2,
+        view: &mut BinView,
+        page: &lavmfx_core::bin::BinPage,
+        tiles: &[(Rect, usize)],
+    ) -> bool {
+        let Some((start, base)) = &view.marquee else {
+            return false;
+        };
+        let (pos, down) = ui.input(|i| (i.pointer.latest_pos(), i.pointer.primary_down()));
+        let Some(pos) = pos.filter(|_| down) else {
+            view.marquee = None;
+            return false;
+        };
+        let rect = Rect::from_two_pos(origin + *start, pos);
+        view.selected = boxed_clips(base, page, tiles, rect);
+        let accent = theme::pal(ui).accent;
+        let painter = ui.painter_at(area).with_layer_id(egui::LayerId::new(
+            egui::Order::Foreground,
+            ui.scope_id().with("bin-marquee"),
+        ));
+        let shown = rect.intersect(area);
+        painter.rect_filled(shown, 0.0, accent.gamma_multiply(0.12));
+        painter.rect_stroke(shown, 0.0, egui::Stroke::new(1.0, accent), egui::StrokeKind::Inside);
+        ui.ctx().request_repaint();
+        true
+    }
+
+    /// Take the clips `ids` out of bin `bin`, leaving empty slots, so the
+    /// other clips keep their places (and their control addresses).
+    pub(super) fn remove_bin_clips(&mut self, bin: Id, ids: &[Id]) {
+        let c = &mut self.comp;
+        let Some(b) = c.bins.iter_mut().find(|b| b.id == bin) else {
+            return;
+        };
+        let mut n = 0;
+        for page in 0..b.pages.len() {
+            n += b.remove_leaving_gaps(&mut c.ids, page, ids);
+        }
+        self.bin_keys = None;
+        if self.selected_bin_clip.is_some_and(|id| ids.contains(&id)) {
+            self.selected_bin_clip = None;
+        }
+        if n > 0 {
+            self.status = format!("{n} clip(s) removed; their slots stay empty (Close All Gaps closes them up)");
+        }
+    }
+
     /// Bin `bin`'s clips `ids`, in page order.
     fn bin_clips_of(&self, bin: Id, ids: &[Id]) -> Vec<lavmfx_core::Clip> {
         let Some(b) = self.comp.bin(bin) else { return Vec::new() };
@@ -1139,7 +1226,7 @@ impl LavmfxApp {
     pub(super) fn copy_bin_clips(&mut self, ctx: &egui::Context, bin: Id, ids: &[Id], cut: bool) {
         let clips = self.bin_clips_of(bin, ids);
         if !self.clipboard.copy_row(&clips) {
-            self.status = "Nothing to copy: select clips in the Media Bin (Ctrl / Shift + click)".into();
+            self.status = "Nothing to copy: select clips in the Media Bin (Ctrl / Shift + click, or drag a box)".into();
             return;
         }
         let text = self.clipboard.paths_text();
@@ -1691,3 +1778,55 @@ impl LavmfxApp {
 
 /// Per-panel views by tab index.
 pub type BinViews = HashMap<usize, BinView>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lavmfx_core::model::{FrameRate, VideoFileInfo};
+    use lavmfx_core::{Clip, Composition};
+
+    fn file_clip(c: &mut Composition, name: &str) -> Clip {
+        let mut clip = Clip::empty(&mut c.ids);
+        let info = VideoFileInfo {
+            path: format!("/m/{name}.mov"),
+            exists: true,
+            duration: String::new(),
+            duration_ms: 1000.0,
+            framerate: FrameRate { num: 30, denom: 1 },
+            width: 1,
+            height: 1,
+        };
+        clip.load_video(&mut c.ids, name, info);
+        clip
+    }
+
+    #[test]
+    fn a_box_selects_the_clips_it_touches_but_not_gaps() {
+        let mut c = Composition::new("Test", 1, 1);
+        let mut page = lavmfx_core::bin::BinPage::new(&mut c.ids, "Page 1");
+        page.clips = vec![
+            file_clip(&mut c, "a"),
+            Clip::empty(&mut c.ids),
+            file_clip(&mut c, "c"),
+            file_clip(&mut c, "d"),
+        ];
+        let ids: Vec<Id> = page.clips.iter().map(|c| c.id).collect();
+        // Four 10×10 tiles in a row.
+        let tiles: Vec<(Rect, usize)> = (0..4)
+            .map(|i| (Rect::from_min_size(pos2(i as f32 * 10.0, 0.0), vec2(10.0, 10.0)), i))
+            .collect();
+        let rect = Rect::from_two_pos(pos2(5.0, 5.0), pos2(25.0, 6.0));
+        assert_eq!(
+            boxed_clips(&[], &page, &tiles, rect),
+            vec![ids[0], ids[2]],
+            "the gap is left out"
+        );
+        // Ctrl / Shift: added to what was selected, without doubles.
+        assert_eq!(
+            boxed_clips(&[ids[3], ids[0]], &page, &tiles, rect),
+            vec![ids[3], ids[0], ids[2]]
+        );
+        let none = Rect::from_two_pos(pos2(0.0, 20.0), pos2(40.0, 30.0));
+        assert!(boxed_clips(&[], &page, &tiles, none).is_empty());
+    }
+}

@@ -5986,7 +5986,12 @@ impl LavmfxApp {
         }
         self.clipboard_shortcuts(ctx);
         self.structure_shortcuts(ctx);
-        if !self.selection.is_empty() && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Delete)) {
+        // Delete acts where clips were selected last: a Media Bin, else the grid.
+        if let Some((bin, ids)) = self.bin_keys.clone() {
+            if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Delete)) {
+                self.remove_bin_clips(bin, &ids);
+            }
+        } else if !self.selection.is_empty() && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Delete)) {
             self.eject_selection();
         }
         let redo = ctx.input_mut(|i| {
