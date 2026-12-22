@@ -505,6 +505,25 @@ impl RangeParam {
         gone
     }
 
+    /// Put signal `to` in the place of bound input `from`, with its settings
+    /// (range, curve, smoothing, on / off). The value doesn't move in
+    /// between. False if `from` isn't bound or `to` is.
+    pub fn replace_input(&mut self, from: crate::Id, to: crate::Id) -> bool {
+        let Some(inp) = self.inputs.as_mut() else { return false };
+        if inp.bindings.iter().any(|b| b.signal == to) {
+            return false;
+        }
+        let Some(b) = inp.bindings.iter_mut().find(|b| b.signal == from) else {
+            return false;
+        };
+        // In place: Last Changed keeps pointing at it, Combine stays.
+        let mut fresh = crate::signal::inputs::Binding::new(to);
+        fresh.transform = b.transform.clone();
+        fresh.enabled = b.enabled;
+        *b = fresh;
+        true
+    }
+
     /// Remove input `k` (by place in the list), like [`Self::unbind_input`].
     pub fn remove_input_at(&mut self, k: usize) -> bool {
         let id = self.inputs.as_ref().and_then(|i| i.bindings.get(k)).map(|b| b.signal);

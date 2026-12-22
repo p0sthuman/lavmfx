@@ -568,6 +568,16 @@ pub fn color_rows(ui: &mut egui::Ui, p: &mut lavmfx_core::param::ColorParam) {
 #[derive(Debug, Clone, Copy, Default)]
 struct LoopRequest(Id);
 
+/// Asked from a parameter's cogwheel: put a Math signal between bound input
+/// `.1` and parameter `.0` (done by the app after the panels,
+/// [`LavmfxApp::calc_request`]).
+#[derive(Clone, Copy, Default)]
+struct CalcRequest(Id, Id);
+
+fn calc_request_id() -> egui::Id {
+    egui::Id::unique("lavmfx-calc-input")
+}
+
 fn loop_request_id() -> egui::Id {
     egui::Id::unique("lavmfx-loop-parameter")
 }
@@ -630,8 +640,45 @@ pub fn inputs_menu(ui: &mut egui::Ui, p: &mut lavmfx_core::RangeParam) {
             }
         }
     });
+    let pid = p.id;
     if let Some(inp) = p.inputs.as_mut().filter(|i| !i.bindings.is_empty()) {
-        ui.menu_button(format!("Combine: {}", inp.combine.name()), |ui| {
+        // A calculation on the input: a Math signal between it and the parameter.
+        let bound: Vec<(Id, String)> = inp
+            .bindings
+            .iter()
+            .map(|b| {
+                (
+                    b.signal,
+                    list.iter()
+                        .find(|s| s.id == b.signal)
+                        .map_or("?".into(), |s| s.name.clone()),
+                )
+            })
+            .collect();
+        const CALC_HOVER: &str = "A Math signal that starts with the input (add, multiply, divide, smooth… step by step, \
+             in the Signal Editor); the parameter follows it instead";
+        let mut calc = None;
+        if let [(id, _)] = bound.as_slice() {
+            if ui.button("    Calculate…").on_hover_text(CALC_HOVER).clicked() {
+                calc = Some(*id);
+            }
+        } else {
+            ui.menu_button("    Calculate with", |ui| {
+                for (id, name) in &bound {
+                    if ui.button(name).on_hover_text(CALC_HOVER).clicked() {
+                        calc = Some(*id);
+                        ui.close();
+                    }
+                }
+            })
+            .response
+            .on_hover_text(CALC_HOVER);
+        }
+        if let Some(from) = calc {
+            ui.data_mut(|d| d.insert_temp(calc_request_id(), CalcRequest(pid, from)));
+            ui.close();
+        }
+        ui.menu_button(format!("    Mix inputs: {}", inp.combine.name()), |ui| {
             for (c, name) in Combine::ALL {
                 let label = if c == inp.combine {
                     format!("●  {name}")
@@ -658,7 +705,8 @@ pub fn inputs_menu(ui: &mut egui::Ui, p: &mut lavmfx_core::RangeParam) {
 fn combine_hover(c: Combine) -> &'static str {
     match c {
         Combine::LastChanged => {
-            "Whatever moved last sets the value: a signal, or your own move (slider, MIDI, OSC, cue)"
+            "How the inputs mix with your own value (to calculate with an input, use Calculate…). \
+             Last Changed: whatever moved last sets the value: a signal, or your own move (slider, MIDI, OSC, cue)"
         }
         Combine::Add => "Your value plus each signal's share of the range",
         Combine::Multiply => "Your value scaled by each signal (0..1 of the range)",
@@ -1752,6 +1800,31 @@ impl LavmfxApp {
     /// After the panels: a parameter's "Loop this parameter" makes a
     /// looper recording it, binds the parameter to the looper and shows it
     /// in the Signal Editor.
+    /// A cogwheel's Calculate…: a Math signal starting with the bound input
+    /// takes its place on the parameter (same range, curve, smoothing), and
+    /// the Signal Editor shows it.
+    pub(super) fn calc_request(&mut self, ctx: &egui::Context) {
+        let Some(CalcRequest(pid, from)) = ctx.data_mut(|d| d.remove_temp::<CalcRequest>(calc_request_id())) else {
+            return;
+        };
+        let Some(address) = lavmfx_core::control::param_addresses(&self.comp).remove(&pid) else {
+            self.status = "This parameter has no control address, so it can't get a calculation".into();
+            return;
+        };
+        let kind = NodeKind::Math(Box::new(Math::of(Operand::Signal(from))));
+        let math = self.comp.signals.add(&mut self.comp.ids, kind);
+        let sel = self.control_selection();
+        let moved = lavmfx_core::control::with_range(&mut self.comp, &sel, &address, |p| {
+            let ok = p.replace_input(from, math);
+            (ok, ok)
+        });
+        if moved != Some(true) {
+            self.status = format!("Can't put a calculation on {address}");
+        }
+        self.selected_signal = Some(math);
+        self.edit_dock(super::dock::open_signal_editor);
+    }
+
     pub(super) fn loop_parameter_request(&mut self, ctx: &egui::Context) {
         let Some(LoopRequest(pid)) = ctx.data_mut(|d| d.remove_temp::<LoopRequest>(loop_request_id())) else {
             return;

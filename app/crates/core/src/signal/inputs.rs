@@ -1019,4 +1019,32 @@ mod tests {
             assert_eq!(r.p.value, 50.0, "drive first: {drive_first}");
         }
     }
+
+    /// Calculate…: another signal (a Math signal) takes an input's place,
+    /// with its settings; nothing jumps.
+    #[test]
+    fn an_input_is_replaced_in_place() {
+        let mut r = Rig::new();
+        r.set(r.a, 0.2);
+        r.set(r.b, 0.2);
+        let (a, b) = (r.a, r.b);
+        r.inputs().bind(a);
+        r.inputs().bindings[0].transform.invert = true;
+        assert_eq!(r.frame(0.016), 80.0);
+        assert!(r.p.replace_input(a, b));
+        assert_eq!(r.p.value, 80.0, "no jump");
+        assert_eq!(r.p.inputs.as_ref().unwrap().bindings[0].signal, b);
+        assert!(
+            r.p.inputs.as_ref().unwrap().bindings[0].transform.invert,
+            "settings kept"
+        );
+        assert_eq!(r.frame(0.016), 80.0, "b through the same settings");
+        r.set(b, 0.6);
+        assert_eq!(r.frame(0.016), 40.0);
+        assert!(!r.p.replace_input(a, b), "a isn't bound any more");
+        assert!(!r.p.replace_input(b, b), "b is bound already");
+        // The own value from before the inputs is still the one that comes back.
+        r.p.remove_inputs();
+        assert_eq!(r.p.value, 50.0);
+    }
 }
