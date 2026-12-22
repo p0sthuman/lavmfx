@@ -126,6 +126,9 @@ pub struct LavmfxApp {
     selected_group: Option<usize>,
     /// Slot to scroll into view on the next grid pass (layer select → its playing clip).
     reveal: Option<(usize, usize)>,
+    /// The selected layer and the clip playing (or opening) on it last frame:
+    /// when that clip changes, the selection follows it.
+    followed: (Option<usize>, Option<lavmfx_core::Id>),
     /// Dock tab to bring to the front after this frame's panels.
     focus_tab: Option<dock::Tab>,
     /// The signal the Signal Editor shows (picked in the Signals list).
@@ -477,6 +480,7 @@ impl LavmfxApp {
             native_bc,
             dock: dock::preset("Default"),
             dock_later: Vec::new(),
+            followed: (None, None),
             dock_drawing: false,
             view: dock::ViewOptions::default(),
             prefs,
@@ -2247,6 +2251,28 @@ impl LavmfxApp {
             self.selected_clip = Some((li, s.col));
             self.selection = BTreeSet::from([(li, s.col)]);
             self.reveal = Some((li, s.col));
+        }
+    }
+
+    /// A new clip plays on the selected layer (autopilot, its arrows, a
+    /// column, MIDI…): it becomes the selected clip, the grid scrolls to it
+    /// (a Media Bin clip: the bin shows it) and the Clip panel shows it, as
+    /// when the layer is picked. Picking another layer does that itself; a
+    /// selection of several clips (Ctrl / Shift) stays.
+    fn follow_active_clip(&mut self) {
+        let li = self.selected_layer;
+        let active = li.and_then(|l| {
+            let opening = self.opening.get(l).and_then(Option::as_ref).map(|o| o.slot.clip);
+            opening.or_else(|| self.playing.get(l).and_then(Option::as_ref).map(|p| p.slot.clip))
+        });
+        let before = std::mem::replace(&mut self.followed, (li, active));
+        if let Some(l) = li
+            && before.0 == li
+            && active.is_some()
+            && before.1 != active
+            && self.selection.len() <= 1
+        {
+            self.pick_layer(l);
         }
     }
 
@@ -6075,6 +6101,7 @@ impl eframe::App for LavmfxApp {
         self.tick_playback();
         self.tick_cue_seek();
         self.tick_autopilot();
+        self.follow_active_clip();
         prof::mark("playback");
         self.tick_audio();
         self.tick_preview(self.last_dt);

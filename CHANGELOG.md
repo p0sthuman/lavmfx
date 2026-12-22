@@ -13,6 +13,9 @@ What changed in each LAVMFX release. Downloads are on the
 - The Layer panel shows the layer's video Opacity again (the grid's V fader).
 - The Editor button in the Signals list, and other buttons that open a panel
   from inside a panel (Senders, Mixer, OSC Query…), work again.
+- When another clip starts on the selected layer (autopilot, its arrows, a
+  column, MIDI), the grid selects it and scrolls to it, as the Clip panel and
+  the Media Bin do.
 
 ## 0.4.0 (pre-release)
 
