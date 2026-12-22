@@ -43,6 +43,9 @@ pub struct BinView {
     selected: Vec<Id>,
     /// Where a Shift-click range starts.
     anchor: Option<Id>,
+    /// The clip the arrow keys move from: the last one clicked or picked
+    /// (with Shift it moves while the anchor stays).
+    cursor: Option<Id>,
     /// A box selection being dragged on the free space: where it started
     /// (from the top-left of the scrolled clips, so it scrolls with them)
     /// and the clips selected before (kept with Ctrl / Shift).
@@ -62,7 +65,8 @@ pub struct BinNav {
     at: Option<Id>,
     /// A clip picked with the keys: the panel selects it (and shows it) at
     /// its next draw.
-    pick: Option<Id>,
+    /// With Shift: the selection runs from the anchor to it.
+    pick: Option<(Id, bool)>,
 }
 
 /// Which way an arrow key moves.
@@ -109,6 +113,7 @@ impl Default for BinView {
             page_rename: None,
             selected: Vec::new(),
             anchor: None,
+            cursor: None,
             marquee: None,
             reveal: None,
         }
@@ -1229,8 +1234,10 @@ impl LavmfxApp {
             .as_mut()
             .filter(|nav| nav.bin == bin_id)
             .and_then(|nav| nav.pick.take());
-        if let Some(id) = key_pick {
-            sels.push(Sel::Only(id));
+        match key_pick {
+            Some((id, true)) => sels.push(Sel::Range(id)),
+            Some((id, false)) => sels.push(Sel::Only(id)),
+            None => {}
         }
         let picked_now = !sels.is_empty() || boxed;
         for sel in sels {
@@ -1238,6 +1245,7 @@ impl LavmfxApp {
                 Sel::Only(id) => {
                     view.selected = vec![id];
                     view.anchor = Some(id);
+                    view.cursor = Some(id);
                 }
                 Sel::Toggle(id) => {
                     if let Some(k) = view.selected.iter().position(|s| *s == id) {
@@ -1246,8 +1254,10 @@ impl LavmfxApp {
                         view.selected.push(id);
                     }
                     view.anchor = Some(id);
+                    view.cursor = Some(id);
                 }
                 Sel::Range(id) => {
+                    view.cursor = Some(id);
                     let at = |x: Id| filled.iter().position(|f| *f == x);
                     if let Some(b) = at(id) {
                         let a = view.anchor.and_then(at).unwrap_or(b);
@@ -1262,7 +1272,7 @@ impl LavmfxApp {
             // Copy / cut / paste keys act where clips were selected last.
             self.bin_keys = (!view.selected.is_empty()).then(|| (bin_id, view.selected.clone()));
         }
-        view.reveal = key_pick;
+        view.reveal = key_pick.map(|(id, _)| id);
         // For the arrow keys: the bin that has the keys, as drawn.
         if self.bin_keys.as_ref().is_some_and(|(b, _)| *b == bin_id) {
             let top = tile_rects.first().map(|(r, _)| r.top());
@@ -1275,7 +1285,7 @@ impl LavmfxApp {
                 .iter()
                 .map(|&(_, i)| page.clips.get(i).filter(|c| !c.is_empty()).map(|c| c.id))
                 .collect();
-            let at = view.anchor.filter(|a| view.selected.contains(a));
+            let at = view.cursor.or(view.anchor).filter(|a| view.selected.contains(a));
             self.bin_nav = Some(BinNav {
                 bin: bin_id,
                 order,
@@ -1287,9 +1297,10 @@ impl LavmfxApp {
     }
 
     /// Arrow keys move the pick in the Media Bin that had clips selected
-    /// last; Enter plays the picked clip and Alt+Enter previews it (the
-    /// other way round when the bin's click previews). Call only when no
-    /// text field has focus.
+    /// last (Shift: selecting from the anchor), and the grid's arrow keys
+    /// stay quiet meanwhile; Enter plays the picked clip and Alt+Enter
+    /// previews it (the other way round when the bin's click previews).
+    /// Call only when no text field has focus.
     pub(super) fn bin_key_nav(&mut self, ctx: &egui::Context) {
         let Some(nav) = self.bin_nav.as_mut() else { return };
         if !self.bin_keys.as_ref().is_some_and(|(b, _)| *b == nav.bin) {
@@ -1308,25 +1319,36 @@ impl LavmfxApp {
                 else {
                     return true;
                 };
-                if modifiers.command || modifiers.shift {
+                // Ctrl+Shift+arrows switch decks, wherever you are.
+                if modifiers.command && modifiers.shift {
                     return true;
                 }
-                match key {
-                    egui::Key::Enter => enter = Some(modifiers.alt),
-                    egui::Key::ArrowLeft if !modifiers.alt => step = Some(Step::Left),
-                    egui::Key::ArrowRight if !modifiers.alt => step = Some(Step::Right),
-                    egui::Key::ArrowUp if !modifiers.alt => step = Some(Step::Up),
-                    egui::Key::ArrowDown if !modifiers.alt => step = Some(Step::Down),
+                // Every other arrow is the bin's: the grid's (clips, columns)
+                // don't fire while working in a bin. Plain: move; Shift:
+                // select from the anchor; with Ctrl / Alt: nothing.
+                let plain = !modifiers.command && !modifiers.alt;
+                let dir = match key {
+                    egui::Key::Enter if !modifiers.command && !modifiers.shift => {
+                        enter = Some(modifiers.alt);
+                        return false;
+                    }
+                    egui::Key::ArrowLeft => Step::Left,
+                    egui::Key::ArrowRight => Step::Right,
+                    egui::Key::ArrowUp => Step::Up,
+                    egui::Key::ArrowDown => Step::Down,
                     _ => return true,
+                };
+                if plain {
+                    step = Some((dir, modifiers.shift));
                 }
                 false
             });
         });
-        if let Some(s) = step
+        if let Some((s, range)) = step
             && let Some(id) = nav_step(&nav.order, nav.per_row, nav.at, s)
         {
             nav.at = Some(id);
-            nav.pick = Some(id);
+            nav.pick = Some((id, range));
         }
         let (bin, at) = (nav.bin, nav.at);
         if let (Some(alt), Some(clip)) = (enter, at) {
