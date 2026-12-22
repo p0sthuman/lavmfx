@@ -307,8 +307,9 @@ Status words used below:
 - **Three ways of working** (View › Layouts), each with its own panels, View
   switches and colours: **Clip Launcher** (the clip grid first, the
   toolbar on top), **Modular** (the Media Bin first, signals, a control
-  panel and the Clock panel instead of the toolbar) and **Hybrid** (the grid
-  and the Media Bin side by side). A saved layout can keep your colours
+  panel and the Clock panel instead of the toolbar) and **Hybrid** (the Media
+  Bin in front of the grid and the timeline, two preview monitors, signals
+  and cues, the toolbar on top). A saved layout can keep your colours
   too (Save Layout As › Keep my colours with it). *new*
 - **Clock panel** (View › Panels › Clock): the toolbar's tempo controls,
   big, with the beat in the bar and where the beat comes from (Link, MIDI
