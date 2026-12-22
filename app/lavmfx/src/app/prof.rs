@@ -4,7 +4,11 @@
 //!
 //! Always on: a watchdog thread logs when the UI thread stops reaching marks
 //! for more than 2 s (a freeze), naming the last mark it passed, and logs
-//! again when it moves on.
+//! again when it moves on. And every step between two marks that takes over
+//! [`HITCH_MS`] is a hitch: logged with its name (at most once per
+//! [`HITCH_LOG_S`], with how many more there were) and counted for
+//! [`hitches`]. The wait between frames isn't a step: an idle or minimised
+//! window waits on purpose.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -55,8 +59,67 @@ pub fn start_watchdog() {
     });
 }
 
+/// A step slower than this shows as a dropped frame or more.
+pub const HITCH_MS: f64 = 50.0;
+
+/// Hitches are logged at most this often (the rest are counted).
+const HITCH_LOG_S: f32 = 5.0;
+
+/// Hitches since the app started (for the REST overview / checks).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Hitches {
+    pub count: u64,
+    /// The slowest step: its name and ms.
+    pub worst: Option<(&'static str, f64)>,
+}
+
+static HITCHES: Mutex<Hitches> = Mutex::new(Hitches { count: 0, worst: None });
+
+pub fn hitches() -> Hitches {
+    HITCHES.lock().map(|h| h.clone()).unwrap_or_default()
+}
+
+/// Hitches not logged yet, and when the last log line was.
+struct HitchLog {
+    pending: u32,
+    worst: Option<(&'static str, f64)>,
+    logged: Option<Instant>,
+}
+
+fn hitch(log: &mut HitchLog, name: &'static str, ms: f64) {
+    if let Ok(mut h) = HITCHES.lock() {
+        h.count += 1;
+        if h.worst.is_none_or(|(_, w)| ms > w) {
+            h.worst = Some((name, ms));
+        }
+    }
+    if log.worst.is_none_or(|(_, w)| ms > w) {
+        log.worst = Some((name, ms));
+    }
+    log.pending += 1;
+    flush_hitches(log);
+}
+
+fn flush_hitches(log: &mut HitchLog) {
+    if log.pending == 0 || log.logged.is_some_and(|t| t.elapsed().as_secs_f32() < HITCH_LOG_S) {
+        return;
+    }
+    if let Some((name, ms)) = log.worst.take() {
+        let more = match log.pending - 1 {
+            0 => String::new(),
+            n => format!(" ({n} more since the last report)"),
+        };
+        log::warn!("hitch: '{name}' took {ms:.0} ms{more}");
+    }
+    log.pending = 0;
+    log.logged = Some(Instant::now());
+}
+
 struct State {
     on: bool,
+    /// The previous mark (or frame start) this frame, always kept.
+    step: Option<Instant>,
+    log: HitchLog,
     last: Option<Instant>,
     frame_start: Option<Instant>,
     /// name → (total ms, max ms, count)
@@ -68,6 +131,12 @@ struct State {
 thread_local! {
     static S: RefCell<State> = RefCell::new(State {
         on: std::env::var_os("LAVMFX_PROFILE").is_some(),
+        step: None,
+        log: HitchLog {
+            pending: 0,
+            worst: None,
+            logged: None,
+        },
         last: None,
         frame_start: None,
         sections: HashMap::new(),
@@ -80,10 +149,12 @@ thread_local! {
 pub fn frame() {
     note("frame start");
     S.with_borrow_mut(|s| {
+        let now = Instant::now();
+        s.step = Some(now);
+        flush_hitches(&mut s.log);
         if !s.on {
             return;
         }
-        let now = Instant::now();
         if let Some(f) = s.frame_start {
             let ms = (now - f).as_secs_f64() * 1000.0;
             s.frames.0 += ms;
@@ -124,10 +195,16 @@ pub fn frame() {
 pub fn mark(name: &'static str) {
     note(name);
     S.with_borrow_mut(|s| {
+        let now = Instant::now();
+        if let Some(t) = s.step.replace(now) {
+            let ms = (now - t).as_secs_f64() * 1000.0;
+            if ms > HITCH_MS {
+                hitch(&mut s.log, name, ms);
+            }
+        }
         if !s.on {
             return;
         }
-        let now = Instant::now();
         if let Some(l) = s.last {
             let ms = (now - l).as_secs_f64() * 1000.0;
             let e = s.sections.entry(name).or_insert((0.0, 0.0, 0));
@@ -137,4 +214,33 @@ pub fn mark(name: &'static str) {
         }
         s.last = Some(now);
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hitches_are_counted_and_logged_sparingly() {
+        let mut log = HitchLog {
+            pending: 0,
+            worst: None,
+            logged: None,
+        };
+        let before = hitches().count;
+        hitch(&mut log, "a", 60.0);
+        assert_eq!(log.pending, 0, "the first one is logged at once");
+        assert!(log.logged.is_some());
+        hitch(&mut log, "b", 190.0);
+        hitch(&mut log, "c", 70.0);
+        assert_eq!(log.pending, 2, "the next ones wait for the next report");
+        assert_eq!(log.worst, Some(("b", 190.0)));
+        log.logged = Some(Instant::now() - std::time::Duration::from_secs(6));
+        flush_hitches(&mut log);
+        assert_eq!((log.pending, log.worst), (0, None));
+        // Other tests may count hitches too (the counter is global).
+        let h = hitches();
+        assert!(h.count >= before + 3);
+        assert!(h.worst.is_some_and(|(_, ms)| ms >= 190.0));
+    }
 }
