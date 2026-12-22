@@ -424,13 +424,13 @@ impl LavmfxApp {
                 l.map_or("no layer: select one", |l| l.1.as_str())
             };
             let label = match one {
-                Some((id, true)) => format!("Plays on {} (fixed)", name_of(id)),
-                Some((id, false)) => format!("Plays on {}", name_of(id)),
+                Some((id, true)) => format!("{} (fixed)", name_of(id)),
+                Some((id, false)) => name_of(id).to_owned(),
                 None => {
                     let on = (bin.targets.iter())
                         .filter_map(|t| ids.iter().position(|id| id == t).map(|i| (i + 1).to_string()));
                     let on: Vec<String> = on.collect();
-                    format!("Plays on layers {} ({})", on.join(", "), bin.voice.label())
+                    format!("Layers {} ({})", on.join(", "), bin.voice.label())
                 }
             };
             let addr = bin_address(n);
@@ -536,7 +536,9 @@ impl LavmfxApp {
                 }
             }
             let r = super::widgets::icon_button(ui, super::widgets::Icon::Close, false, egui::vec2(22.0, 22.0), true)
-                .on_hover_text("Stop this bin's clips on their layers (and its waiting launches)");
+                .on_hover_text(
+                    "Clear layer (stop its clip), like the grid's ×: the layer this bin plays on. Also drops this bin's waiting launches",
+                );
             link(ui, &r, "clear", Press);
             if r.clicked() {
                 acts.push(Act::Clear);
@@ -1337,7 +1339,10 @@ impl LavmfxApp {
                 }
                 Act::Layer(l, fixed) => {
                     b.use_layer(l, fixed);
-                    self.selected_layer = self.comp.layers.iter().position(|x| x.id == l);
+                    // As a click on the layer in the grid: the Clip panel shows its clip.
+                    if let Some(li) = self.comp.layers.iter().position(|x| x.id == l) {
+                        self.pick_layer(li);
+                    }
                 }
                 Act::Quantise(o) => {
                     b.set_quantise(o);

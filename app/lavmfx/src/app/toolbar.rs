@@ -23,78 +23,7 @@ fn knob_to_gain(t: f64) -> f64 {
     GAIN_MIN * (GAIN_MAX / GAIN_MIN).powf(t)
 }
 
-fn btn(ui: &mut egui::Ui, text: &str, hover: &str) -> egui::Response {
-    ui.add(egui::Button::new(RichText::new(text).strong()).min_size(vec2(36.0, H)))
-        .on_hover_text(hover)
-}
-
-/// Control address of a tempo command (`/composition/tempocontroller/…`).
-fn tempo_address(c: TempoCmd) -> String {
-    let seg = match c {
-        TempoCmd::Minus => "tempominus",
-        TempoCmd::Plus => "tempoplus",
-        TempoCmd::Halve => "tempohalve",
-        TempoCmd::Double => "tempodouble",
-        TempoCmd::Pull(_) => "tempopull",
-        TempoCmd::Push(_) => "tempopush",
-        TempoCmd::ToggleAuto => "autotempo",
-        TempoCmd::TogglePause => "pause",
-        TempoCmd::ToggleLink => "link",
-    };
-    format!("/composition/tempocontroller/{seg}")
-}
-
-/// A key, MIDI or OSC can be learnt on this toolbar button, and signals linked.
-fn learn(ui: &egui::Ui, r: &egui::Response, c: TempoCmd) {
-    super::signals_ui::button_target(ui, r, LearnTarget::Address(tempo_address(c)));
-}
-
-/// [`btn`] that runs tempo command `c`, mappable.
-fn mapped_btn(ui: &mut egui::Ui, text: &str, hover: &str, c: TempoCmd) -> egui::Response {
-    let r = btn(ui, text, hover);
-    learn(ui, &r, c);
-    r
-}
-
 impl LavmfxApp {
-    /// A tempo command from the toolbar or a control address (key, MIDI, OSC, REST).
-    pub(super) fn tempo_cmd(&mut self, c: TempoCmd) {
-        let t = &mut self.comp.tempo_controller.tempo;
-        let bpm = match c {
-            TempoCmd::Minus => t.value.round() - 1.0,
-            TempoCmd::Plus => t.value.round() + 1.0,
-            TempoCmd::Halve => t.value / 2.0,
-            TempoCmd::Double => t.value * 2.0,
-            TempoCmd::Pull(on) | TempoCmd::Push(on) => {
-                let dir = if matches!(c, TempoCmd::Pull(_)) { -1.0 } else { 1.0 };
-                if on {
-                    self.held_nudge = dir;
-                } else if self.held_nudge == dir {
-                    self.held_nudge = 0.0;
-                }
-                // Also with the toolbar hidden (it sets the nudge every frame it shows).
-                self.clock.set_nudge(self.held_nudge * self.prefs.defaults.tempo_nudge);
-                return;
-            }
-            TempoCmd::ToggleAuto => {
-                self.prefs.audio.follow_tempo = !self.prefs.audio.follow_tempo;
-                self.prefs_dirty = Some(Instant::now());
-                return;
-            }
-            TempoCmd::TogglePause => {
-                self.clock.set_paused(!self.clock.paused());
-                return;
-            }
-            TempoCmd::ToggleLink => {
-                self.prefs.ableton_link = !self.prefs.ableton_link;
-                self.prefs_dirty = Some(Instant::now());
-                return;
-            }
-        };
-        t.set(bpm);
-        self.clock.set_bpm(t.value);
-    }
-
     /// Fixed row under the menu bar (View › Toolbar).
     pub(super) fn toolbar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal_centered(|ui| {
@@ -113,161 +42,23 @@ impl LavmfxApp {
                 self.undo(true);
             }
             ui.add_space(6.0);
-            // Beat lamp: 4 squares (2×2), the current beat lit, going round
-            // clockwise (1 top-left, 2 top-right, 3 bottom-right, 4 bottom-left).
-            // Bar . beat shows on hover (the lamp is the only counter).
-            let (rect, lamp) = ui.allocate_exact_size(vec2(H, H), egui::Sense::hover());
-            let pal = theme::cur();
-            let (bar, beat) = self.clock.bar_beat();
-            let pulse = if self.clock.paused() {
-                0.0
-            } else {
-                (-(self.clock.beats().fract()) * 6.0).exp() as f32
-            };
-            let inner = rect.shrink(0.5);
-            let half = inner.size() / 2.0;
-            for i in 0..4 {
-                let (col, row) = [(0, 0), (1, 0), (1, 1), (0, 1)][i];
-                let min = inner.min + vec2(col as f32 * half.x, row as f32 * half.y);
-                let cell = egui::Rect::from_min_size(min, half).shrink(1.0);
-                let lit = !self.clock.paused() && i as i64 == beat - 1;
-                let c = if lit {
-                    // Full accent, a touch brighter at the beat's start.
-                    pal.accent.lerp_to_gamma(pal.text_strong, 0.35 * pulse)
-                } else {
-                    pal.field
-                };
-                ui.painter().rect_filled(cell, 1.5, c);
-            }
-            lamp.on_hover_text(format!("Bar {bar} . beat {beat} (4/4)"));
+            // The beat lamp is the only counter (bar . beat on hover).
+            self.beat_lamp(ui, H);
             ui.add_space(6.0);
-
-            let t = &mut self.comp.tempo_controller.tempo;
-            let mut bpm = None;
+            // The same controls as the Clock panel (`clock_ui`).
             ui.label(RichText::new("BPM").strong());
-            let mut v = t.value;
-            if ui
-                .add_sized(
-                    [64.0, H],
-                    egui::DragValue::new(&mut v)
-                        .range(20.0..=500.0)
-                        .speed(0.1)
-                        .max_decimals(2),
-                )
-                .on_hover_text("Composition tempo (drag, or click to type)")
-                .changed()
-            {
-                bpm = Some(v);
-            }
-            if let Some(b) = bpm.take() {
-                t.set(b);
-                self.clock.set_bpm(t.value);
-            }
-            // Each button has an address, so a key, MIDI or OSC can be learnt on it.
-            let mut cmd = None;
-            for (text, hover, c) in [
-                ("−", "Tempo −1 BPM", TempoCmd::Minus),
-                ("+", "Tempo +1 BPM", TempoCmd::Plus),
-            ] {
-                if mapped_btn(ui, text, hover, c).clicked() {
-                    cmd = Some(c);
-                }
-            }
-            // Nudge: slower/faster while held (Preferences › Defaults › Tempo nudge range).
-            let n = self.prefs.defaults.tempo_nudge;
-            let back = mapped_btn(ui, "<", "Nudge back: slower while held", TempoCmd::Pull(true));
-            let fwd = mapped_btn(ui, ">", "Nudge forward: faster while held", TempoCmd::Push(true));
-            let nudge = if back.is_pointer_button_down_on() {
-                -n
-            } else if fwd.is_pointer_button_down_on() {
-                n
-            } else {
-                // A key, MIDI note or OSC message holding a nudge.
-                self.held_nudge * n
-            };
-            self.clock.set_nudge(nudge);
-            for (text, hover, c) in [
-                ("/2", "Half tempo", TempoCmd::Halve),
-                ("×2", "Double tempo", TempoCmd::Double),
-            ] {
-                if mapped_btn(ui, text, hover, c).clicked() {
-                    cmd = Some(c);
-                }
-            }
-            if let Some(c) = cmd {
-                self.tempo_cmd(c);
-            }
-            let t = &mut self.comp.tempo_controller.tempo;
-            // TAP flashes on every tap (click or Space).
-            let flash = self
-                .tap_flash
-                .map_or(0.0, |t| (1.0 - t.elapsed().as_secs_f32() / 0.18).max(0.0));
-            let fill = ui
-                .visuals()
-                .widgets
-                .inactive
-                .weak_bg_fill
-                .lerp_to_gamma(pal.accent, flash);
-            let text = ui.visuals().text_color().lerp_to_gamma(pal.on_accent, flash);
-            let tap = ui
-                .add(
-                    egui::Button::new(RichText::new("TAP").strong().color(text))
-                        .fill(fill)
-                        .min_size(vec2(36.0, H)),
-                )
-                .on_hover_text("Tap in time (2+ taps set the BPM; each tap lands on a beat). Key: Space");
-            super::signals_ui::button_target(
-                ui,
-                &tap,
-                LearnTarget::Address("/composition/tempocontroller/tempotap".into()),
-            );
-            if tap.clicked() {
-                bpm = self.clock.tap();
-                self.tap_flash = Some(Instant::now());
-            }
-            if let Some(b) = bpm {
-                t.set(b);
-                self.clock.set_bpm(t.value);
-            }
-            // Follow the tempo detected on the External FFT input.
-            let detected = match self.audio.detected_tempo() {
-                Some(d) => format!("detected now: {d:.1} BPM"),
-                None if self.audio_input_off() => "no FFT input: choose one in the External FFT panel".into(),
-                None => "no steady beat detected yet".into(),
-            };
-            let before = self.prefs.audio.follow_tempo;
-            let r = widgets::toggle_box(
-                ui,
-                &mut self.prefs.audio.follow_tempo,
-                "AUTO",
-                &format!("Follow the tempo detected on the External FFT input ({detected})"),
-                vec2(40.0, H),
-            );
-            learn(ui, &r, TempoCmd::ToggleAuto);
-            if self.prefs.audio.follow_tempo != before {
-                self.prefs_dirty = Some(Instant::now());
-            }
-            let rs = btn(ui, "RESYNC", "Restart the beat at bar 1");
-            super::signals_ui::button_target(
-                ui,
-                &rs,
-                LearnTarget::Address("/composition/tempocontroller/resync".into()),
-            );
-            if rs.clicked() {
-                self.resync();
-            }
-            let mut paused = self.clock.paused();
-            let r = widgets::toggle_box(
-                ui,
-                &mut paused,
-                "PAUSE",
-                "Stop the beat clock (BPM-synced clips and animations hold)",
-                vec2(56.0, H),
-            );
-            learn(ui, &r, TempoCmd::TogglePause);
-            if paused != self.clock.paused() {
-                self.clock.set_paused(paused);
-            }
+            self.bpm_field(ui, vec2(64.0, H), None);
+            let b = vec2(36.0, H);
+            self.tempo_button(ui, "−", "Tempo −1 BPM", TempoCmd::Minus, b);
+            self.tempo_button(ui, "+", "Tempo +1 BPM", TempoCmd::Plus, b);
+            self.nudge_button(ui, -1.0, b);
+            self.nudge_button(ui, 1.0, b);
+            self.tempo_button(ui, "/2", "Half tempo", TempoCmd::Halve, b);
+            self.tempo_button(ui, "×2", "Double tempo", TempoCmd::Double, b);
+            self.tap_button(ui, b, None);
+            self.auto_toggle(ui, vec2(40.0, H));
+            self.resync_button(ui, b);
+            self.pause_toggle(ui, vec2(56.0, H));
             // Blackout = composition bypassed: the picture goes black, sound goes on.
             let mut black = self.comp.bypassed.value;
             let r = widgets::toggle_box(
@@ -281,24 +72,7 @@ impl LavmfxApp {
             if black != self.comp.bypassed.value {
                 self.comp.bypassed.value = black;
             }
-            // Ableton Link: on/off + peers.
-            let mut link = self.prefs.ableton_link;
-            let peers = self.link_peers();
-            let label = match peers {
-                Some(n) => format!("LINK {n}"),
-                None => "LINK".into(),
-            };
-            let hover = match peers {
-                Some(1) => "Ableton Link on: 1 other app in the session".to_owned(),
-                Some(n) => format!("Ableton Link on: {n} other apps in the session"),
-                None => "Ableton Link: share tempo and beat with other apps on the network".to_owned(),
-            };
-            let r = widgets::toggle_box(ui, &mut link, &label, &hover, vec2(60.0, H));
-            learn(ui, &r, TempoCmd::ToggleLink);
-            if link != self.prefs.ableton_link {
-                self.prefs.ableton_link = link;
-                self.prefs_dirty = Some(Instant::now());
-            }
+            self.link_toggle(ui, vec2(60.0, H));
             // MIDI clock in: a lamp, only with an input chosen for it.
             if let Some((on, hover)) = self.midi_clock_lamp() {
                 let pal = theme::cur();

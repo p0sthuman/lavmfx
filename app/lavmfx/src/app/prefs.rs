@@ -1261,7 +1261,7 @@ fn midi_clock_section(ui: &mut egui::Ui, d: &mut MidiDevices, (ins, outs): &(Vec
     }
 }
 
-fn parse_percent(t: &str) -> Option<f64> {
+pub(super) fn parse_percent(t: &str) -> Option<f64> {
     let n: String = t
         .chars()
         .filter(|c| c.is_ascii_digit() || matches!(c, '.' | ',' | '-'))

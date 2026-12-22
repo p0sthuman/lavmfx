@@ -52,6 +52,8 @@ pub enum Tab {
     OscQuery,
     /// Two-channel mixers between layers / groups.
     Mixer,
+    /// The beat clock: tempo, tap, bar / beat, where the beat comes from.
+    Clock,
     /// Media Bin n of the composition (by index: layouts are kept apart from
     /// compositions). Not in [`Tab::ALL`]: View › Panels lists the bins.
     Bin(u8),
@@ -114,7 +116,7 @@ impl Tab {
 }
 
 impl Tab {
-    pub const ALL: [Tab; 21] = [
+    pub const ALL: [Tab; 22] = [
         Tab::Clips,
         Tab::Monitor,
         Tab::Preview,
@@ -136,6 +138,7 @@ impl Tab {
         Tab::Senders,
         Tab::OscQuery,
         Tab::Mixer,
+        Tab::Clock,
     ];
 
     pub fn title(self) -> &'static str {
@@ -159,6 +162,7 @@ impl Tab {
             Tab::Senders => "Senders",
             Tab::OscQuery => "OSC Query",
             Tab::Mixer => "Mixer",
+            Tab::Clock => "Clock",
             Tab::SignalEditor => "Signal Editor",
             Tab::Bin(_) => "Media Bin",
             Tab::Surface(n) => match n {
@@ -253,17 +257,39 @@ impl Default for ViewOptions {
     }
 }
 
+impl ViewOptions {
+    /// Take `o`'s on / off switches; what each preview monitor shows and
+    /// the old pins stay.
+    pub fn set_switches(&mut self, o: &ViewOptions) {
+        *self = ViewOptions {
+            preview_sources: self.preview_sources,
+            layer_pins: self.layer_pins,
+            group_pins: self.group_pins,
+            ..*o
+        };
+    }
+}
+
 /// What a layout file holds.
 #[derive(Serialize, Deserialize)]
 pub struct LayoutFile {
     pub dock: DockState<Tab>,
     #[serde(default)]
     pub view: ViewOptions,
+    /// Colours to switch to with the layout (Save Layout As › Keep my
+    /// colours with it); none = the colours stay.
+    #[serde(default)]
+    pub look: Option<super::theme::Appearance>,
 }
 
-/// Built-in layouts.
+/// Built-in layouts. The first three each come with a way of working:
+/// Clip Launcher (the clip grid first, the app's own default), Modular (the
+/// Media Bin, signals and the Clock panel first, no toolbar) and Hybrid
+/// (both). The others only move panels.
 pub const PRESETS: &[&str] = &[
-    "Default",
+    "Clip Launcher",
+    "Modular",
+    "Hybrid",
     "Big Monitor",
     "Panels On Top",
     "Panels Left & Right",
@@ -281,7 +307,27 @@ pub fn columns(tabs: &[Tab]) -> DockState<Tab> {
     dock
 }
 
-/// A built-in layout (unknown names give "Default").
+/// View switches and theme a built-in layout comes with (None: unchanged).
+pub fn preset_extras(name: &str) -> (Option<ViewOptions>, Option<&'static str>) {
+    let all_on = ViewOptions::default();
+    match name {
+        "Clip Launcher" => (Some(all_on), Some("Dark")),
+        // The Clock panel stands in for the toolbar; mixers for the crossfader.
+        "Modular" => (
+            Some(ViewOptions {
+                toolbar: false,
+                crossfader: false,
+                layer_transition: false,
+                ..all_on
+            }),
+            Some("LightMustard"),
+        ),
+        "Hybrid" => (Some(all_on), Some("DarkFocus")),
+        _ => (None, None),
+    }
+}
+
+/// A built-in layout (unknown names give "Clip Launcher").
 pub fn preset(name: &str) -> DockState<Tab> {
     let mut d = preset_base(name);
     add_preview(&mut d);
@@ -397,10 +443,74 @@ fn tab_width(ui: &Ui, title: &str) -> f32 {
     galley.size().x + 16.0 + 22.0
 }
 
+/// egui_dock's add-button width (the tab-menu button at a tab bar's end).
+const TAB_MENU_W: f32 = 24.0;
+
+/// Tab-bar scroll (egui_dock's: 0 or less, tabs moved left by its size)
+/// that shows a tab `w` wide starting `x` into the tabs, in a bar `avail`
+/// wide; the same scroll if it's already in view.
+fn scroll_to_show(scroll: f32, x: f32, w: f32, avail: f32) -> f32 {
+    if x + scroll < 0.0 || w >= avail {
+        -x
+    } else if x + w + scroll > avail {
+        avail - (x + w)
+    } else {
+        scroll
+    }
+}
+
+/// Panels whose front tab changed since the last frame (picked in the tab
+/// menu, View › Panels, a button that opens a panel…) scroll their tab bar
+/// so that tab is in view. The tab bar keeps the scroll the user gave it
+/// otherwise.
+fn show_front_tabs(ui: &Ui, dock: &mut DockState<Tab>) {
+    let id = Id::unique("dock-front-tabs");
+    let before: Vec<Tab> = ui.data(|d| d.get_temp(id)).unwrap_or_default();
+    let mut now = Vec::new();
+    for (_, leaf) in dock.iter_leaves_mut() {
+        let Some(front) = leaf.tabs.get(leaf.active.0).copied() else {
+            continue;
+        };
+        now.push(front);
+        if before.contains(&front) || leaf.tab_bar_hidden {
+            continue;
+        }
+        let x: f32 = leaf.tabs[..leaf.active.0]
+            .iter()
+            .map(|t| tab_width(ui, t.title()))
+            .sum();
+        let w = tab_width(ui, front.title());
+        let scroll = scroll_to_show(leaf.scroll, x, w, leaf.rect.width() - TAB_MENU_W);
+        if scroll != leaf.scroll {
+            leaf.scroll = scroll;
+            ui.ctx().request_repaint();
+        }
+    }
+    ui.data_mut(|d| d.insert_temp(id, now));
+}
+
+/// The mouse wheel over a tab bar scrolls its tabs sideways (up / down too),
+/// and nothing else. Done here, before the dock is drawn, so a panel below
+/// doesn't also take the wheel; egui_dock limits the scroll to the tabs.
+fn wheel_on_tab_bars(ui: &Ui, dock: &mut DockState<Tab>, bar_h: f32) {
+    let (pos, delta) = ui.input(|i| (i.pointer.hover_pos(), i.smooth_scroll_delta));
+    let (Some(pos), true) = (pos, delta != egui::Vec2::ZERO) else {
+        return;
+    };
+    for (_, leaf) in dock.iter_leaves_mut() {
+        let bar = egui::Rect::from_min_size(leaf.rect.min, egui::vec2(leaf.rect.width(), bar_h));
+        if !leaf.tab_bar_hidden && bar.contains(pos) {
+            leaf.scroll = (leaf.scroll + delta.x + delta.y).min(0.0);
+            ui.ctx().input_mut(|i| i.smooth_scroll_delta = egui::Vec2::ZERO);
+            return;
+        }
+    }
+}
+
 /// A chevron on each panel's tab-menu button: bright when some tabs don't fit
 /// the bar (they're in the menu), dim when all are visible.
 fn tab_menu_chevrons(ui: &Ui, dock: &DockState<Tab>, bar_h: f32) {
-    const BUTTON: f32 = 24.0; // egui_dock's add-button width
+    const BUTTON: f32 = TAB_MENU_W;
     let pal = super::theme::pal(ui);
     for (_, leaf) in dock.iter_leaves() {
         if leaf.tabs.is_empty() || leaf.tab_bar_hidden || leaf.rect.width() < BUTTON {
@@ -455,6 +565,30 @@ fn preset_base(name: &str) -> DockState<Tab> {
     use Tab::*;
     let root = NodeIndex::root();
     match name {
+        // The Media Bin is the main area (the grid behind it); monitor top left
+        // (preview below it), layer panels and mixers beside it; the clock,
+        // audio and signals in a column down the right.
+        "Modular" => {
+            let mut d = DockState::new(vec![Monitor]);
+            let t = d.main_surface_mut();
+            let [left, right] = t.split_right(root, 0.77, vec![Clock, ExternalFft]);
+            t.split_below(right, 0.58, vec![Signals, SignalEditor, Surface(0)]);
+            let [top, _] = t.split_below(left, 0.6, vec![Bin(0), Clips]);
+            t.split_right(top, 0.38, vec![Layer, Group, Composition, Clip, Mixer]);
+            d
+        }
+        // Clip Launcher's panels, the Media Bin beside the grid and the clock
+        // and signals beside the Clip panel.
+        "Hybrid" => {
+            let mut d = DockState::new(vec![Clips]);
+            let t = d.main_surface_mut();
+            let [top, bottom] = t.split_below(root, 0.45, vec![Monitor]);
+            t.split_right(top, 0.66, vec![Bin(0)]);
+            let [_, rest] = t.split_right(bottom, 0.24, vec![Composition, Layer, Group, Mixer]);
+            let [_, right] = t.split_right(rest, 0.36, vec![Clip]);
+            t.split_right(right, 0.58, vec![Clock, Signals, SignalEditor, Surface(0)]);
+            d
+        }
         "Big Monitor" => {
             let mut d = DockState::new(vec![Clips]);
             let t = d.main_surface_mut();
@@ -662,10 +796,10 @@ fn open_near(dock: &mut DockState<Tab>, tab: Tab, near: &[Tab]) {
 pub fn toggle_tab(dock: &mut DockState<Tab>, tab: Tab) {
     if let Some(path) = dock.find_tab(&tab) {
         dock.remove_tab(path);
-    } else if tab == Tab::Smpte
+    } else if matches!(tab, Tab::Smpte | Tab::Clock)
         && let Some(p) = dock.find_tab(&Tab::ExternalFft)
     {
-        // A small readout: with the browsers (bottom right), not over the grid.
+        // Small panels: with the browsers (bottom right), not over the grid.
         dock[p.surface][p.node].append_tab(tab);
         focus_tab(dock, tab);
     } else if dock.main_surface().is_empty() {
@@ -712,10 +846,17 @@ fn file_stem(name: &str) -> String {
 /// JSON can't hold (they'd come back as `null`); they are zeroed in the copy,
 /// egui_dock recomputes them every frame anyway.
 pub fn to_json(dock: &DockState<Tab>, view: ViewOptions) -> String {
+    to_json_with(dock, view, None)
+}
+
+/// [`to_json`] with colours to switch to when the layout is loaded.
+pub fn to_json_with(dock: &DockState<Tab>, view: ViewOptions, look: Option<&super::theme::Appearance>) -> String {
     #[derive(Serialize)]
     struct Ref<'a> {
         dock: &'a DockState<Tab>,
         view: ViewOptions,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        look: Option<&'a super::theme::Appearance>,
     }
     let finite = |r: egui::Rect| if r.is_finite() { r } else { egui::Rect::ZERO };
     let mut dock = dock.clone();
@@ -727,7 +868,12 @@ pub fn to_json(dock: &DockState<Tab>, view: ViewOptions) -> String {
             leaf.viewport = finite(leaf.viewport);
         }
     }
-    serde_json::to_string_pretty(&Ref { dock: &dock, view }).unwrap_or_default()
+    serde_json::to_string_pretty(&Ref {
+        dock: &dock,
+        view,
+        look,
+    })
+    .unwrap_or_default()
 }
 
 fn read(path: &std::path::Path) -> anyhow::Result<LayoutFile> {
@@ -843,6 +989,7 @@ impl TabViewer for Viewer<'_> {
             Tab::Senders => self.app.senders_panel(ui),
             Tab::OscQuery => self.app.osc_query_panel(ui),
             Tab::Mixer => self.app.mixer_panel(ui),
+            Tab::Clock => self.app.clock_panel(ui),
             Tab::SignalEditor => self.app.signal_editor_panel(ui),
             Tab::Bin(n) => self.app.bin_panel(ui, usize::from(*n)),
             Tab::Surface(n) => self.app.surface_panel(ui, *n),
@@ -876,6 +1023,7 @@ impl TabViewer for Viewer<'_> {
             Tab::Senders => "tab: senders",
             Tab::OscQuery => "tab: osc query",
             Tab::Mixer => "tab: mixer",
+            Tab::Clock => "tab: clock",
             Tab::SignalEditor => "tab: signal editor",
             Tab::Bin(_) => "tab: bin",
             Tab::Surface(_) => "tab: control panel",
@@ -939,6 +1087,8 @@ pub fn show(app: &mut LavmfxApp, ui: &mut Ui) {
         picked: None,
     };
     let bar_h = style.tab_bar.height;
+    wheel_on_tab_bars(ui, &mut dock, bar_h);
+    show_front_tabs(ui, &mut dock);
     egui_dock::DockArea::new(&mut dock)
         .id(egui::Id::unique("lavmfx-dock"))
         .style(style)
@@ -968,13 +1118,74 @@ mod tests {
     use super::*;
 
     #[test]
+    fn working_layouts_bring_their_view_and_theme() {
+        let themes: Vec<String> = super::super::themes::builtin().into_iter().map(|t| t.name).collect();
+        for name in ["Clip Launcher", "Modular", "Hybrid"] {
+            let (view, theme) = preset_extras(name);
+            assert!(view.is_some(), "{name}");
+            assert!(
+                themes.iter().any(|t| Some(t.as_str()) == theme),
+                "{name}: {theme:?} isn't shipped"
+            );
+        }
+        assert!(!preset_extras("Modular").0.unwrap().toolbar, "the Clock panel instead");
+        assert!(is_open(&preset("Modular"), Tab::Clock));
+        assert!(is_visible(&preset("Modular"), Tab::Bin(0)));
+        assert_eq!(preset_extras("Big Monitor"), (None, None), "panels only");
+        // Unknown names (old settings) give Clip Launcher's panels.
+        assert_eq!(
+            to_json(&preset("Default"), ViewOptions::default()),
+            to_json(&preset("Clip Launcher"), ViewOptions::default())
+        );
+    }
+
+    #[test]
+    fn layout_colours_are_optional_in_the_file() {
+        let d = preset("Hybrid");
+        let plain: LayoutFile = serde_json::from_str(&to_json(&d, ViewOptions::default())).unwrap();
+        assert!(plain.look.is_none());
+        let look = super::super::theme::Appearance {
+            light: true,
+            ..Default::default()
+        };
+        let json = to_json_with(&d, ViewOptions::default(), Some(&look));
+        let back: LayoutFile = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.look, Some(look));
+        let mut v = ViewOptions::default();
+        v.preview_sources[1] = PreviewSource::Layer(2);
+        v.set_switches(&ViewOptions {
+            toolbar: false,
+            ..ViewOptions::default()
+        });
+        assert!(!v.toolbar);
+        assert_eq!(
+            v.preview_sources[1],
+            PreviewSource::Layer(2),
+            "monitors keep their pick"
+        );
+    }
+
+    #[test]
+    fn front_tab_scrolls_into_view_only_when_hidden() {
+        // Bar 100 wide; tab 40 wide at 200 → scrolled so it ends at the right edge.
+        assert_eq!(scroll_to_show(0.0, 200.0, 40.0, 100.0), -140.0);
+        // Left of the view → it starts at the left edge.
+        assert_eq!(scroll_to_show(-150.0, 50.0, 40.0, 100.0), -50.0);
+        // Already in view → the scroll stays.
+        assert_eq!(scroll_to_show(-30.0, 60.0, 40.0, 100.0), -30.0);
+        // Wider than the bar → its start shows.
+        assert_eq!(scroll_to_show(0.0, 80.0, 140.0, 100.0), -80.0);
+    }
+
+    #[test]
     fn presets_hold_every_tab_once_and_round_trip() {
         for name in PRESETS {
             let d = preset(name);
             for t in Tab::ALL {
                 // SMPTE, Cues, Timeline and Signals start hidden (View ›
                 // Panels opens them); the Render Queue opens with the first render.
-                let want = usize::from(!matches!(
+                // Modular and Hybrid open some of them.
+                let optional = matches!(
                     t,
                     Tab::Smpte
                         | Tab::Render
@@ -986,12 +1197,14 @@ mod tests {
                         | Tab::Senders
                         | Tab::OscQuery
                         | Tab::Mixer
-                ));
-                assert_eq!(
-                    d.iter_all_tabs().filter(|(_, x)| **x == t).count(),
-                    want,
-                    "{name}: {t:?}"
+                        | Tab::Clock
                 );
+                let n = d.iter_all_tabs().filter(|(_, x)| **x == t).count();
+                if optional {
+                    assert!(n <= 1, "{name}: {t:?}");
+                } else {
+                    assert_eq!(n, 1, "{name}: {t:?}");
+                }
             }
             let json = to_json(&d, ViewOptions::default());
             let back: LayoutFile = serde_json::from_str(&json).unwrap();
@@ -1001,7 +1214,8 @@ mod tests {
 
     #[test]
     fn control_panels_open_beside_the_grid_and_each_other() {
-        for name in PRESETS {
+        // Layouts that don't come with a control panel.
+        for name in PRESETS.iter().filter(|n| !is_open(&preset(n), Tab::Surface(0))) {
             let mut d = preset(name);
             assert_eq!(open_new_surface(&mut d), Some(Tab::Surface(0)));
             assert!(is_visible(&d, Tab::Surface(0)) && is_visible(&d, Tab::Clips), "{name}");

@@ -758,6 +758,15 @@ fn compare(a: &Clip, b: &Clip, key: SortKey) -> Ordering {
 }
 
 /// Whether the bins are none, or only the one the Media Bin panel makes
+/// The slot of `row` (a layer's clips in the deck on view) holding the
+/// same video file as `clip`, e.g. a bin clip that is also in the grid:
+/// the grid shows it when its layer is picked. None for clips without a
+/// file (sources, audio only).
+pub fn same_file_slot(row: &[Clip], clip: &Clip) -> Option<usize> {
+    let path = clip.video_path()?;
+    row.iter().position(|c| c.video_path() == Some(path))
+}
+
 /// for a composition without bins, still as made (named "Bin 1", one empty
 /// page, default settings). Such bins aren't saved, so opening the panel
 /// doesn't change the composition (nor make an undo step).
@@ -947,6 +956,24 @@ impl Composition {
 mod tests {
     use super::*;
     use crate::model::{FrameRate, VideoFileInfo};
+
+    #[test]
+    fn a_bin_clip_finds_its_file_in_the_grid_row() {
+        let mut c = comp();
+        let row = vec![
+            Clip::empty(&mut c.ids),
+            file_clip(&mut c, "a", 1.0),
+            file_clip(&mut c, "b", 1.0),
+        ];
+        assert_eq!(same_file_slot(&row, &file_clip(&mut c, "b", 1.0)), Some(2));
+        assert_eq!(same_file_slot(&row, &file_clip(&mut c, "z", 1.0)), None);
+        assert_eq!(
+            same_file_slot(&row, &Clip::empty(&mut c.ids)),
+            None,
+            "no file, no match"
+        );
+        assert_eq!(same_file_slot(&[], &file_clip(&mut c, "a", 1.0)), None);
+    }
 
     fn file_clip(c: &mut Composition, name: &str, ms: f64) -> Clip {
         let mut clip = Clip::empty(&mut c.ids);

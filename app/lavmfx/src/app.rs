@@ -45,6 +45,7 @@ mod tablet;
 pub(crate) use dock::config_dir;
 mod bin_run;
 mod bin_ui;
+mod clock_ui;
 mod ffgl_host;
 mod fft_ui;
 mod gpu_check;
@@ -281,6 +282,8 @@ pub struct LavmfxApp {
     layer_rows: Vec<(egui::Rect, usize)>,
     /// Name typed in the "Save Layout As…" dialog (`Some` = dialog open).
     layout_name: Option<String>,
+    /// Save Layout As › Keep my colours with it.
+    layout_keeps_look: bool,
     /// Composition undo / redo (M7).
     history: lavmfx_core::history::History,
     /// Last user input or control message not yet committed to `history`.
@@ -328,6 +331,9 @@ pub struct LavmfxApp {
     tap_flash: Option<Instant>,
     /// Tempo nudge held by a key, MIDI or OSC: -1 back, 1 forward, 0 none.
     held_nudge: f64,
+    /// A nudge button held on screen this frame (toolbar or Clock panel):
+    /// −1 / 1, 0 = none; `apply_nudge` uses it after the panels.
+    nudge_on_screen: f64,
     /// Beat detection: the input's onset count last frame; a beat this frame.
     beat_seen: u64,
     beat_now: bool,
@@ -511,6 +517,7 @@ impl LavmfxApp {
             layout_saved: String::new(),
             layout_checked: Instant::now(),
             layout_name: None,
+            layout_keeps_look: false,
             history: Default::default(),
             history_poke: None,
             history_job: None,
@@ -539,6 +546,7 @@ impl LavmfxApp {
             link: None,
             tap_flash: None,
             held_nudge: 0.0,
+            nudge_on_screen: 0.0,
             beat_seen: 0,
             beat_now: false,
             signal_frame: Default::default(),
@@ -703,7 +711,7 @@ impl LavmfxApp {
                     // layout (View › Layouts).
                     if let Ok(name) = std::env::var("LAVMFX_SCREENSHOT_LAYOUT") {
                         if dock::PRESETS.contains(&name.as_str()) {
-                            app.dock = dock::preset(&name);
+                            app.apply_preset(&name);
                         } else {
                             log::warn!("LAVMFX_SCREENSHOT_LAYOUT: unknown layout {name}");
                         }
@@ -781,6 +789,18 @@ impl LavmfxApp {
                         Ok("osc-query") => app.debug_osc_query(),
                         // `=mixer`: the Mixer panel with layer 1 → layer 2 part way over.
                         Ok("mixer") => app.debug_mixer(),
+                        // `=clock`: the Clock panel, beside the External FFT panel;
+                        // `=clock-side`: in the Clip panel's (tall) column.
+                        Ok("clock") => {
+                            dock::toggle_tab(&mut app.dock, dock::Tab::Clock);
+                            dock::focus_tab(&mut app.dock, dock::Tab::Clock);
+                        }
+                        Ok("clock-side") => {
+                            if let Some(p) = app.dock.find_tab(&dock::Tab::Clip) {
+                                app.dock[p.surface][p.node].append_tab(dock::Tab::Clock);
+                            }
+                            dock::focus_tab(&mut app.dock, dock::Tab::Clock);
+                        }
                         Ok("smpte") => {
                             dock::toggle_tab(&mut app.dock, dock::Tab::Smpte);
                             dock::focus_tab(&mut app.dock, dock::Tab::Smpte);
@@ -2281,7 +2301,8 @@ impl LavmfxApp {
 
     /// Select layer `li` and, when it plays a clip (of the deck on view, or
     /// from a Media Bin), that clip: the Clip panel shows it, and the grid
-    /// scrolls to it. The selected group stays.
+    /// scrolls to it (a bin clip: to the same file in the layer's row, if
+    /// it's there; the bins never move). The selected group stays.
     fn pick_layer(&mut self, li: usize) {
         self.selected_layer = Some(li);
         let deck = self.comp.active_deck();
@@ -2291,6 +2312,11 @@ impl LavmfxApp {
             self.selected_bin_clip = Some(id);
             self.selected_clip = None;
             self.selection.clear();
+            let row = self.comp.layers.get(li).map(|l| l.clips.as_slice()).unwrap_or_default();
+            let clip = self.comp.find_bin_clip(id).and_then(|(b, s)| self.comp.bins[b].clip(s));
+            if let Some(col) = clip.and_then(|c| lavmfx_core::bin::same_file_slot(row, c)) {
+                self.reveal = Some((li, col));
+            }
         } else if let Some(s) = opening.or(playing).filter(|s| s.deck == deck) {
             self.selected_clip = Some((li, s.col));
             self.selection = BTreeSet::from([(li, s.col)]);
@@ -2962,9 +2988,32 @@ impl LavmfxApp {
         }
     }
 
+    /// A built-in layout, with the view switches and colours it comes with.
+    fn apply_preset(&mut self, name: &str) {
+        self.dock = dock::preset(name);
+        let (view, theme) = dock::preset_extras(name);
+        if let Some(v) = view {
+            self.view.set_switches(&v);
+        }
+        if let Some(t) = theme.and_then(|n| themes::builtin().into_iter().find(|t| t.name == n)) {
+            self.set_look(&t.look);
+        }
+    }
+
+    /// Switch to these colours (the UI scale stays) and save them.
+    fn set_look(&mut self, look: &theme::Appearance) {
+        if !self.prefs.appearance.same_colours(look) {
+            self.prefs.appearance.set_colours(look);
+            self.prefs_dirty = Some(std::time::Instant::now());
+        }
+    }
+
     fn apply_layout(&mut self, l: dock::LayoutFile) {
         self.dock = l.dock;
         self.view = l.view;
+        if let Some(look) = &l.look {
+            self.set_look(look);
+        }
         dock::add_preview(&mut self.dock);
         dock::add_group_tab(&mut self.dock);
         dock::add_effects_tab(&mut self.dock);
@@ -3247,7 +3296,8 @@ impl LavmfxApp {
             ui.close();
         }
         ui.separator();
-        ui.checkbox(&mut self.view.toolbar, "Toolbar (BPM, FFT gain)");
+        ui.checkbox(&mut self.view.toolbar, "Toolbar (BPM, FFT gain)")
+            .on_hover_text("The Clock panel (Panels above) has the tempo controls too, bigger");
         ui.checkbox(&mut self.view.audio_controls, "Audio controls")
             .on_hover_text("Show audio controls: M / A faders in the layer headers and the Audio sections of the Composition, Group, Layer and Clip panels");
         ui.checkbox(&mut self.view.dashboards, "Dashboards").on_hover_text(
@@ -3261,8 +3311,17 @@ impl LavmfxApp {
         ui.separator();
         ui.menu_button("Layouts", |ui| {
             for name in dock::PRESETS {
-                if ui.button(*name).clicked() {
-                    self.dock = dock::preset(name);
+                let hover = match *name {
+                    "Clip Launcher" => "The clip grid first, toolbar on top; Dark colours",
+                    "Modular" => {
+                        "The Media Bin first (the grid behind it), signals, control panel and the Clock panel \
+                         instead of the toolbar; LightMustard colours"
+                    }
+                    "Hybrid" => "The clip grid and the Media Bin side by side, with the Clock panel and signals; DarkFocus colours",
+                    _ => "Moves the panels only",
+                };
+                if ui.button(*name).on_hover_text(hover).clicked() {
+                    self.apply_preset(name);
                     ui.close();
                 }
             }
@@ -3315,6 +3374,8 @@ impl LavmfxApp {
             }
             let ok = !name.trim().is_empty();
             save = ok && edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            ui.checkbox(&mut self.layout_keeps_look, "Keep my colours with it")
+                .on_hover_text("Loading this layout then switches to the colours in use now");
             ui.horizontal(|ui| {
                 save |= ui.add_enabled(ok, egui::Button::new("Save")).clicked();
                 if ui.button("Cancel").clicked() {
@@ -3323,7 +3384,8 @@ impl LavmfxApp {
             });
         });
         if save {
-            let json = dock::to_json(&self.dock, self.view);
+            let look = self.layout_keeps_look.then_some(&self.prefs.appearance);
+            let json = dock::to_json_with(&self.dock, self.view, look);
             self.status = match dock::save_named(name, &json) {
                 Ok(n) => format!("Layout saved: {n}"),
                 Err(e) => format!("Save layout: {e}"),
@@ -6267,6 +6329,7 @@ impl eframe::App for LavmfxApp {
         self.tick_surfaces(ui.ctx());
         self.tick_osc_query();
         egui::CentralPanel::no_frame().show(ui, |ui| dock::show(self, ui));
+        self.apply_nudge();
         self.signal_drop(&ctx);
         self.loop_parameter_request(&ctx);
         self.send_request(&ctx);
