@@ -23,6 +23,7 @@ mod chase_ui;
 mod clipboard;
 mod control_monitor;
 mod cues_ui;
+mod dialog;
 mod dock;
 mod effects_ui;
 mod live;

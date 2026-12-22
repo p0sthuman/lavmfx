@@ -526,7 +526,12 @@ fn params(ui: &mut egui::Ui, fx: &mut VideoEffect, salt: &str, res: (u32, u32)) 
             continue;
         }
         if let (COLOR_LUT, FILE_KEY, Param::Text(t)) = (fx.name.as_str(), k.as_str(), &mut *p) {
-            lut_row(ui, k, &mut t.value);
+            lut_row(
+                ui,
+                k,
+                &mut t.value,
+                egui::Id::unique(("fx-file", salt, fid, k.as_str())),
+            );
             continue;
         }
         param_widget(ui, k, p, (salt, fid), soft_range(k, res));
@@ -534,10 +539,11 @@ fn params(ui: &mut egui::Ui, fx: &mut VideoEffect, salt: &str, res: (u32, u32)) 
 }
 
 /// Color LUT's file: Load…, × and the name (red with the reason when it can't be used).
-fn lut_row(ui: &mut egui::Ui, label: &str, path: &mut String) {
+fn lut_row(ui: &mut egui::Ui, label: &str, path: &mut String, key: egui::Id) {
     let error = super::text::lut_error(path);
     let picked = file_row(
         ui,
+        key,
         label,
         path,
         ("LUT", &["cube", "CUBE"]),
@@ -551,8 +557,12 @@ fn lut_row(ui: &mut egui::Ui, label: &str, path: &mut String) {
 }
 
 /// A file param: Load…, × and the file's name; true when a file was picked.
+/// `key` tells this row's file dialog apart from the others' (it runs on a
+/// worker and answers in a later frame).
+#[allow(clippy::too_many_arguments)]
 fn file_row(
     ui: &mut egui::Ui,
+    key: egui::Id,
     label: &str,
     path: &mut String,
     (kind, extensions): (&str, &[&str]),
@@ -561,12 +571,23 @@ fn file_row(
     error: Option<&str>,
 ) -> bool {
     let mut picked = false;
+    if let Some(p) = super::dialog::take_path(key) {
+        *path = p.to_string_lossy().into();
+        picked = true;
+    }
     labelled(ui, label, |ui| {
-        if ui.button("Load…").on_hover_text(hint).clicked()
-            && let Some(p) = rfd::FileDialog::new().add_filter(kind, extensions).pick_file()
+        let open = super::dialog::is_open(key);
+        if ui
+            .add_enabled(!open, egui::Button::new("Load…"))
+            .on_hover_text(hint)
+            .clicked()
         {
-            *path = p.to_string_lossy().into();
-            picked = true;
+            super::dialog::path(
+                ui.ctx(),
+                key,
+                rfd::FileDialog::new().add_filter(kind, extensions),
+                rfd::FileDialog::pick_file,
+            );
         }
         if !path.is_empty() && ui.small_button("×").on_hover_text(clear).clicked() {
             path.clear();
@@ -766,6 +787,7 @@ pub fn param_widget(
             // Mask effect: the image file.
             file_row(
                 ui,
+                egui::Id::unique(("fx-file", &salt, k)),
                 k,
                 &mut t.value,
                 ("Image", lavmfx_media::IMAGE_EXTENSIONS),

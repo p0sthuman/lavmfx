@@ -972,7 +972,7 @@ fn page(
                  effects (Effects › ISF), the others sources (Sources › ISF). MadMapper materials work too.",
             );
             let before = p.folders.isf_shaders.clone();
-            folder_list(ui, &mut p.folders.isf_shaders);
+            folder_list(ui, "isf", &mut p.folders.isf_shaders);
             let reload = ui
                 .small_button("Reload shaders")
                 .on_hover_text("Read the folders again (after editing a shader)")
@@ -1010,7 +1010,7 @@ fn page(
                 ),
             );
             let before = p.folders.ffgl_plugins.clone();
-            folder_list(ui, &mut p.folders.ffgl_plugins);
+            folder_list(ui, "ffgl", &mut p.folders.ffgl_plugins);
             let rescan = ui.small_button("Rescan plugins").clicked();
             if rescan || before != p.folders.ffgl_plugins {
                 ffgl_rescan_wanted(true);
@@ -1109,16 +1109,16 @@ fn page(
         Page::Dmx => dmx_page(ui, &mut p.dmx, dmx),
         Page::Recording => {
             heading(ui, "Snapshot Output Directory");
-            folder_field(ui, &mut p.folders.snapshots);
+            folder_field(ui, "snapshots", &mut p.folders.snapshots);
             default_note(ui, &p.folders.snapshots, "Snapshots");
             heading(ui, "Recording Output Directory");
-            folder_field(ui, &mut p.folders.recordings);
+            folder_field(ui, "recordings", &mut p.folders.recordings);
             default_note(ui, &p.folders.recordings, "Recorded");
             recording_page(ui, &mut p.recording);
         }
         Page::ClipRendering => {
             heading(ui, "File Output Directory");
-            folder_field(ui, &mut p.folders.renders);
+            folder_field(ui, "renders", &mut p.folders.renders);
             default_note(ui, &p.folders.renders, "Renders");
             heading(ui, "Presets");
             preset_combo(ui, "render-preset", &mut p.rendering.preset);
@@ -1411,13 +1411,22 @@ fn schedule_page(
                         Action::Open { path } => {
                             ui.add(egui::TextEdit::singleline(path).desired_width(240.0))
                                 .on_hover_text(path.as_str());
-                            if ui.button("Browse…").clicked()
-                                && let Some(f) = rfd::FileDialog::new()
-                                    .set_title("Composition to open")
-                                    .add_filter("Composition", &[lavmfx_project::EXTENSION, "avc"])
-                                    .pick_file()
-                            {
+                            let key = egui::Id::unique(("sched-open", i));
+                            if let Some(f) = super::dialog::take_path(key) {
                                 *path = f.display().to_string();
+                            }
+                            if ui
+                                .add_enabled(!super::dialog::is_open(key), egui::Button::new("Browse…"))
+                                .clicked()
+                            {
+                                super::dialog::path(
+                                    ui.ctx(),
+                                    key,
+                                    rfd::FileDialog::new()
+                                        .set_title("Composition to open")
+                                        .add_filter("Composition", &[lavmfx_project::EXTENSION, "avc"]),
+                                    rfd::FileDialog::pick_file,
+                                );
                             }
                         }
                         Action::Column { column } => {
@@ -1460,18 +1469,25 @@ fn schedule_page(
         if ui.button("+ Add").clicked() {
             entries.push(Entry::default());
         }
+        let key = egui::Id::unique("sched-import-ics");
         if ui
-            .button("Import .ics…")
+            .add_enabled(!super::dialog::is_open(key), egui::Button::new("Import .ics…"))
             .on_hover_text(
                 "Each calendar event becomes an entry; its title says what to do: \
                  Stop, Column 3, or Open /path/show.lavmfx",
             )
             .clicked()
-            && let Some(f) = rfd::FileDialog::new()
-                .set_title("Import a calendar")
-                .add_filter("Calendar", &["ics"])
-                .pick_file()
         {
+            super::dialog::path(
+                ui.ctx(),
+                key,
+                rfd::FileDialog::new()
+                    .set_title("Import a calendar")
+                    .add_filter("Calendar", &["ics"]),
+                rfd::FileDialog::pick_file,
+            );
+        }
+        if let Some(f) = super::dialog::take_path(key) {
             *msg = match std::fs::read_to_string(&f) {
                 Ok(text) => {
                     let r = lavmfx_core::ics::import_local(&text);
@@ -1499,13 +1515,19 @@ fn schedule_page(
     }
 }
 
-fn folder_field(ui: &mut egui::Ui, v: &mut String) {
+/// A folder path with Browse…; `salt` tells the fields' dialogs apart.
+fn folder_field(ui: &mut egui::Ui, salt: &str, v: &mut String) {
+    let key = egui::Id::unique(("folder-field", salt));
+    if let Some(d) = super::dialog::take_path(key) {
+        *v = d.display().to_string();
+    }
     ui.horizontal(|ui| {
         ui.add(egui::TextEdit::singleline(v).desired_width(360.0));
-        if ui.button("Browse…").clicked()
-            && let Some(d) = rfd::FileDialog::new().pick_folder()
+        if ui
+            .add_enabled(!super::dialog::is_open(key), egui::Button::new("Browse…"))
+            .clicked()
         {
-            *v = d.display().to_string();
+            super::dialog::path(ui.ctx(), key, rfd::FileDialog::new(), rfd::FileDialog::pick_folder);
         }
     });
 }
@@ -1524,11 +1546,16 @@ fn ndi_section(ui: &mut egui::Ui, n: &mut Ndi, output_status: &str) {
             n.runtime_dir.clone()
         };
         ui.label(RichText::new(shown).weak());
-        if ui.small_button("Choose…").clicked()
-            && let Some(d) = rfd::FileDialog::new().pick_folder()
-        {
+        let key = egui::Id::unique("ndi-runtime-dir");
+        if let Some(d) = super::dialog::take_path(key) {
             n.runtime_dir = d.display().to_string();
             n.apply_runtime_dir();
+        }
+        if ui
+            .add_enabled(!super::dialog::is_open(key), egui::Button::new("Choose…").small())
+            .clicked()
+        {
+            super::dialog::path(ui.ctx(), key, rfd::FileDialog::new(), rfd::FileDialog::pick_folder);
         }
         if !n.runtime_dir.is_empty() && ui.small_button("−").clicked() {
             n.runtime_dir.clear();
@@ -1609,7 +1636,8 @@ fn isf_status(ui: &mut egui::Ui) {
         });
 }
 
-fn folder_list(ui: &mut egui::Ui, dirs: &mut Vec<String>) {
+/// Folders with − and + Add folder; `salt` tells the lists' dialogs apart.
+fn folder_list(ui: &mut egui::Ui, salt: &str, dirs: &mut Vec<String>) {
     let mut remove = None;
     for (i, d) in dirs.iter().enumerate() {
         ui.horizontal(|ui| {
@@ -1622,10 +1650,15 @@ fn folder_list(ui: &mut egui::Ui, dirs: &mut Vec<String>) {
     if let Some(i) = remove {
         dirs.remove(i);
     }
-    if ui.small_button("+ Add folder").clicked()
-        && let Some(d) = rfd::FileDialog::new().pick_folder()
-    {
+    let key = egui::Id::unique(("folder-list", salt));
+    if let Some(d) = super::dialog::take_path(key) {
         dirs.push(d.display().to_string());
+    }
+    if ui
+        .add_enabled(!super::dialog::is_open(key), egui::Button::new("+ Add folder").small())
+        .clicked()
+    {
+        super::dialog::path(ui.ctx(), key, rfd::FileDialog::new(), rfd::FileDialog::pick_folder);
     }
 }
 
