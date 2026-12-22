@@ -3,10 +3,11 @@
 What changed in each LAVMFX release. Downloads are on the
 [Releases](https://github.com/p0sthuman/lavmfx/releases) page.
 
-## Unreleased
+## 0.4.0 (pre-release)
 
 Modular control: signals that move any parameter, control panels you build
 yourself, and a Media Bin next to the clip grid.
+From 0.3.5, this update installs from the app.
 
 ### Added
 
