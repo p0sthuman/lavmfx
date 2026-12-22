@@ -13,7 +13,10 @@
 //! - **Max** / **Min**: the largest / smallest of the own value and the inputs.
 //!
 //! The own value is told apart from what this pass wrote by comparing with
-//! the last output, so no panel or protocol has to report its edits.
+//! the last output, so no panel or protocol has to report its edits. It is
+//! kept (and saved): removing a parameter's last input puts it back, so the
+//! parameter returns to where it was before the inputs, or to where a hand,
+//! OSC, a cue… put it since ([`crate::RangeParam::remove_inputs`]).
 
 use serde::{Deserialize, Serialize};
 
@@ -31,6 +34,13 @@ use crate::id::Id;
 #[serde(default)]
 pub struct ColorInputs {
     pub bindings: Vec<ColorBinding>,
+    /// The parameter's own colour: what it had before the tracks took over,
+    /// then each pick / OSC / cue since. Back when the last track goes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    own: Option<String>,
+    /// [`Self::apply`] has run since the inputs were made or loaded (runtime).
+    #[serde(rename = "rt_started", skip_serializing_if = "skip_runtime")]
+    started: bool,
     /// What this pass wrote last (runtime).
     #[serde(rename = "rt_last", skip_serializing_if = "skip_runtime")]
     last: Option<String>,
@@ -74,7 +84,8 @@ impl ColorInputs {
         true
     }
 
-    /// Unbind `signal` (None: all); true if any went.
+    /// Unbind `signal` (None: all); true if any went. Use
+    /// [`crate::param::ColorParam::unbind_input`] to put the own colour back.
     pub fn unbind(&mut self, signal: Option<Id>) -> bool {
         let before = self.bindings.len();
         self.bindings.retain(|b| signal.is_some_and(|s| s != b.signal));
@@ -82,9 +93,22 @@ impl ColorInputs {
         self.bindings.len() != before
     }
 
+    /// The parameter's own colour (see [`Self::own`]); `None` before the
+    /// first frame with inputs.
+    pub fn own_colour(&self) -> Option<&str> {
+        self.own.as_deref()
+    }
+
     /// The colour for this frame, given the parameter's colour now.
     /// `None`: leave it as it is.
     pub fn apply(&mut self, value: &str, frame: &SignalFrame) -> Option<String> {
+        let started = std::mem::replace(&mut self.started, true);
+        if !started && self.own.is_none() {
+            // The first frame: the colour from before the tracks.
+            self.own = Some(value.to_owned());
+        } else if started && self.last.as_deref() != Some(value) {
+            self.own = Some(value.to_owned());
+        }
         if self.last.as_deref() != Some(value) {
             // Changed by something else: the own colour leads.
             self.active = None;
@@ -124,6 +148,27 @@ impl crate::param::ColorParam {
     pub fn has_inputs(&self) -> bool {
         self.inputs.as_ref().is_some_and(|i| i.is_active())
     }
+
+    /// Unbind colour track `signal` (`None`: all). When no enabled track is
+    /// left, the colour goes back to the own one (from before the tracks, or
+    /// the last pick / OSC / cue since); with none left at all the inputs go.
+    /// True if any went.
+    pub fn unbind_input(&mut self, signal: Option<Id>) -> bool {
+        let was_active = self.has_inputs();
+        let Some(inp) = &mut self.inputs else { return false };
+        let own = inp.own_colour().map(str::to_owned);
+        let gone = inp.unbind(signal);
+        if inp.bindings.is_empty() {
+            self.inputs = None;
+        }
+        if was_active
+            && !self.has_inputs()
+            && let Some(c) = own
+        {
+            self.value = c;
+        }
+        gone
+    }
 }
 
 /// How a parameter's inputs combine.
@@ -157,6 +202,12 @@ impl Combine {
 pub struct ParamInputs {
     pub bindings: Vec<Binding>,
     pub combine: Combine,
+    /// The parameter's own value: what it had before the inputs took over,
+    /// then each change by a hand, OSC / MIDI, a cue or its drive. Saved, so
+    /// Add / Multiply / Max / Min and [`crate::RangeParam::remove_inputs`]
+    /// still know it after a reload.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    own: Option<f64>,
     #[serde(rename = "rt_state", skip_serializing_if = "skip_runtime")]
     state: State,
 }
@@ -165,10 +216,9 @@ pub struct ParamInputs {
 #[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
 struct State {
-    /// Value this pass wrote last frame.
+    /// Value this pass wrote last frame (`None`: not run since the inputs
+    /// were made or loaded).
     last_out: Option<f64>,
-    /// The parameter's own value (hand, drive, OSC…) last frame.
-    own: Option<f64>,
     /// Last Changed: binding index that moved last; `None` = the own value.
     active: Option<usize>,
 }
@@ -413,6 +463,23 @@ impl ParamInputs {
         true
     }
 
+    /// Unbind `signal` (`None`: all); true if any went. Last Changed keeps
+    /// following the input that leads, if it stays. Use
+    /// [`crate::RangeParam::unbind_input`] to put the own value back.
+    pub fn unbind(&mut self, signal: Option<Id>) -> bool {
+        let leads = self.state.active.and_then(|k| self.bindings.get(k)).map(|b| b.signal);
+        let n = self.bindings.len();
+        self.bindings.retain(|b| signal.is_some_and(|s| s != b.signal));
+        self.state.active = leads.and_then(|id| self.bindings.iter().position(|b| b.signal == id));
+        self.bindings.len() != n
+    }
+
+    /// The parameter's own value (see [`Self::own`]); `None` before the first
+    /// frame with inputs.
+    pub fn own_value(&self) -> Option<f64> {
+        self.own
+    }
+
     /// The value for this frame. `value` is the parameter's value now: what
     /// this pass wrote last frame unless something else (hand, OSC, drive…)
     /// changed it since.
@@ -422,10 +489,15 @@ impl ParamInputs {
         };
         let eps = (max - min).abs() * 1e-9 + 1e-12;
         let st = self.state;
-        // The own value moved if it isn't what this pass wrote.
-        let touched = st.last_out.is_none_or(|o| (value - o).abs() > eps);
-        let own = if touched { value } else { st.own.unwrap_or(value) };
-        let own_moved = st.own.is_none_or(|o| (own - o).abs() > eps);
+        let before = self.own;
+        let own = match (st.last_out, before) {
+            // Loaded with its own value: that, not the value saved with what the inputs made of it.
+            (None, Some(o)) => o,
+            // The own value moved if it isn't what this pass wrote.
+            (Some(o), Some(b)) if (value - o).abs() <= eps => b,
+            _ => value,
+        };
+        let own_moved = before.is_none_or(|o| (own - o).abs() > eps);
         let mut active = st.active;
         if own_moved {
             active = None;
@@ -464,9 +536,9 @@ impl ParamInputs {
         if active.is_some_and(|k| !outs.iter().any(|(j, _)| *j == k)) {
             active = None;
         }
+        self.own = Some(own);
         self.state = State {
             last_out: Some(out),
-            own: Some(own),
             active,
         };
         out
@@ -807,5 +879,144 @@ mod tests {
         );
         let back: Composition = serde_json::from_str(&json).unwrap();
         assert_eq!(back.layers[0].master.inputs.as_ref().unwrap().bindings[0].signal, s);
+    }
+
+    /// Remove all inputs: the value from before them comes back.
+    #[test]
+    fn removing_inputs_restores_the_value_from_before() {
+        let mut r = Rig::new();
+        r.set(r.a, 0.2);
+        let a = r.a;
+        r.inputs().bind(a);
+        assert_eq!(r.frame(0.016), 20.0);
+        r.set(a, 0.9);
+        assert_eq!(r.frame(0.016), 90.0);
+        assert!(r.p.remove_inputs());
+        assert_eq!(r.p.value, 50.0, "back to before the input");
+        assert!(r.p.inputs.is_none());
+        assert_eq!(r.frame(0.016), 50.0, "and stays");
+        assert!(!r.p.remove_inputs(), "nothing left to remove");
+    }
+
+    /// A hand move while bound is the newer own value: that one comes back.
+    #[test]
+    fn removing_inputs_keeps_the_last_hand_move() {
+        let mut r = Rig::new();
+        r.set(r.a, 0.2);
+        let a = r.a;
+        r.inputs().bind(a);
+        r.frame(0.016);
+        r.p.set(75.0);
+        assert_eq!(r.frame(0.016), 75.0);
+        r.set(a, 0.4);
+        assert_eq!(r.frame(0.016), 40.0);
+        r.p.remove_inputs();
+        assert_eq!(r.p.value, 75.0);
+    }
+
+    /// Unbinding one of two keeps the other driving; the last one going
+    /// restores the value. Every path (panels, REST) unbinds through here.
+    #[test]
+    fn the_last_unbind_restores_the_value() {
+        let mut r = Rig::new();
+        r.set(r.a, 0.2);
+        r.set(r.b, 0.9);
+        let (a, b) = (r.a, r.b);
+        r.inputs().bind(a);
+        r.inputs().bind(b);
+        assert_eq!(r.frame(0.016), 90.0);
+        assert!(r.p.unbind_input(Some(b)));
+        assert_eq!(r.p.value, 90.0, "a is still bound: no jump yet");
+        assert_eq!(
+            r.frame(0.016),
+            50.0,
+            "Last Changed: b led; the own value leads now, as when b is switched off"
+        );
+        r.set(a, 0.3);
+        assert_eq!(r.frame(0.016), 30.0);
+        assert!(!r.p.unbind_input(Some(b)), "gone already");
+        assert!(r.p.remove_input_at(0));
+        assert_eq!(r.p.value, 50.0);
+        assert!(r.p.inputs.is_none());
+        // Unbinding one that doesn't lead keeps the leader (its place moves up).
+        r.inputs().bind(b);
+        r.inputs().bind(a);
+        r.set(a, 0.6);
+        assert_eq!(r.frame(0.016), 60.0);
+        r.p.unbind_input(Some(b));
+        assert_eq!(r.frame(0.016), 60.0, "a still leads");
+        r.p.remove_inputs();
+        // Unbind everything at once.
+        r.inputs().bind(a);
+        r.inputs().bind(b);
+        r.frame(0.016);
+        assert!(r.p.unbind_input(None));
+        assert_eq!(r.p.value, 50.0);
+    }
+
+    /// Disabled inputs don't drive: removing them leaves the value alone.
+    #[test]
+    fn removing_disabled_inputs_keeps_the_value() {
+        let mut r = Rig::new();
+        r.set(r.a, 0.2);
+        let a = r.a;
+        r.inputs().bind(a);
+        r.frame(0.016);
+        r.inputs().bindings[0].enabled = false;
+        r.p.set(60.0);
+        r.frame(0.016);
+        r.p.remove_inputs();
+        assert_eq!(r.p.value, 60.0);
+    }
+
+    /// The own value is saved: after a reload it still comes back, and Add
+    /// still adds to it (not to the value saved with the signal in it).
+    #[test]
+    fn the_own_value_survives_a_reload() {
+        let mut r = Rig::new();
+        r.set(r.a, 0.2);
+        let a = r.a;
+        r.inputs().bind(a);
+        r.frame(0.016);
+        let json = serde_json::to_string(&r.p).unwrap();
+        assert!(json.contains("\"own\":50"), "{json}");
+        r.p = serde_json::from_str(&json).unwrap();
+        assert_eq!(r.p.value, 20.0);
+        assert_eq!(r.frame(0.016), 20.0, "Last Changed: the signal still shows");
+        r.p.remove_inputs();
+        assert_eq!(r.p.value, 50.0);
+
+        let mut r = Rig::new();
+        r.set(r.a, 0.2);
+        let a = r.a;
+        r.inputs().bind(a);
+        r.inputs().combine = Combine::Add;
+        assert_eq!(r.frame(0.016), 70.0);
+        r.p = serde_json::from_str(&serde_json::to_string(&r.p).unwrap()).unwrap();
+        assert_eq!(r.frame(0.016), 70.0, "50 + 20, not 70 + 20");
+    }
+
+    /// P menu › Basic drops the inputs and the animation: the value from
+    /// before both comes back, whichever came first.
+    #[test]
+    fn basic_restores_the_value_from_before_inputs_and_drive() {
+        for drive_first in [false, true] {
+            let mut r = Rig::new();
+            r.set(r.a, 0.2);
+            let a = r.a;
+            if drive_first {
+                r.p.set_source(Source::BpmSync);
+                r.frame(0.016);
+            }
+            r.inputs().bind(a);
+            r.frame(0.016);
+            if !drive_first {
+                r.p.set_source(Source::BpmSync);
+                r.frame(0.016);
+            }
+            r.p.remove_inputs();
+            r.p.set_source(Source::Basic);
+            assert_eq!(r.p.value, 50.0, "drive first: {drive_first}");
+        }
     }
 }

@@ -2110,10 +2110,11 @@ fn drive_menu(ui: &mut egui::Ui, p: &mut lavmfx_core::RangeParam) {
                 b = b.on_hover_text("Plain value: stops the animation and removes the signal inputs");
             }
             if b.clicked() {
-                p.set_source(src);
                 if src == Source::Basic {
-                    p.inputs = None;
+                    // Inputs first: the animation's start value is older.
+                    p.remove_inputs();
                 }
+                p.set_source(src);
                 ui.close();
             }
         }

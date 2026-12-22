@@ -340,8 +340,9 @@ pub(super) fn release_menu(
             .on_hover_text("Release it: no signal or animation moves it any more, it's yours to drag")
             .clicked()
         {
+            // Back to the value from before any input (or the last hand on it since).
             for p in params.iter_mut() {
-                p.inputs = None;
+                p.remove_inputs();
                 if p.is_driven() {
                     p.set_source(lavmfx_core::drive::Source::Basic);
                 }
@@ -362,12 +363,7 @@ pub(super) fn release_menu(
 }
 
 fn unbind(p: &mut lavmfx_core::RangeParam, signal: Id) {
-    if let Some(i) = p.inputs.as_mut() {
-        i.bindings.retain(|b| b.signal != signal);
-    }
-    if p.inputs.as_ref().is_some_and(|i| i.bindings.is_empty()) {
-        p.inputs = None;
-    }
+    p.unbind_input(Some(signal));
 }
 
 /// /2 and ×2 for an input row whose signal runs on time (the app scales
@@ -481,14 +477,10 @@ pub fn color_menu(ui: &mut egui::Ui, p: &mut lavmfx_core::param::ColorParam) {
             .is_some_and(|i| i.bindings.iter().any(|b| b.signal == s.id));
         let label = format!("{}  {}", if bound { "●" } else { " " }, s.name);
         if ui.button(label).clicked() {
-            let inp = p.inputs.get_or_insert_with(Default::default);
             if bound {
-                inp.unbind(Some(s.id));
+                p.unbind_input(Some(s.id));
             } else {
-                inp.bind(s.id);
-            }
-            if inp.bindings.is_empty() {
-                p.inputs = None;
+                p.inputs.get_or_insert_with(Default::default).bind(s.id);
             }
             ui.close();
         }
@@ -566,10 +558,7 @@ pub fn color_rows(ui: &mut egui::Ui, p: &mut lavmfx_core::param::ColorParam) {
         });
     }
     if let Some(id) = remove {
-        inp.unbind(Some(id));
-        if inp.bindings.is_empty() {
-            p.inputs = None;
-        }
+        p.unbind_input(Some(id));
     }
 }
 
@@ -633,9 +622,7 @@ pub fn inputs_menu(ui: &mut egui::Ui, p: &mut lavmfx_core::RangeParam) {
             let label = format!("{mark}  {}  ({:.2})", s.name, s.out);
             if ui.button(label).clicked() {
                 if bound {
-                    if let Some(i) = p.inputs.as_mut() {
-                        i.bindings.retain(|b| b.signal != s.id);
-                    }
+                    p.unbind_input(Some(s.id));
                 } else {
                     p.follow_signal(s.id);
                 }
@@ -657,8 +644,12 @@ pub fn inputs_menu(ui: &mut egui::Ui, p: &mut lavmfx_core::RangeParam) {
                 }
             }
         });
-        if ui.button("    Remove all inputs").clicked() {
-            p.inputs = None;
+        if ui
+            .button("    Remove all inputs")
+            .on_hover_text("Back to the value from before the inputs (or where you moved it since)")
+            .clicked()
+        {
+            p.remove_inputs();
             ui.close();
         }
     }
@@ -896,10 +887,7 @@ pub fn inputs_rows(ui: &mut egui::Ui, p: &mut lavmfx_core::RangeParam) {
         ui.data_mut(|d| d.insert_temp(range_of_id(pid), signal));
     }
     if let Some(k) = remove {
-        inp.bindings.remove(k);
-        if inp.bindings.is_empty() {
-            p.inputs = None;
-        }
+        p.remove_input_at(k);
     }
 }
 
