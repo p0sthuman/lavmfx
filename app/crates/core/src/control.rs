@@ -590,6 +590,18 @@ pub enum Outcome {
     Unknown,
 }
 
+/// `address` of a layer's own control (not one of its clips') written for
+/// whichever layer is selected: `/composition/layers/2/autopilot/next` →
+/// `/composition/selectedlayer/autopilot/next`. `None` for other addresses.
+pub fn on_selected_layer(address: &str) -> Option<String> {
+    let rest = address.strip_prefix("/composition/layers/")?;
+    let (n, tail) = rest.split_once('/')?;
+    if index(n).is_none() || tail.is_empty() || norm(tail.split('/').next()?) == "clips" {
+        return None;
+    }
+    Some(format!("/composition/selectedlayer/{tail}"))
+}
+
 /// Address segment as compared: lowercase letters and digits only.
 pub fn norm(s: &str) -> String {
     s.chars()
@@ -1826,6 +1838,35 @@ mod tests {
             Outcome::Changed
         );
         assert_eq!(c.signals.value_of(id), Some(0.5));
+    }
+
+    #[test]
+    fn layer_controls_on_the_selected_layer() {
+        let f = on_selected_layer;
+        assert_eq!(
+            f("/composition/layers/2/autopilot/next").as_deref(),
+            Some("/composition/selectedlayer/autopilot/next")
+        );
+        assert_eq!(
+            f("/composition/layers/12/dashboard/link1").as_deref(),
+            Some("/composition/selectedlayer/dashboard/link1")
+        );
+        assert_eq!(
+            f("/composition/layers/2/clips/3/connect"),
+            None,
+            "a clip stays where it is"
+        );
+        assert_eq!(f("/composition/layers/2"), None);
+        assert_eq!(f("/composition/master"), None);
+        // The rewritten address reaches the selected layer.
+        let mut c = Composition::new("T", 3, 1);
+        let s = Selection {
+            layer: Some(2),
+            ..sel()
+        };
+        let a = f("/composition/layers/1/autopilot/next").unwrap();
+        assert_eq!(apply(&mut c, &s, &a, &Value::Trigger), Outcome::Changed);
+        assert!(c.layers[2].autopilot_step().is_some() && c.layers[0].autopilot_step().is_none());
     }
 
     #[test]
