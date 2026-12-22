@@ -257,17 +257,39 @@ impl Default for ViewOptions {
     }
 }
 
+impl ViewOptions {
+    /// Take `o`'s on / off switches; what each preview monitor shows and
+    /// the old pins stay.
+    pub fn set_switches(&mut self, o: &ViewOptions) {
+        *self = ViewOptions {
+            preview_sources: self.preview_sources,
+            layer_pins: self.layer_pins,
+            group_pins: self.group_pins,
+            ..*o
+        };
+    }
+}
+
 /// What a layout file holds.
 #[derive(Serialize, Deserialize)]
 pub struct LayoutFile {
     pub dock: DockState<Tab>,
     #[serde(default)]
     pub view: ViewOptions,
+    /// Colours to switch to with the layout (Save Layout As › Keep my
+    /// colours with it); none = the colours stay.
+    #[serde(default)]
+    pub look: Option<super::theme::Appearance>,
 }
 
-/// Built-in layouts.
+/// Built-in layouts. The first three each come with a way of working:
+/// Clip Launcher (the clip grid first, the app's own default), Modular (the
+/// Media Bin, signals and the Clock panel first, no toolbar) and Hybrid
+/// (both). The others only move panels.
 pub const PRESETS: &[&str] = &[
-    "Default",
+    "Clip Launcher",
+    "Modular",
+    "Hybrid",
     "Big Monitor",
     "Panels On Top",
     "Panels Left & Right",
@@ -285,7 +307,27 @@ pub fn columns(tabs: &[Tab]) -> DockState<Tab> {
     dock
 }
 
-/// A built-in layout (unknown names give "Default").
+/// View switches and theme a built-in layout comes with (None: unchanged).
+pub fn preset_extras(name: &str) -> (Option<ViewOptions>, Option<&'static str>) {
+    let all_on = ViewOptions::default();
+    match name {
+        "Clip Launcher" => (Some(all_on), Some("Dark")),
+        // The Clock panel stands in for the toolbar; mixers for the crossfader.
+        "Modular" => (
+            Some(ViewOptions {
+                toolbar: false,
+                crossfader: false,
+                layer_transition: false,
+                ..all_on
+            }),
+            Some("LightMustard"),
+        ),
+        "Hybrid" => (Some(all_on), Some("DarkFocus")),
+        _ => (None, None),
+    }
+}
+
+/// A built-in layout (unknown names give "Clip Launcher").
 pub fn preset(name: &str) -> DockState<Tab> {
     let mut d = preset_base(name);
     add_preview(&mut d);
@@ -523,6 +565,30 @@ fn preset_base(name: &str) -> DockState<Tab> {
     use Tab::*;
     let root = NodeIndex::root();
     match name {
+        // The Media Bin is the main area (the grid behind it); monitor top left
+        // (preview below it), layer panels and mixers beside it; the clock,
+        // audio and signals in a column down the right.
+        "Modular" => {
+            let mut d = DockState::new(vec![Monitor]);
+            let t = d.main_surface_mut();
+            let [left, right] = t.split_right(root, 0.77, vec![Clock, ExternalFft]);
+            t.split_below(right, 0.58, vec![Signals, SignalEditor, Surface(0)]);
+            let [top, _] = t.split_below(left, 0.6, vec![Bin(0), Clips]);
+            t.split_right(top, 0.38, vec![Layer, Group, Composition, Clip, Mixer]);
+            d
+        }
+        // Clip Launcher's panels, the Media Bin beside the grid and the clock
+        // and signals beside the Clip panel.
+        "Hybrid" => {
+            let mut d = DockState::new(vec![Clips]);
+            let t = d.main_surface_mut();
+            let [top, bottom] = t.split_below(root, 0.45, vec![Monitor]);
+            t.split_right(top, 0.66, vec![Bin(0)]);
+            let [_, rest] = t.split_right(bottom, 0.24, vec![Composition, Layer, Group, Mixer]);
+            let [_, right] = t.split_right(rest, 0.36, vec![Clip]);
+            t.split_right(right, 0.58, vec![Clock, Signals, SignalEditor, Surface(0)]);
+            d
+        }
         "Big Monitor" => {
             let mut d = DockState::new(vec![Clips]);
             let t = d.main_surface_mut();
@@ -780,10 +846,17 @@ fn file_stem(name: &str) -> String {
 /// JSON can't hold (they'd come back as `null`); they are zeroed in the copy,
 /// egui_dock recomputes them every frame anyway.
 pub fn to_json(dock: &DockState<Tab>, view: ViewOptions) -> String {
+    to_json_with(dock, view, None)
+}
+
+/// [`to_json`] with colours to switch to when the layout is loaded.
+pub fn to_json_with(dock: &DockState<Tab>, view: ViewOptions, look: Option<&super::theme::Appearance>) -> String {
     #[derive(Serialize)]
     struct Ref<'a> {
         dock: &'a DockState<Tab>,
         view: ViewOptions,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        look: Option<&'a super::theme::Appearance>,
     }
     let finite = |r: egui::Rect| if r.is_finite() { r } else { egui::Rect::ZERO };
     let mut dock = dock.clone();
@@ -795,7 +868,12 @@ pub fn to_json(dock: &DockState<Tab>, view: ViewOptions) -> String {
             leaf.viewport = finite(leaf.viewport);
         }
     }
-    serde_json::to_string_pretty(&Ref { dock: &dock, view }).unwrap_or_default()
+    serde_json::to_string_pretty(&Ref {
+        dock: &dock,
+        view,
+        look,
+    })
+    .unwrap_or_default()
 }
 
 fn read(path: &std::path::Path) -> anyhow::Result<LayoutFile> {
@@ -1040,6 +1118,54 @@ mod tests {
     use super::*;
 
     #[test]
+    fn working_layouts_bring_their_view_and_theme() {
+        let themes: Vec<String> = super::super::themes::builtin().into_iter().map(|t| t.name).collect();
+        for name in ["Clip Launcher", "Modular", "Hybrid"] {
+            let (view, theme) = preset_extras(name);
+            assert!(view.is_some(), "{name}");
+            assert!(
+                themes.iter().any(|t| Some(t.as_str()) == theme),
+                "{name}: {theme:?} isn't shipped"
+            );
+        }
+        assert!(!preset_extras("Modular").0.unwrap().toolbar, "the Clock panel instead");
+        assert!(is_open(&preset("Modular"), Tab::Clock));
+        assert!(is_visible(&preset("Modular"), Tab::Bin(0)));
+        assert_eq!(preset_extras("Big Monitor"), (None, None), "panels only");
+        // Unknown names (old settings) give Clip Launcher's panels.
+        assert_eq!(
+            to_json(&preset("Default"), ViewOptions::default()),
+            to_json(&preset("Clip Launcher"), ViewOptions::default())
+        );
+    }
+
+    #[test]
+    fn layout_colours_are_optional_in_the_file() {
+        let d = preset("Hybrid");
+        let plain: LayoutFile = serde_json::from_str(&to_json(&d, ViewOptions::default())).unwrap();
+        assert!(plain.look.is_none());
+        let look = super::super::theme::Appearance {
+            light: true,
+            ..Default::default()
+        };
+        let json = to_json_with(&d, ViewOptions::default(), Some(&look));
+        let back: LayoutFile = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.look, Some(look));
+        let mut v = ViewOptions::default();
+        v.preview_sources[1] = PreviewSource::Layer(2);
+        v.set_switches(&ViewOptions {
+            toolbar: false,
+            ..ViewOptions::default()
+        });
+        assert!(!v.toolbar);
+        assert_eq!(
+            v.preview_sources[1],
+            PreviewSource::Layer(2),
+            "monitors keep their pick"
+        );
+    }
+
+    #[test]
     fn front_tab_scrolls_into_view_only_when_hidden() {
         // Bar 100 wide; tab 40 wide at 200 → scrolled so it ends at the right edge.
         assert_eq!(scroll_to_show(0.0, 200.0, 40.0, 100.0), -140.0);
@@ -1058,7 +1184,8 @@ mod tests {
             for t in Tab::ALL {
                 // SMPTE, Cues, Timeline and Signals start hidden (View ›
                 // Panels opens them); the Render Queue opens with the first render.
-                let want = usize::from(!matches!(
+                // Modular and Hybrid open some of them.
+                let optional = matches!(
                     t,
                     Tab::Smpte
                         | Tab::Render
@@ -1071,12 +1198,13 @@ mod tests {
                         | Tab::OscQuery
                         | Tab::Mixer
                         | Tab::Clock
-                ));
-                assert_eq!(
-                    d.iter_all_tabs().filter(|(_, x)| **x == t).count(),
-                    want,
-                    "{name}: {t:?}"
                 );
+                let n = d.iter_all_tabs().filter(|(_, x)| **x == t).count();
+                if optional {
+                    assert!(n <= 1, "{name}: {t:?}");
+                } else {
+                    assert_eq!(n, 1, "{name}: {t:?}");
+                }
             }
             let json = to_json(&d, ViewOptions::default());
             let back: LayoutFile = serde_json::from_str(&json).unwrap();
@@ -1086,7 +1214,8 @@ mod tests {
 
     #[test]
     fn control_panels_open_beside_the_grid_and_each_other() {
-        for name in PRESETS {
+        // Layouts that don't come with a control panel.
+        for name in PRESETS.iter().filter(|n| !is_open(&preset(n), Tab::Surface(0))) {
             let mut d = preset(name);
             assert_eq!(open_new_surface(&mut d), Some(Tab::Surface(0)));
             assert!(is_visible(&d, Tab::Surface(0)) && is_visible(&d, Tab::Clips), "{name}");
