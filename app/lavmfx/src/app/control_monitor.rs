@@ -36,7 +36,7 @@ struct Line {
 #[derive(Default)]
 pub struct ControlMonitor {
     log: VecDeque<Line>,
-    /// What senders sent.
+    /// What went out: senders, OSC output, MIDI feedback, the MIDI clock.
     out: VecDeque<Line>,
     paused: bool,
     view: View,
@@ -65,7 +65,7 @@ impl ControlMonitor {
         }
     }
 
-    /// Note a message a sender sent.
+    /// Note a message that went out.
     pub fn note_out(&mut self, kind: &'static str, text: String) {
         if !self.paused {
             push(&mut self.out, kind, text);
@@ -132,7 +132,8 @@ impl LavmfxApp {
                 (
                     View::Outgoing,
                     "Outgoing",
-                    "What the senders send (View › Panels › Senders)",
+                    "What goes out: OSC output (changed values), MIDI to controllers, the MIDI clock's \
+                     state, and the senders (View › Panels › Senders)",
                 ),
                 (
                     View::Mappings,
@@ -180,7 +181,8 @@ impl LavmfxApp {
                         "Nothing came in yet. OSC needs Preferences › OSC input on; MIDI a device \
                          ticked in Preferences › MIDI."
                     } else {
-                        "Nothing sent yet. View › Panels › Senders sends signals and parameters out."
+                        "Nothing sent yet. OSC output and MIDI outputs are set in Preferences; \
+                         View › Panels › Senders sends signals and parameters out."
                     };
                     ui.add(egui::Label::new(RichText::new(t).weak()).wrap());
                     return;
