@@ -441,7 +441,7 @@ impl LavmfxApp {
                 b.set_page(i);
             }
         }
-        super::dock::open_bin_tab(&mut self.dock, 0);
+        self.edit_dock(move |d| super::dock::open_bin_tab(d, 0));
         let view = self.bin_views.entry(0).or_default();
         view.bin = self.comp.bins.len() - 1;
         view.list = std::env::var_os("LAVMFX_SCREENSHOT_BIN_LIST").is_some();
@@ -462,7 +462,7 @@ impl LavmfxApp {
             }
             self.selected_clip = None;
             self.selected_bin_clip = Some(clip);
-            super::dock::focus_tab(&mut self.dock, super::dock::Tab::Clip);
+            self.edit_dock(move |d| super::dock::focus_tab(d, super::dock::Tab::Clip));
         }
         if let Some(&clip) = added.first() {
             self.trigger_bin(id, clip);

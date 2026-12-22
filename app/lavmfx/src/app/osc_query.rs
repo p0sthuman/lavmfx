@@ -111,7 +111,7 @@ impl LavmfxApp {
         self.osc_query.server = std::env::var("LAVMFX_SCREENSHOT_OSCQ").unwrap_or_default();
         self.osc_query.demo = true;
         self.connect_osc_query();
-        dock::open_osc_query(&mut self.dock);
+        self.edit_dock(dock::open_osc_query);
     }
 
     pub(super) fn osc_query_panel(&mut self, ui: &mut egui::Ui) {

@@ -919,7 +919,11 @@ impl TabViewer for Viewer<'_> {
 
 /// Draw the dock filling `ui`.
 pub fn show(app: &mut LavmfxApp, ui: &mut Ui) {
-    let mut dock = std::mem::replace(&mut app.dock, DockState::new(Vec::new()));
+    // Panels get a copy of the layout to read; what they change goes
+    // through `edit_dock`, run on the real one below.
+    let copy = app.dock.clone();
+    let mut dock = std::mem::replace(&mut app.dock, copy);
+    app.dock_drawing = true;
     app.fft_panel_shown = is_visible(&dock, Tab::ExternalFft);
     let style = super::theme::dock_style(ui);
     let leaves = dock
@@ -944,6 +948,10 @@ pub fn show(app: &mut LavmfxApp, ui: &mut Ui) {
     let app = viewer.app;
     tab_menu_chevrons(ui, &dock, bar_h);
     app.dock = dock;
+    app.dock_drawing = false;
+    for f in std::mem::take(&mut app.dock_later) {
+        f(&mut app.dock);
+    }
     if let Some(t) = picked {
         focus_tab(&mut app.dock, t);
     }

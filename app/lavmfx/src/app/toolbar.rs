@@ -271,9 +271,9 @@ impl LavmfxApp {
     /// Bring the External FFT panel to the front, opening it if needed.
     pub(super) fn show_external_fft(&mut self) {
         if !dock::is_open(&self.dock, dock::Tab::ExternalFft) {
-            dock::toggle_tab(&mut self.dock, dock::Tab::ExternalFft);
+            self.edit_dock(move |d| dock::toggle_tab(d, dock::Tab::ExternalFft));
         }
-        dock::focus_tab(&mut self.dock, dock::Tab::ExternalFft);
+        self.edit_dock(move |d| dock::focus_tab(d, dock::Tab::ExternalFft));
     }
 
     /// How many controls follow FFT track `t`: parameters, and buttons and

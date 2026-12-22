@@ -1139,7 +1139,7 @@ impl LavmfxApp {
                 .on_hover_text("Open the Signal Editor (all settings of the selected signal)")
                 .clicked()
             {
-                super::dock::open_signal_editor(&mut self.dock);
+                self.edit_dock(super::dock::open_signal_editor);
             }
         });
         if add_kind == Some(1) {
@@ -1171,7 +1171,7 @@ impl LavmfxApp {
                 self.comp.signals.node(id).map(|n| &n.kind),
                 Some(NodeKind::Value { .. })
             ) {
-                super::dock::open_signal_editor(&mut self.dock);
+                self.edit_dock(super::dock::open_signal_editor);
             }
         }
         self.fft_signal_rows(ui);
@@ -1362,7 +1362,7 @@ impl LavmfxApp {
             if self.comp.signals.panel(id).is_some() {
                 self.show_surface(id, false);
             } else if !simple || super::dock::is_open(&self.dock, super::dock::Tab::SignalEditor) {
-                super::dock::open_signal_editor(&mut self.dock);
+                self.edit_dock(super::dock::open_signal_editor);
             }
         }
         if let Some(id) = remove {
@@ -1451,7 +1451,7 @@ impl LavmfxApp {
         if let Some(id) = picked {
             self.selected_signal = Some(id);
             if !self.fft_panel_shown {
-                super::dock::open_signal_editor(&mut self.dock);
+                self.edit_dock(super::dock::open_signal_editor);
             }
         }
         ui.separator();
@@ -1461,7 +1461,7 @@ impl LavmfxApp {
     pub(super) fn add_math(&mut self, from: Id) {
         let kind = NodeKind::Math(Box::new(Math::of(Operand::Signal(from))));
         self.selected_signal = Some(self.comp.signals.add(&mut self.comp.ids, kind));
-        super::dock::open_signal_editor(&mut self.dock);
+        self.edit_dock(super::dock::open_signal_editor);
     }
 
     /// Before the panels: a signal's Calculate with this was picked.
@@ -1718,7 +1718,7 @@ impl LavmfxApp {
         let track = self.comp.signals.add_colour_sequencer(&mut self.comp.ids);
         ctx.data_mut(|d| d.insert_temp(pending_colour_bind_id(), PendingColourBind { param, track }));
         self.selected_signal = self.comp.signals.track(track).map(|(q, _)| q);
-        super::dock::open_signal_editor(&mut self.dock);
+        self.edit_dock(super::dock::open_signal_editor);
         let name = self.comp.signals.name_of(track).unwrap_or_else(|| "Track".into());
         self.status = format!("{name} drives the colour: edit its steps in the Signal Editor");
     }
@@ -1784,7 +1784,7 @@ impl LavmfxApp {
             self.status = format!("Can't bind {address} to the looper");
         }
         self.selected_signal = Some(id);
-        super::dock::open_signal_editor(&mut self.dock);
+        self.edit_dock(super::dock::open_signal_editor);
     }
 }
 

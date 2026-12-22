@@ -73,6 +73,9 @@ use lavmfx_core::mix::shader_blend;
 use shortcuts::{LearnTarget, learn_target};
 use widgets::{RowOpts, Wheel, choice_combo, choice_combo_with, choice_row, param_row, section, wheel_slider};
 
+/// A change to the dock layout, waiting for the dock to finish drawing.
+type DockEdit = Box<dyn Fn(&mut egui_dock::DockState<dock::Tab>)>;
+
 const COMP_SIZE: (u32, u32) = (1920, 1080);
 const CLIP_W: f32 = 112.0;
 /// Slot height incl. the name strip (`NAME_H`).
@@ -193,6 +196,11 @@ pub struct LavmfxApp {
     native_bc: bool,
     /// Docked panels.
     dock: egui_dock::DockState<dock::Tab>,
+    /// Layout changes panels asked for while the dock was drawing them, run
+    /// on the real layout afterwards (see [`Self::edit_dock`]).
+    dock_later: Vec<DockEdit>,
+    /// The dock is drawing: `dock` is a copy of the layout for reading.
+    dock_drawing: bool,
     /// View-menu toggles.
     view: dock::ViewOptions,
     /// Preferences (saved in `~/.config/lavmfx/preferences.json`).
@@ -468,6 +476,8 @@ impl LavmfxApp {
             drag: None,
             native_bc,
             dock: dock::preset("Default"),
+            dock_later: Vec::new(),
+            dock_drawing: false,
             view: dock::ViewOptions::default(),
             prefs,
             prefs_win: Default::default(),
@@ -2195,6 +2205,17 @@ impl LavmfxApp {
         if let Some(pb) = self.playing.get_mut(li).and_then(Option::as_mut) {
             pb.settings.direction = lavmfx_core::transport::Direction::Pause;
             pb.step(n);
+        }
+    }
+
+    /// Change the dock layout (open, show or focus a panel). While the dock
+    /// draws its panels it holds the layout and `dock` is a copy: the change
+    /// goes to the copy, so panels read it this frame, and again to the real
+    /// layout once drawing is done.
+    pub(super) fn edit_dock(&mut self, f: impl Fn(&mut egui_dock::DockState<dock::Tab>) + 'static) {
+        f(&mut self.dock);
+        if self.dock_drawing {
+            self.dock_later.push(Box::new(f));
         }
     }
 

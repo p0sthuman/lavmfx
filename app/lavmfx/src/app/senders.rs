@@ -375,7 +375,7 @@ impl LavmfxApp {
         };
         let id = self.comp.ids.alloc();
         self.comp.senders.push(Sender::new(id, from, To::osc(address)));
-        super::dock::open_senders(&mut self.dock);
+        self.edit_dock(super::dock::open_senders);
     }
 
     /// Debug hook: one sender of each kind on layer 1's master and a value.

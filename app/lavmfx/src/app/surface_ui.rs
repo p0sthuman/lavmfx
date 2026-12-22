@@ -92,9 +92,9 @@ impl LavmfxApp {
         };
         if r.clicked() {
             if dock::is_open(&self.dock, t) {
-                dock::show_or_hide_tab(&mut self.dock, t);
+                self.edit_dock(move |d| dock::show_or_hide_tab(d, t));
             } else {
-                dock::open_surface_tab(&mut self.dock);
+                self.edit_dock(dock::open_surface_tab);
             }
         }
     }
@@ -107,7 +107,7 @@ impl LavmfxApp {
             edit,
             ..Default::default()
         };
-        dock::open_surface_tab(&mut self.dock);
+        self.edit_dock(dock::open_surface_tab);
     }
 
     /// Once a frame: let go of a button whose press ended out of sight, and
@@ -193,7 +193,7 @@ impl LavmfxApp {
             l.master.inputs.get_or_insert_with(Default::default).bind(id);
         }
         if !dock::is_open(&self.dock, dock::Tab::Signals) {
-            dock::toggle_tab(&mut self.dock, dock::Tab::Signals);
+            self.edit_dock(move |d| dock::toggle_tab(d, dock::Tab::Signals));
         }
         self.show_surface(p, edit);
         if let Some(v) = self.surfaces.views.get_mut(&0).filter(|_| edit) {

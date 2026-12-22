@@ -11,6 +11,8 @@ What changed in each LAVMFX release. Downloads are on the
   audio off (the picture went black): it opens the value box, like every
   slider. The Video / Audio switches are in the Layer panel.
 - The Layer panel shows the layer's video Opacity again (the grid's V fader).
+- The Editor button in the Signals list, and other buttons that open a panel
+  from inside a panel (Senders, Mixer, OSC Query…), work again.
 
 ## 0.4.0 (pre-release)
 

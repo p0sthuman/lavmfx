@@ -215,7 +215,7 @@ impl LavmfxApp {
             error: None,
             cancelled: false,
         });
-        super::dock::add_render_tab(&mut self.dock);
+        self.edit_dock(super::dock::add_render_tab);
         self.focus_tab = Some(super::dock::Tab::Render);
         self.status = format!("Rendering {name}…");
     }

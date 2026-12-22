@@ -312,9 +312,9 @@ impl LavmfxApp {
         };
         if r.clicked() {
             if dock::is_open(&self.dock, t) {
-                dock::show_or_hide_tab(&mut self.dock, t);
+                self.edit_dock(move |d| dock::show_or_hide_tab(d, t));
             } else {
-                dock::open_bin_tab(&mut self.dock, 0);
+                self.edit_dock(move |d| dock::open_bin_tab(d, 0));
             }
         }
     }

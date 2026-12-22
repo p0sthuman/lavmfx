@@ -67,7 +67,7 @@ impl LavmfxApp {
     /// now, move running fades on.
     pub(super) fn tick_mixers(&mut self) {
         if std::mem::take(&mut self.mixer.open) {
-            super::dock::open_mixer(&mut self.dock);
+            self.edit_dock(super::dock::open_mixer);
         }
         for a in std::mem::take(&mut self.mixer.armed) {
             let (mut started, mut waiting) = (false, false);
@@ -124,8 +124,8 @@ impl LavmfxApp {
         m.curve_b.select(1);
         self.comp.add_mixer();
         self.selected_layer = Some(0);
-        super::dock::open_mixer(&mut self.dock);
-        super::dock::focus_tab(&mut self.dock, super::dock::Tab::Layer);
+        self.edit_dock(super::dock::open_mixer);
+        self.edit_dock(move |d| super::dock::focus_tab(d, super::dock::Tab::Layer));
     }
 
     pub(super) fn mixer_panel(&mut self, ui: &mut egui::Ui) {
