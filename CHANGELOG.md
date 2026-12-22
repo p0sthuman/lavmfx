@@ -3,49 +3,11 @@
 What changed in each LAVMFX release. Downloads are on the
 [Releases](https://github.com/p0sthuman/lavmfx/releases) page.
 
-## Unreleased
-
-### Fixed
-
-- Clicking a layer's V or A fader in the grid no longer switches its video or
-  audio off (the picture went black): it opens the value box, like every
-  slider. The Video / Audio switches are in the Layer panel.
-- The Layer panel shows the layer's video Opacity again (the grid's V fader).
-- The Editor button in the Signals list, and other buttons that open a panel
-  from inside a panel (Senders, Mixer, OSC Query…), work again.
-- When another clip starts on the selected layer (autopilot, its arrows, a
-  column, MIDI), the grid selects it and scrolls to it, as the Clip panel and
-  the Media Bin do.
-- A Layer or Group panel pinned to a layer / group stays with it when layers
-  or groups are moved, added or removed (it pinned a position before). Pins
-  are saved with the composition; when the pinned layer is deleted, the panel
-  follows the selection.
-- Media Bin list: rows of clips that aren't playing have a darker background,
-  so the playing ones stand out.
-
-### Changed
-
-- Audio effects look like video effects: one band with a drag handle, the
-  fold arrow, the Dry Wet slider with the effect's name on it, B and ✕. Drag
-  the handle to reorder (the ▲ ▼ buttons are gone).
-- Layer panel: the switches in the Layer band read I A V S B (Ignore column,
-  Audio, Video, Solo, Bypass).
-
-### Added
-
-- Seven colour themes ship with the app (Preferences › Appearance):
-  NeonDark, DeepPurple, CrimsonDark, MintDark, DarkFocus, MonoDark and
-  LightMustard.
-- The toolbar's −, +, <, >, /2, ×2, AUTO, PAUSE, LINK and REC buttons can be
-  mapped to keys, MIDI and OSC, and have control addresses
-  (`/composition/tempocontroller/tempominus`, `tempoplus`, `tempohalve`,
-  `tempodouble`, `tempopull`, `tempopush` (held), `autotempo`, `pause`, `link`,
-  and `/composition/record`).
-
-## 0.4.0 (pre-release)
+## 0.4.1 (pre-release)
 
 Modular control: signals that move any parameter, control panels you build
-yourself, and a Media Bin next to the clip grid.
+yourself, and a Media Bin next to the clip grid. (0.4.0 was not published:
+its changes are all here.)
 From 0.3.5, this update installs from the app.
 
 ### Added
@@ -53,17 +15,26 @@ From 0.3.5, this update installs from the app.
 - **Math signals**: change any signal step by step without writing a formula:
   add, multiply, divide, average, smooth, fall and more, with a number or another
   signal, and the result shown after every step. Right-click a signal ›
-  Calculate with this.
+  Calculate with this, or a parameter's cogwheel › Calculate… to work on one
+  of its inputs.
 - **Signals**: values, formulas, LFOs, step sequencers and gesture loopers
   that parameters follow. Drag one onto any slider, button, clip or list. A
   parameter can follow several, each with its own range, curve, smoothing
-  and formula. A value signal has its own Min and Max.
+  and formula. A value signal has its own Min and Max. Remove all inputs
+  puts back the value the parameter had before.
 - **Control panels**: build panels of sliders, buttons, toggles, XY pads,
   colours, multi-sliders, multi toggles and multi selects. A multi select can
-  select the layers and shows which one is selected. Panels also open as a
+  select the layers and shows which one is selected. A slider stands up,
+  lies down or follows its shape. Panels also open as a
   web page on a phone or tablet, and export / import as files.
 - **Media Bin**: clips outside the grid in bins and pages, with folders that
-  update themselves, search, autopilot and MIDI / OSC control.
+  update themselves, search, autopilot and MIDI / OSC control. Select clips
+  with Ctrl / Shift-click, a box or Shift+arrows and remove them with Delete.
+  Alt-click (or Alt+Enter) previews a clip on the Preview Monitor without
+  playing it; a switch per bin makes a plain click preview instead. The arrow
+  keys move through the clips and Enter plays one; while you work in a bin
+  the arrow keys stay there. × stops the clip on the bin's layer, like the
+  grid's ×.
 - **Mixer**: fades between any two layers or groups, with curves, Cut and
   Fade buttons and Auto-fade.
 - **MIDI clock** in and out, and **timecode out** (MIDI Timecode and LTC).
@@ -76,7 +47,7 @@ From 0.3.5, this update installs from the app.
   Drag one from the External FFT panel or the Signals list onto a parameter,
   button or clip; formulas can use them too. Add tracks of your own, each
   with its gain, **Smooth** and **Fall**. Parameters can also have a band of their own, and Smooth
-  next to Fall.
+  next to Fall. A handle under the spectrum sets its height.
 - **Color LUT** effect for `.cube` files.
 - **Reset Duration**: clips given another length than their file's play at normal
   speed again, all at once. Composition menu › Reset All Clip Durations, a layer's
@@ -85,9 +56,21 @@ From 0.3.5, this update installs from the app.
   every OSC / REST address.
 - **Timeline**: drag Media Bin clips onto a track, like grid clips.
 - **View › Dashboards** hides the Dashboard sections of all panels.
+- **Layouts** (View › Layouts): Clip Launcher, Modular and Hybrid, each a way
+  of working.
+- **Clock panel**: the toolbar's tempo controls as a panel you can dock.
+- **Colour themes**: seven ship with the app (Preferences › Appearance):
+  NeonDark, DeepPurple, CrimsonDark, MintDark, DarkFocus, MonoDark and
+  LightMustard.
+- The toolbar's −, +, <, >, /2, ×2, AUTO, PAUSE, LINK and REC buttons can be
+  mapped to keys, MIDI and OSC, and have control addresses
+  (`/composition/tempocontroller/tempominus`, `tempoplus`, `tempohalve`,
+  `tempodouble`, `tempopull`, `tempopush` (held), `autotempo`, `pause`, `link`,
+  and `/composition/record`).
 - The grid's layer menu has the layer's Autopilot, with On beat.
-- More Preview Monitors, Layer panels and Group panels; panel sections you
-  can sort; saved themes.
+- More Preview Monitors, Layer panels and Group panels (a pinned one stays
+  with its layer or group when they move); panel sections you can sort;
+  saved themes.
 - MCP and REST: tools for signals, senders, Media Bins and mixers.
 - **Copy clips between the grid and the Media Bin**: right-click selected bin clips ›
   Copy to layer puts them behind that layer's last clip; a layer's menu copies all
@@ -108,8 +91,9 @@ From 0.3.5, this update installs from the app.
 - Sliders and faders are filled up to their value, and a slider shows its
   value on it: longer sliders. Click one to type. Positions and counts have
   sliders too.
-- **Layer and Group panels**: blend mode and the switches (B, S, V, A, I; hover for
-  their names) are in the section's band, there when it's folded too. Fade Mode is
+- **Layer and Group panels**: blend mode and the switches (I A V S B: Ignore
+  column, Audio, Video, Solo, Bypass) are in the section's band, there when
+  it's folded too. Fade Mode is
   at the end of the Transition row.
 - **Clip panel**: Transport and Beat Snap are part of Video. Speed has /2 and
   *2 and says how long a pass takes; Duration is only there for still images,
@@ -118,7 +102,11 @@ From 0.3.5, this update installs from the app.
   next to the other Autopilot buttons.
 - **Make Stack** moved to a clip's right-click menu and the Clip menu.
 - Effects take one row each, with a handle to drag them, and the Layer and
-  Group panels are more compact.
+  Group panels are more compact. Audio effects look the same.
+- When another clip starts on the selected layer (autopilot, its arrows, a
+  column, MIDI), the grid selects it and scrolls to it.
+- Panel tab bars bring the front tab into view, and the mouse wheel scrolls
+  them.
 - Parameter cues keep the effect chain of the composition, group or layer
   whose effects they changed.
 - RESYNC also restarts LFOs and timed sequencers.
@@ -126,6 +114,17 @@ From 0.3.5, this update installs from the app.
   External FFT panel.
 
 ### Fixed
+
+- Opening a file dialog (a Color LUT, presets, folders…) could make the
+  desktop end LAVMFX as not responding (seen on KDE). Dialogs no longer hold
+  the app up.
+- **Tempo nudge** (holding < or >) now works while following Ableton Link:
+  it moves LAVMFX's beat against the others without changing the shared
+  tempo. The same with MIDI clock in.
+- Clicking a layer's V or A fader in the grid no longer switches its video or
+  audio off: it opens the value box, like every slider.
+- The Slices tab's scroll bar sits at the panel's edge, and long names end
+  in "…".
 
 - Plain PCM `.wav` files play with sound and show their waveform; they were silent
   when the file didn't name its speaker layout.
