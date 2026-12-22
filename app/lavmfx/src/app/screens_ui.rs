@@ -641,7 +641,7 @@ impl LavmfxApp {
         ui.checkbox(&mut self.outputs.display_info, "Show Display Info");
         ui.checkbox(&mut self.outputs.show_pointer, "Show Mouse Pointer")
             .on_hover_text(
-                "A thin + crosshair on the outputs where the mouse points: over the Composition Monitor \
+                "A thin + crosshair on the outputs where the mouse points: over a preview monitor showing the composition \
              (composition, through every slice that shows that spot) or the Advanced Output editor \
              (its screen), or directly over an output window",
             );

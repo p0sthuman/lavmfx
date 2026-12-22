@@ -3,6 +3,21 @@
 What changed in each LAVMFX release. Downloads are on the
 [Releases](https://github.com/p0sthuman/lavmfx/releases) page.
 
+## Unreleased
+
+### Changed
+
+- **The composition is a choice of the preview monitors**: the separate
+  Composition Monitor is gone. Pick Composition at the top of any preview
+  monitor instead. Layouts saved with the Composition Monitor open with a
+  preview monitor on the composition in its place.
+
+### Added
+
+- **Blend mode on the preview monitor**: a monitor showing a layer or group
+  has its blend mode in the top right corner. It is the same setting as the
+  one in the layer header, so both always agree.
+
 ## 0.4.1 (pre-release)
 
 Modular control: signals that move any parameter, control panels you build
