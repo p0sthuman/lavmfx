@@ -136,6 +136,15 @@ impl Layer {
         }
     }
 
+    /// The blend-mode param as saved, without adding it (`None`: not set,
+    /// or a layer without video).
+    pub fn blend_param(&self) -> Option<&ChoiceParam> {
+        match self.video.as_ref()?.track.mixer.get(BLEND_MODE_KEY) {
+            Some(Param::Choice(c)) => Some(c),
+            _ => None,
+        }
+    }
+
     /// The blend-mode param, created if missing. `None` for a layer without video.
     pub fn blend_mode_mut(&mut self, ids: &mut IdGen) -> Option<&mut ChoiceParam> {
         let mixer = &mut self.video.as_mut()?.track.mixer;
@@ -197,6 +206,14 @@ impl LayerGroup {
         match self.video.as_ref().and_then(|v| v.mixer.get(BLEND_MODE_KEY)) {
             Some(Param::Choice(c)) => mode_index(c),
             _ => 0,
+        }
+    }
+
+    /// The group's blend-mode param as saved, without adding it.
+    pub fn blend_param(&self) -> Option<&ChoiceParam> {
+        match self.video.as_ref()?.mixer.get(BLEND_MODE_KEY) {
+            Some(Param::Choice(c)) => Some(c),
+            _ => None,
         }
     }
 
@@ -543,6 +560,27 @@ mod tests {
         let json = serde_json::to_string(&c).unwrap();
         let back: Composition = serde_json::from_str(&json).unwrap();
         assert_eq!(back.layers[0].blend_mode(), 4);
+    }
+
+    #[test]
+    fn reading_a_blend_mode_adds_nothing() {
+        // An imported layer / group without a blend mode stays without one
+        // when it's only shown.
+        let mut c = Composition::new("t", 1, 1);
+        c.layers[0].video.as_mut().unwrap().track.mixer.clear();
+        assert!(c.layers[0].blend_param().is_none());
+        assert!(c.layers[0].video.as_ref().unwrap().track.mixer.is_empty());
+        let g = c.new_group(&[0], "G");
+        if let Some(v) = c.layergroups[g].video.as_mut() {
+            v.mixer.clear();
+        }
+        assert!(c.layergroups[g].blend_param().is_none());
+        // Once set, it reads back what the mixer holds (even a mode this
+        // build doesn't draw, as an Arena file may have).
+        let ids = &mut c.ids;
+        let b = c.layers[0].blend_mode_mut(ids).unwrap();
+        b.value = "Some Arena Mode".into();
+        assert_eq!(c.layers[0].blend_param().unwrap().value, "Some Arena Mode");
     }
 
     #[test]

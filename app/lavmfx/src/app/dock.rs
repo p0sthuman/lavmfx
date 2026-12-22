@@ -15,7 +15,10 @@ use super::LavmfxApp;
 pub enum Tab {
     /// Layers & clips: the clip grid with deck tabs.
     Clips,
-    /// Composition monitor.
+    /// Retired: the composition is a choice of the preview monitors now.
+    /// Kept so layouts saved with it still load; [`fold_monitor`] turns it
+    /// into a preview monitor showing the composition. Built-in layouts use
+    /// it to mark where that monitor goes.
     Monitor,
     /// Preview monitor: a clip played on its own (thumbnail click).
     Preview,
@@ -80,6 +83,8 @@ pub enum PreviewSource {
     /// The clip whose thumbnail was clicked, played on its own.
     #[default]
     Clip,
+    /// The whole composition, as the outputs get it.
+    Composition,
     /// Layer n (0-based) as it plays, after its effects.
     Layer(usize),
     /// Group n (0-based) after its effects.
@@ -116,9 +121,8 @@ impl Tab {
 }
 
 impl Tab {
-    pub const ALL: [Tab; 22] = [
+    pub const ALL: [Tab; 21] = [
         Tab::Clips,
-        Tab::Monitor,
         Tab::Preview,
         Tab::Composition,
         Tab::Layer,
@@ -342,6 +346,12 @@ pub fn preset_extras(name: &str) -> (Option<ViewOptions>, Option<&'static str>) 
 
 /// A built-in layout (unknown names give "Clip Launcher").
 pub fn preset(name: &str) -> DockState<Tab> {
+    preset_and_monitor(name).0
+}
+
+/// A built-in layout, and the preview monitor that shows the composition in
+/// it (where its Composition Monitor was).
+pub fn preset_and_monitor(name: &str) -> (DockState<Tab>, Option<usize>) {
     let mut d = preset_base(name);
     add_preview(&mut d);
     add_group_tab(&mut d);
@@ -349,7 +359,39 @@ pub fn preset(name: &str) -> DockState<Tab> {
     add_sources_tab(&mut d);
     add_slices_tab(&mut d);
     add_external_fft_tab(&mut d);
-    d
+    let comp = fold_monitor(&mut d);
+    (d, comp)
+}
+
+/// Turn the retired Composition Monitor tab into the first preview monitor
+/// that isn't open, in its place, and say which one (its source is then
+/// set to [`PreviewSource::Composition`]). With every monitor open it's
+/// closed. Run after [`add_preview`], which puts the clip preview below it.
+pub fn fold_monitor(dock: &mut DockState<Tab>) -> Option<usize> {
+    let mut picked = None;
+    while let Some(at) = dock.find_tab(&Tab::Monitor) {
+        let free = (0..=MORE_PREVIEWS).map(preview_tab).find(|t| !is_open(dock, *t));
+        match free {
+            Some(t) => {
+                if let Some((_, tab)) = dock.iter_all_tabs_mut().find(|(p, _)| *p == at) {
+                    *tab = t;
+                }
+                picked = picked.or(t.preview_index());
+            }
+            None => {
+                dock.remove_tab(at);
+            }
+        }
+    }
+    picked
+}
+
+/// Tab of preview monitor `m` (0: the Preview Monitor).
+pub fn preview_tab(m: u8) -> Tab {
+    match m {
+        0 => Tab::Preview,
+        n => Tab::PreviewMore(n - 1),
+    }
 }
 
 /// Add the Sources browser next to the Effects browser if missing.
@@ -732,9 +774,9 @@ pub fn open_new_surface(dock: &mut DockState<Tab>) -> Option<Tab> {
 }
 
 /// Open a new preview monitor (the first free number) next to an open
-/// one, else beside the composition monitor. None when all are open.
+/// one, else beside the clip grid. None when all are open.
 pub fn open_new_preview(dock: &mut DockState<Tab>) -> Option<Tab> {
-    open_new_panel(dock, Tab::PreviewMore, |t| t.preview_index().is_some(), Tab::Monitor)
+    open_new_panel(dock, Tab::PreviewMore, |t| t.preview_index().is_some(), Tab::Clips)
 }
 
 /// Open a new Layer panel beside an open one. None when all are open.
@@ -994,7 +1036,8 @@ impl TabViewer for Viewer<'_> {
         super::widgets::set_fold_scope(ui.ctx(), Some(tab.title()));
         match tab {
             Tab::Clips => self.app.clip_grid(ui),
-            Tab::Monitor => self.app.preview(ui),
+            // Folded away on load; drawn like a monitor on the composition.
+            Tab::Monitor => self.app.composition_view(ui),
             Tab::Preview => self.app.preview_monitor(ui, 0),
             Tab::PreviewMore(_) => self.app.preview_monitor(ui, tab.preview_index().unwrap_or(1)),
             Tab::Composition => self.app.composition_panel(ui),
@@ -1170,7 +1213,7 @@ mod tests {
         let h = preset("Hybrid");
         for t in [
             Tab::Bin(0),
-            Tab::Monitor,
+            Tab::PreviewMore(1),
             Tab::Preview,
             Tab::PreviewMore(0),
             Tab::Signals,
@@ -1305,8 +1348,57 @@ mod tests {
         toggle_tab(&mut d, Tab::Clip);
         assert!(is_open(&d, Tab::Clip));
         let mut empty = DockState::new(Vec::new());
-        toggle_tab(&mut empty, Tab::Monitor);
-        assert!(is_open(&empty, Tab::Monitor));
+        toggle_tab(&mut empty, Tab::Preview);
+        assert!(is_open(&empty, Tab::Preview));
+    }
+
+    #[test]
+    fn composition_monitor_folds_into_a_preview_monitor() {
+        // Every built-in layout: no Composition Monitor, one preview monitor
+        // on the composition, the clip preview still there.
+        for name in PRESETS.iter().chain(&["Default"]) {
+            let (d, m) = preset_and_monitor(name);
+            assert!(!is_open(&d, Tab::Monitor), "{name}");
+            let m = m.unwrap_or_else(|| panic!("{name}: no composition monitor"));
+            assert!(is_open(&d, preview_tab(m as u8)), "{name}");
+            assert!(is_open(&d, Tab::Preview), "{name}: clip preview");
+        }
+        // Hybrid's second monitor keeps layer 2; the composition is the third.
+        assert_eq!(preset_and_monitor("Hybrid").1, Some(2));
+        // In its place, among the tabs it shared.
+        let mut d = DockState::new(vec![Tab::Clips, Tab::Monitor, Tab::Cues]);
+        assert_eq!(fold_monitor(&mut d), Some(0));
+        let tabs: Vec<Tab> = d.iter_all_tabs().map(|(_, t)| *t).collect();
+        assert_eq!(tabs, [Tab::Clips, Tab::Preview, Tab::Cues]);
+        // Every monitor open: it's closed.
+        let mut all: Vec<Tab> = (0..=MORE_PREVIEWS).map(preview_tab).collect();
+        all.push(Tab::Monitor);
+        let mut d = DockState::new(all);
+        assert_eq!(fold_monitor(&mut d), None);
+        assert!(!is_open(&d, Tab::Monitor));
+        // Nothing to fold.
+        assert_eq!(fold_monitor(&mut preset("Modular")), None);
+    }
+
+    #[test]
+    fn layouts_saved_with_the_composition_monitor_still_load() {
+        // A layout file as older versions wrote it ("Monitor" tab, sources
+        // without "Composition").
+        let mut old = DockState::new(vec![Tab::Clips]);
+        let root = NodeIndex::root();
+        old.main_surface_mut().split_below(root, 0.5, vec![Tab::Monitor]);
+        let json = to_json(&old, ViewOptions::default());
+        assert!(json.contains("\"Monitor\""));
+        let mut l: LayoutFile = serde_json::from_str(&json).unwrap();
+        add_preview(&mut l.dock);
+        let m = fold_monitor(&mut l.dock).unwrap();
+        // The clip preview went below it first: the composition is Preview Monitor 2.
+        assert_eq!(m, 1);
+        assert!(is_open(&l.dock, Tab::Preview) && is_open(&l.dock, Tab::PreviewMore(0)));
+        // The new source round-trips.
+        l.view.preview_sources[m] = PreviewSource::Composition;
+        let back: LayoutFile = serde_json::from_str(&to_json(&l.dock, l.view)).unwrap();
+        assert_eq!(back.view.preview_sources[m], PreviewSource::Composition);
     }
 
     #[test]

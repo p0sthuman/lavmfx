@@ -580,8 +580,10 @@ impl LavmfxApp {
             fft_panel_shown: false,
             layer_rows: Vec::new(),
         };
-        if let Some(l) = dock::load_current() {
-            app.apply_layout(l);
+        match dock::load_current() {
+            Some(l) => app.apply_layout(l),
+            // No saved layout: the default one's composition monitor.
+            None => app.apply_preset("Default"),
         }
         app.layout_saved = dock::to_json(&app.dock, app.view);
         if show_output && !app.outputs.is_on() {
@@ -666,7 +668,7 @@ impl LavmfxApp {
                     // XDG_CONFIG_HOME: the setup is saved.
                     // Debug: `LAVMFX_SCREENSHOT_POINTER=1` turns on Output › Show Mouse
                     // Pointer with the output windows embedded (in the screenshot);
-                    // with `LAVMFX_SCREENSHOT_WHEEL=x,y` over the Composition Monitor.
+                    // with `LAVMFX_SCREENSHOT_WHEEL=x,y` over the composition monitor (a preview monitor set to Composition).
                     if std::env::var_os("LAVMFX_SCREENSHOT_POINTER").is_some() {
                         cc.egui_ctx.set_embed_viewports(true);
                         app.outputs.show_pointer = true;
@@ -2991,7 +2993,8 @@ impl LavmfxApp {
 
     /// A built-in layout, with the view switches and colours it comes with.
     fn apply_preset(&mut self, name: &str) {
-        self.dock = dock::preset(name);
+        let comp_monitor;
+        (self.dock, comp_monitor) = dock::preset_and_monitor(name);
         let (view, theme) = dock::preset_extras(name);
         if let Some(v) = view {
             self.view.set_switches(&v);
@@ -3002,6 +3005,9 @@ impl LavmfxApp {
                     self.view.preview_sources[i] = v.preview_sources[i];
                 }
             }
+        }
+        if let Some(m) = comp_monitor {
+            self.view.preview_sources[m] = dock::PreviewSource::Composition;
         }
         if let Some(t) = theme.and_then(|n| themes::builtin().into_iter().find(|t| t.name == n)) {
             self.set_look(&t.look);
@@ -3023,6 +3029,11 @@ impl LavmfxApp {
             self.set_look(look);
         }
         dock::add_preview(&mut self.dock);
+        // Layouts saved with the Composition Monitor: a preview monitor on
+        // the composition in its place.
+        if let Some(m) = dock::fold_monitor(&mut self.dock) {
+            self.view.preview_sources[m] = dock::PreviewSource::Composition;
+        }
         dock::add_group_tab(&mut self.dock);
         dock::add_effects_tab(&mut self.dock);
         dock::add_sources_tab(&mut self.dock);
@@ -5565,7 +5576,9 @@ impl LavmfxApp {
         }
     }
 
-    fn preview(&mut self, ui: &mut egui::Ui) {
+    /// The composition as the outputs get it (a preview monitor set to
+    /// Composition).
+    pub(super) fn composition_view(&mut self, ui: &mut egui::Ui) {
         let (cw, ch) = self.compositor.size();
         let aspect = cw as f32 / ch as f32;
         let w = ui.available_width();

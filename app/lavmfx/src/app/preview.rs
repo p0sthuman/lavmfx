@@ -2,8 +2,10 @@
 //! the composition (thumbnail click), so it can be checked before
 //! triggering it live; it uses its own small compositor and texture and
 //! follows the clip's transport params like a live clip. A monitor can show
-//! a layer or a group instead (its picker): the main compositor's copy of
-//! that layer / group after its effects (a route, as Video Router reads).
+//! the whole composition instead (its picker), or a layer or a group: the
+//! main compositor's copy of that layer / group after its effects (a route,
+//! as Video Router reads). On a layer or group, the blend mode button in the
+//! top right corner sets how that layer / group mixes into the composition.
 
 use eframe::egui::{self, Color32, RichText, pos2, vec2};
 use lavmfx_render::{FrameInput, LayerDraw};
@@ -191,7 +193,8 @@ impl LavmfxApp {
         use lavmfx_render::Route;
         let mut out = Vec::new();
         for (m, src) in self.view.preview_sources.iter().enumerate() {
-            if !dock::is_open(&self.dock, preview_tab(m)) {
+            let tab = dock::preview_tab(u8::try_from(m).unwrap_or(u8::MAX));
+            if !dock::is_open(&self.dock, tab) {
                 continue;
             }
             let r = match *src {
@@ -209,23 +212,35 @@ impl LavmfxApp {
     fn preview_source_name(&self, src: PreviewSource) -> String {
         match src {
             PreviewSource::Clip => "Clip preview".into(),
+            PreviewSource::Composition => "Composition".into(),
             PreviewSource::Layer(l) => numbered("Layer", l, self.comp.layers.get(l).map(|x| &x.name.value)),
             PreviewSource::Group(g) => numbered("Group", g, self.comp.layergroups.get(g).map(|x| &x.name.value)),
         }
     }
 
-    /// Preview monitor `m` (0: the Preview Monitor): its picker, then what
-    /// it shows.
+    /// Preview monitor `m` (0: the Preview Monitor): its picker and, on a
+    /// layer or group, its blend mode in the top right corner; then what it
+    /// shows.
     pub(super) fn preview_monitor(&mut self, ui: &mut egui::Ui, m: usize) {
         let src = self.view.preview_sources.get(m).copied().unwrap_or_default();
         let mut pick = src;
+        // Room for the blend mode on the right.
+        let blend_w = if blend_target(src).is_some() { 130.0 } else { 0.0 };
         ui.horizontal(|ui| {
+            let gap = if blend_w > 0.0 {
+                blend_w + ui.spacing().item_spacing.x
+            } else {
+                0.0
+            };
             egui::ComboBox::from_id_salt(("preview-source", m))
-                .width(ui.available_width().min(220.0))
+                .width((ui.available_width() - gap).clamp(60.0, 220.0))
+                .truncate()
                 .selected_text(self.preview_source_name(src))
                 .show_ui(ui, |ui| {
                     ui.selectable_value(&mut pick, PreviewSource::Clip, "Clip preview")
                         .on_hover_text("The clip whose thumbnail you click, played on its own");
+                    ui.selectable_value(&mut pick, PreviewSource::Composition, "Composition")
+                        .on_hover_text("The whole composition, as the outputs get it");
                     if !self.comp.layers.is_empty() {
                         ui.separator();
                     }
@@ -243,9 +258,15 @@ impl LavmfxApp {
                 })
                 .response
                 .on_hover_text(
-                    "What this monitor shows: the clip preview, or a layer / group as it plays \
-                     (after its effects, before its opacity), e.g. the layer a Media Bin plays on",
+                    "What this monitor shows: the clip preview, the composition, or a layer / group \
+                     as it plays (after its effects, before its opacity), e.g. the layer a Media Bin plays on",
                 );
+            if blend_w > 0.0 {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.spacing_mut().combo_width = blend_w.min(ui.available_width()).max(40.0);
+                    self.preview_blend(ui, m, src);
+                });
+            }
         });
         if pick != src
             && let Some(s) = self.view.preview_sources.get_mut(m)
@@ -254,8 +275,73 @@ impl LavmfxApp {
         }
         match pick {
             PreviewSource::Clip => self.preview_clip_view(ui),
+            PreviewSource::Composition => self.composition_view(ui),
             PreviewSource::Layer(l) => self.preview_route_view(ui, m, pick, l < self.comp.layers.len()),
             PreviewSource::Group(g) => self.preview_route_view(ui, m, pick, g < self.comp.layergroups.len()),
+        }
+    }
+
+    /// The blend mode of the layer / group monitor `m` shows, as a combo
+    /// (top right of the monitor). It edits the same parameter as the Layer /
+    /// Group panel and the layer header, so they all agree. Shown from the
+    /// saved value without adding one: an imported composition (`.avc`) whose
+    /// layer has no blend mode isn't changed by being looked at; the param is
+    /// only created when a mode is picked. Modes this build can't draw yet
+    /// stay as they are, marked "*".
+    fn preview_blend(&mut self, ui: &mut egui::Ui, m: usize, src: PreviewSource) {
+        use lavmfx_core::mix::shader_blend;
+        let ids = &mut self.comp.ids;
+        let (shown, hover) = match src {
+            PreviewSource::Layer(l) => match self.comp.layers.get(l) {
+                Some(layer) if layer.video.is_some() => (
+                    layer
+                        .blend_param()
+                        .cloned()
+                        .unwrap_or_else(|| lavmfx_core::mix::blend_mode_param(&mut lavmfx_core::id::IdGen::default())),
+                    "How this layer mixes into the composition (its blend mode)",
+                ),
+                _ => return,
+            },
+            PreviewSource::Group(g) => match self.comp.layergroups.get(g) {
+                Some(group) if group.video.is_some() => (
+                    group.blend_param().cloned().unwrap_or_else(|| {
+                        lavmfx_core::defaults::choice(
+                            &mut lavmfx_core::id::IdGen::default(),
+                            lavmfx_core::defaults::LAYER_BLEND_MODES,
+                            "Alpha",
+                        )
+                    }),
+                    "How this group mixes into the composition (its blend mode)",
+                ),
+                _ => return,
+            },
+            PreviewSource::Clip | PreviewSource::Composition => return,
+        };
+        let mut pick = shown.clone();
+        let r = ui.scope(|ui| {
+            super::widgets::choice_combo_with(ui, ("preview-blend", m), hover, &mut pick, |n| {
+                shader_blend(n).is_some()
+            });
+        });
+        // Learn (MIDI / OSC / key) on the real param, once there is one.
+        let saved_id = match src {
+            PreviewSource::Layer(l) => self.comp.layers.get(l).and_then(|x| x.blend_param()).map(|b| b.id),
+            PreviewSource::Group(g) => self.comp.layergroups.get(g).and_then(|x| x.blend_param()).map(|b| b.id),
+            _ => None,
+        };
+        if let Some(id) = saved_id {
+            super::shortcuts::learn_target(ui, r.response.rect, super::shortcuts::LearnTarget::Param(id));
+        }
+        if pick.value == shown.value {
+            return;
+        }
+        let to = match src {
+            PreviewSource::Layer(l) => self.comp.layers.get_mut(l).and_then(|x| x.blend_mode_mut(ids)),
+            PreviewSource::Group(g) => self.comp.layergroups.get_mut(g).and_then(|x| x.blend_mode_mut(ids)),
+            _ => None,
+        };
+        if let Some(to) = to {
+            to.select_value(&pick.value);
         }
     }
 
@@ -265,7 +351,7 @@ impl LavmfxApp {
         let r = match src {
             PreviewSource::Layer(l) => Route::Layer(l as u32),
             PreviewSource::Group(g) => Route::Group(g as u32),
-            PreviewSource::Clip => return,
+            PreviewSource::Clip | PreviewSource::Composition => return,
         };
         let view = exists.then(|| self.compositor.route_view(r)).flatten();
         let Some(view) = view else {
@@ -319,7 +405,7 @@ impl LavmfxApp {
                     self.selected_group = Some(g);
                     self.focus_tab = Some(Tab::Group);
                 }
-                PreviewSource::Clip => {}
+                PreviewSource::Clip | PreviewSource::Composition => {}
             }
         }
     }
@@ -438,12 +524,9 @@ impl LavmfxApp {
     }
 }
 
-/// Tab of preview monitor `m`.
-fn preview_tab(m: usize) -> Tab {
-    match m {
-        0 => Tab::Preview,
-        n => Tab::PreviewMore(u8::try_from(n - 1).unwrap_or(u8::MAX)),
-    }
+/// The layer or group whose blend mode a monitor showing `src` sets.
+fn blend_target(src: PreviewSource) -> Option<PreviewSource> {
+    matches!(src, PreviewSource::Layer(_) | PreviewSource::Group(_)).then_some(src)
 }
 
 /// An empty monitor with a hint in the middle.
