@@ -16,6 +16,7 @@ What changed in each LAVMFX release. Downloads are on the
 
 ### Added
 
+- An effect's opacity slider in its header band (any chain) takes a signal or control panel control dropped on it, can be learnt for MIDI / keys / OSC, shows its link mark, and right-click unlinks.
 - The log names every step of a frame that takes over 50 ms ("hitch: 'publish signals' took 155 ms"), at most once every 5 s with a count of the rest, and the REST / MCP overview gives `performance`: the number of hitches since the start and the slowest step. `tools/mcp-check.py` checks 10 s of playback for hitches, and `--only <text>` runs just the matching checks.
 - "Link to the selected layer" (Signals panel, a control panel's settings while editing, the Edit … Shortcuts window): a layer's buttons, switches and lists (Autopilot, dashboard switches…) that you then link a signal or control panel control to, or map a shortcut to, are saved as `/composition/selectedlayer/…`, so one controller button or panel button works on whichever layer is selected. Sliders a signal is dropped on still follow on their own layer.
 - **Blend mode on the preview monitor**: a monitor showing a layer or group

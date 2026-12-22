@@ -13,7 +13,7 @@ use super::shortcuts::{LearnTarget, learn_target};
 use super::theme::ROW_H;
 use super::widgets::{
     Icon, RowOpts, Wheel, band_right, bool_param_row, category, choice_combo_with, choice_row, drag_grip, fold_arrow,
-    icon_button, param_row, reset_on_right_click, search_field, section_header, toggle_box, wheel_slider,
+    icon_button, param_row, search_field, section_header, toggle_box, wheel_slider,
 };
 
 /// Widths of an effect band's drag handle and fold arrow.
@@ -483,7 +483,9 @@ fn effect_block(
             {
                 o.set(d);
             }
-            reset_on_right_click(&r, o, None);
+            // Signals dropped on it drive it; learn mode maps it; right-click
+            // resets it, or unlinks what drives it.
+            super::signals_ui::fader_target(ui, &r, o, None);
             let tip = if rendered {
                 format!(
                     "{}: opacity {:.0} % (double-click: reset)",
