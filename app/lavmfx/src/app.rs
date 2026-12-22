@@ -2994,6 +2994,13 @@ impl LavmfxApp {
         let (view, theme) = dock::preset_extras(name);
         if let Some(v) = view {
             self.view.set_switches(&v);
+            // The extra preview monitors the layout opens show what it says.
+            for n in 0..dock::MORE_PREVIEWS {
+                if dock::is_open(&self.dock, dock::Tab::PreviewMore(n)) {
+                    let i = usize::from(n) + 1;
+                    self.view.preview_sources[i] = v.preview_sources[i];
+                }
+            }
         }
         if let Some(t) = theme.and_then(|n| themes::builtin().into_iter().find(|t| t.name == n)) {
             self.set_look(&t.look);
@@ -3317,7 +3324,10 @@ impl LavmfxApp {
                         "The Media Bin instead of the clip grid, the Composition, Layer and Clip panels side by side, \
                          the Clock panel instead of the toolbar, signals; LightMustard colours"
                     }
-                    "Hybrid" => "The clip grid and the Media Bin side by side, with the Clock panel and signals; DarkFocus colours",
+                    "Hybrid" => {
+                        "The Media Bin in front of the grid and the timeline, two preview monitors, signals, \
+                         cues, toolbar on; DarkFocus colours"
+                    }
                     _ => "Moves the panels only",
                 };
                 if ui.button(*name).on_hover_text(hover).clicked() {

@@ -322,7 +322,20 @@ pub fn preset_extras(name: &str) -> (Option<ViewOptions>, Option<&'static str>) 
             }),
             Some("LightMustard"),
         ),
-        "Hybrid" => (Some(all_on), Some("DarkFocus")),
+        "Hybrid" => (
+            Some(ViewOptions {
+                crossfader: false,
+                audio_controls: false,
+                // Preview Monitor 2 shows layer 2.
+                preview_sources: {
+                    let mut p = all_on.preview_sources;
+                    p[1] = PreviewSource::Layer(1);
+                    p
+                },
+                ..all_on
+            }),
+            Some("DarkFocus"),
+        ),
         _ => (None, None),
     }
 }
@@ -580,16 +593,24 @@ fn preset_base(name: &str) -> DockState<Tab> {
             t.split_right(rest, 0.48, vec![Clip]);
             d
         }
-        // Clip Launcher's panels, the Media Bin beside the grid and the clock
-        // and signals beside the Clip panel.
+        // The user's arrangement. Top: the monitors (preview and a second one
+        // on layer 2 below), the Media Bin in front of the grid and the
+        // timeline, signals, External FFT / SMPTE. Bottom: Composition,
+        // Group, Layer and Clip side by side, cues and the browsers.
         "Hybrid" => {
-            let mut d = DockState::new(vec![Clips]);
+            let mut d = DockState::new(vec![Monitor]);
             let t = d.main_surface_mut();
-            let [top, bottom] = t.split_below(root, 0.45, vec![Monitor]);
-            t.split_right(top, 0.66, vec![Bin(0)]);
-            let [_, rest] = t.split_right(bottom, 0.24, vec![Composition, Layer, Group, Mixer]);
-            let [_, right] = t.split_right(rest, 0.36, vec![Clip]);
-            t.split_right(right, 0.58, vec![Clock, Signals, SignalEditor, Surface(0)]);
+            let [top, bottom] = t.split_below(root, 0.435, vec![Composition]);
+            let [top, _] = t.split_right(top, 0.832, vec![ExternalFft, Smpte]);
+            let [top, _] = t.split_right(top, 0.803, vec![Signals, SignalEditor]);
+            let [mon, _] = t.split_right(top, 0.236, vec![Clips, Bin(0), Timeline]);
+            let [_, previews] = t.split_below(mon, 0.5, vec![Preview]);
+            t.split_right(previews, 0.5, vec![PreviewMore(0)]);
+            let [bottom, _] = t.split_right(bottom, 0.798, vec![Cues, Effects, Sources, Slices]);
+            let [_, rest] = t.split_right(bottom, 0.249, vec![Group]);
+            let [_, rest] = t.split_right(rest, 0.342, vec![Layer]);
+            t.split_right(rest, 0.472, vec![Clip]);
+            focus_tab(&mut d, Bin(0));
             d
         }
         "Big Monitor" => {
@@ -1146,6 +1167,21 @@ mod tests {
             assert!(is_visible(&m, t), "Modular shows {t:?}");
         }
         assert!(!is_open(&m, Tab::Clips), "Modular has no clip grid");
+        let h = preset("Hybrid");
+        for t in [
+            Tab::Bin(0),
+            Tab::Monitor,
+            Tab::Preview,
+            Tab::PreviewMore(0),
+            Tab::Signals,
+            Tab::Clip,
+        ] {
+            assert!(is_visible(&h, t), "Hybrid shows {t:?}");
+        }
+        assert!(is_open(&h, Tab::Clips) && is_open(&h, Tab::Timeline) && is_open(&h, Tab::Cues));
+        let hv = preset_extras("Hybrid").0.unwrap();
+        assert!(hv.toolbar && !hv.crossfader && !hv.audio_controls);
+        assert_eq!(hv.preview_sources[1], PreviewSource::Layer(1));
         assert_eq!(preset_extras("Big Monitor"), (None, None), "panels only");
         // Unknown names (old settings) give Clip Launcher's panels.
         assert_eq!(
@@ -1234,8 +1270,11 @@ mod tests {
         // Layouts that don't come with a control panel.
         for name in PRESETS.iter().filter(|n| !is_open(&preset(n), Tab::Surface(0))) {
             let mut d = preset(name);
+            let grid = is_visible(&d, Tab::Clips);
             assert_eq!(open_new_surface(&mut d), Some(Tab::Surface(0)));
-            assert!(is_visible(&d, Tab::Surface(0)) && is_visible(&d, Tab::Clips), "{name}");
+            // Beside the grid: both in view (Hybrid has the Media Bin in front of it).
+            assert!(is_visible(&d, Tab::Surface(0)), "{name}");
+            assert_eq!(is_visible(&d, Tab::Clips), grid, "{name}");
             for n in 1..=MORE_PREVIEWS {
                 assert_eq!(open_new_surface(&mut d), Some(Tab::Surface(n)));
             }
@@ -1247,7 +1286,8 @@ mod tests {
 
     #[test]
     fn smpte_opens_beside_external_fft() {
-        for name in PRESETS {
+        // Hybrid opens it there itself.
+        for name in PRESETS.iter().filter(|n| !is_open(&preset(n), Tab::Smpte)) {
             let mut d = preset(name);
             toggle_tab(&mut d, Tab::Smpte);
             let (a, b) = (d.find_tab(&Tab::Smpte).unwrap(), d.find_tab(&Tab::ExternalFft).unwrap());
