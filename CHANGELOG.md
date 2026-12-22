@@ -34,6 +34,7 @@ What changed in each LAVMFX release. Downloads are on the
 
 ### Fixed
 
+- The output went black and stayed black when a control panel button, a link, OSC, MIDI or REST changed a composition-level control (an effect's bypass on the composition, master, tempo…) while a Media Bin clip or timeline clip was playing: the change rebuilt the composition and dropped the clips staged for playback. Pressing the same button in the app was fine.
 - OSC / MIDI / REST control of composition-level parameters (master, bypass, tempo buttons, the composition's effects) serialised every Media Bin each time: ~25 ms per message in a show with full bins. It now leaves the bins out (~1 ms).
 - Playback stuttered once a second in compositions with signal links (a 24 MB composition with 24 links: a ~190 ms frame every second). The app looked up every link's parameter again on a timer; it now does so only when layers, clips, effects or signals change.
 - Control panels' web page on phones: touching a control no longer draws the browser's blue highlight box around it (or around a whole multi-slider).

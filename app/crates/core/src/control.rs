@@ -1529,8 +1529,10 @@ fn with_owner<R>(
         ["bins", b, rest @ ..] if index(b).is_some() && rest.first() != Some(&"pages") => {
             let bin = comp.bins.get_mut(index(b)?)?;
             let pages = std::mem::take(&mut bin.pages);
+            let cycle = bin.cycle; // runtime: where Cycle sends the next clip
             let r = round_trip_json(bin, write_back, |j| g(j, rest));
             bin.pages = pages;
+            bin.cycle = cycle;
             r
         }
         _ => {
@@ -1546,7 +1548,23 @@ fn with_owner<R>(
             } else {
                 std::mem::take(&mut comp.bins)
             };
+            // Signals keep runtime state (FFT levels, compiled formulas) a
+            // rebuild from JSON would reset: only their own addresses need them.
+            let in_signals = path.first() == Some(&"signals");
+            let signals = if in_signals {
+                Default::default()
+            } else {
+                std::mem::take(&mut comp.signals)
+            };
+            // The clips Media Bins and the timeline play are staged here and
+            // never saved: rebuilt from JSON they'd be gone and their layers
+            // black.
+            let staged = std::mem::take(&mut comp.timeline.staged);
             let r = round_trip_json(comp, write_back, |j| g(j, path));
+            comp.timeline.staged = staged;
+            if !in_signals {
+                comp.signals = signals;
+            }
             if path.first() != Some(&"bins") {
                 comp.bins = bins;
             }
@@ -2142,6 +2160,36 @@ mod tests {
         assert_eq!(go("preload", Value::Str("off".into())), bin(Preload(false)));
         assert_eq!(go("clickpreview", Value::Trigger), bin(ClickPreviews(true)));
         assert_eq!(go("clickpreview", Value::Float(0.2)), bin(ClickPreviews(false)));
+    }
+
+    #[test]
+    fn composition_writes_keep_staged_clips_and_signals() {
+        let mut c = Composition::new("T", 1, 1);
+        let staged = crate::model::Clip::empty(&mut c.ids);
+        c.timeline.staged.push(staged.clone());
+        let fader = c.signals.add_value(&mut c.ids, 0.25);
+        c.signals.rename(fader, "Fader").unwrap();
+        let s = Selection::default();
+        for (a, v) in [
+            ("/composition/bypassed", Value::Bool(true)),
+            ("/composition/master", Value::Float(0.5)),
+        ] {
+            assert_eq!(apply(&mut c, &s, a, &v), Outcome::Changed, "{a}");
+            assert_eq!(
+                c.timeline.staged,
+                std::slice::from_ref(&staged),
+                "{a}: a playing bin clip is staged here"
+            );
+        }
+        assert!(c.bypassed.value);
+        assert_eq!(c.signals.value_of(fader), Some(0.25));
+        // A signal's own address still writes it.
+        assert_eq!(
+            apply(&mut c, &s, "/composition/signals/fader", &Value::Float(0.75)),
+            Outcome::Changed
+        );
+        assert_eq!(c.signals.value_of(fader), Some(0.75));
+        assert_eq!(c.timeline.staged.len(), 1);
     }
 
     #[test]
