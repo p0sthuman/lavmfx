@@ -69,6 +69,8 @@ pub enum Tab {
 
 /// Extra preview monitors at most (besides the Preview Monitor).
 pub const MORE_PREVIEWS: u8 = 7;
+/// Layer / Group panels there can be: the first one and the numbered ones.
+pub const PANELS: usize = 1 + MORE_PREVIEWS as usize;
 
 /// What a preview monitor shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -223,11 +225,12 @@ pub struct ViewOptions {
     /// What each preview monitor shows (0: the Preview Monitor, then
     /// Preview Monitor 2…).
     pub preview_sources: [PreviewSource; 1 + MORE_PREVIEWS as usize],
-    /// The layer each Layer panel shows (0: the Layer panel, then Layer
-    /// Panel 2…); None follows the selected layer.
-    pub layer_pins: [Option<usize>; 1 + MORE_PREVIEWS as usize],
+    /// Layouts saved before pins were kept with the composition: the layer
+    /// each Layer panel showed, by position. Read once into the composition's
+    /// pins (by id), then cleared.
+    pub layer_pins: [Option<usize>; PANELS],
     /// The same for the Group panels.
-    pub group_pins: [Option<usize>; 1 + MORE_PREVIEWS as usize],
+    pub group_pins: [Option<usize>; PANELS],
 }
 
 fn yes() -> bool {
