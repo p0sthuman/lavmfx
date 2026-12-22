@@ -604,8 +604,19 @@ impl LavmfxApp {
         for (i, dev, msg, b) in out {
             // Same-named output if open (most controllers), else all.
             let to = dev.filter(|d| names.contains(d));
+            let label = MidiShortcut {
+                device: None,
+                kind: msg.kind,
+                channel: msg.channel,
+                number: msg.number,
+                address: String::new(),
+                action: KeyKind::Trigger,
+                takeover: None,
+            }
+            .label();
             for n in names.iter().filter(|n| to.as_ref().is_none_or(|d| d == *n)) {
                 o.send(Some(n), &msg);
+                self.ctl_mon.note_out("MIDI", format!("{n}: {label} = {b}"));
             }
             self.midi.sent.insert(i, b);
         }

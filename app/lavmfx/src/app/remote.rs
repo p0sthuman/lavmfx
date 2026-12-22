@@ -384,13 +384,21 @@ impl LavmfxApp {
         let Some(out) = r.osc_out.as_mut() else { return };
         let slice = (r.tick % REFRESH_TICKS) as usize;
         for (i, (a, v)) in vals.into_iter().enumerate() {
-            if r.sent.get(&a) != Some(&v) || i % REFRESH_TICKS as usize == slice {
+            let changed = r.sent.get(&a) != Some(&v);
+            if changed || i % REFRESH_TICKS as usize == slice {
                 out.send(&a, &v);
+                // The Control Monitor shows changes, not the slow resend of every value.
+                if changed {
+                    self.ctl_mon
+                        .note_out("OSC", format!("{a} {}", super::control_monitor::value_text(&v)));
+                }
                 r.sent.insert(a, v);
             }
         }
         for (a, v) in slot_vals {
             out.send(&a, &v);
+            self.ctl_mon
+                .note_out("OSC", format!("{a} {}", super::control_monitor::value_text(&v)));
         }
         out.flush();
         super::prof::mark("osc: send");

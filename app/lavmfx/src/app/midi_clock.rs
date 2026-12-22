@@ -25,6 +25,9 @@ pub struct MidiClockState {
     stopped: bool,
     thread: Option<MidiSync>,
     to: Vec<String>,
+    /// What the Control Monitor last said the clock out does: devices,
+    /// running, tempo (×10).
+    shown: Option<(Vec<String>, bool, i64)>,
 }
 
 impl MidiClockState {
@@ -63,6 +66,26 @@ impl LavmfxApp {
                 .map_err(|e| log::warn!("MIDI clock / timecode: {e}"))
                 .ok();
         }
+        // The Control Monitor: the clock out's state when it changes (not its
+        // 24 ticks a beat).
+        let now = (
+            st.to.clone(),
+            self.show_render.is_none() && !self.clock.paused(),
+            (self.clock.bpm * 10.0).round() as i64,
+        );
+        if st.to.is_empty() {
+            st.shown = None;
+        } else if st.shown.as_ref() != Some(&now) {
+            let text = format!(
+                "clock → {}: {} at {:.1} BPM",
+                now.0.join(", "),
+                if now.1 { "running" } else { "stopped" },
+                now.2 as f64 / 10.0
+            );
+            st.shown = Some(now);
+            self.ctl_mon.note_out("MIDI", text);
+        }
+        let st = &mut self.midi_clock;
         if let Some(t) = &st.thread {
             t.set(SyncState {
                 ports: self.midi.outputs.as_ref().map(|o| o.ports()).unwrap_or_default(),
