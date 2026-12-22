@@ -401,10 +401,74 @@ fn tab_width(ui: &Ui, title: &str) -> f32 {
     galley.size().x + 16.0 + 22.0
 }
 
+/// egui_dock's add-button width (the tab-menu button at a tab bar's end).
+const TAB_MENU_W: f32 = 24.0;
+
+/// Tab-bar scroll (egui_dock's: 0 or less, tabs moved left by its size)
+/// that shows a tab `w` wide starting `x` into the tabs, in a bar `avail`
+/// wide; the same scroll if it's already in view.
+fn scroll_to_show(scroll: f32, x: f32, w: f32, avail: f32) -> f32 {
+    if x + scroll < 0.0 || w >= avail {
+        -x
+    } else if x + w + scroll > avail {
+        avail - (x + w)
+    } else {
+        scroll
+    }
+}
+
+/// Panels whose front tab changed since the last frame (picked in the tab
+/// menu, View › Panels, a button that opens a panel…) scroll their tab bar
+/// so that tab is in view. The tab bar keeps the scroll the user gave it
+/// otherwise.
+fn show_front_tabs(ui: &Ui, dock: &mut DockState<Tab>) {
+    let id = Id::unique("dock-front-tabs");
+    let before: Vec<Tab> = ui.data(|d| d.get_temp(id)).unwrap_or_default();
+    let mut now = Vec::new();
+    for (_, leaf) in dock.iter_leaves_mut() {
+        let Some(front) = leaf.tabs.get(leaf.active.0).copied() else {
+            continue;
+        };
+        now.push(front);
+        if before.contains(&front) || leaf.tab_bar_hidden {
+            continue;
+        }
+        let x: f32 = leaf.tabs[..leaf.active.0]
+            .iter()
+            .map(|t| tab_width(ui, t.title()))
+            .sum();
+        let w = tab_width(ui, front.title());
+        let scroll = scroll_to_show(leaf.scroll, x, w, leaf.rect.width() - TAB_MENU_W);
+        if scroll != leaf.scroll {
+            leaf.scroll = scroll;
+            ui.ctx().request_repaint();
+        }
+    }
+    ui.data_mut(|d| d.insert_temp(id, now));
+}
+
+/// The mouse wheel over a tab bar scrolls its tabs sideways (up / down too),
+/// and nothing else. Done here, before the dock is drawn, so a panel below
+/// doesn't also take the wheel; egui_dock limits the scroll to the tabs.
+fn wheel_on_tab_bars(ui: &Ui, dock: &mut DockState<Tab>, bar_h: f32) {
+    let (pos, delta) = ui.input(|i| (i.pointer.hover_pos(), i.smooth_scroll_delta));
+    let (Some(pos), true) = (pos, delta != egui::Vec2::ZERO) else {
+        return;
+    };
+    for (_, leaf) in dock.iter_leaves_mut() {
+        let bar = egui::Rect::from_min_size(leaf.rect.min, egui::vec2(leaf.rect.width(), bar_h));
+        if !leaf.tab_bar_hidden && bar.contains(pos) {
+            leaf.scroll = (leaf.scroll + delta.x + delta.y).min(0.0);
+            ui.ctx().input_mut(|i| i.smooth_scroll_delta = egui::Vec2::ZERO);
+            return;
+        }
+    }
+}
+
 /// A chevron on each panel's tab-menu button: bright when some tabs don't fit
 /// the bar (they're in the menu), dim when all are visible.
 fn tab_menu_chevrons(ui: &Ui, dock: &DockState<Tab>, bar_h: f32) {
-    const BUTTON: f32 = 24.0; // egui_dock's add-button width
+    const BUTTON: f32 = TAB_MENU_W;
     let pal = super::theme::pal(ui);
     for (_, leaf) in dock.iter_leaves() {
         if leaf.tabs.is_empty() || leaf.tab_bar_hidden || leaf.rect.width() < BUTTON {
@@ -945,6 +1009,8 @@ pub fn show(app: &mut LavmfxApp, ui: &mut Ui) {
         picked: None,
     };
     let bar_h = style.tab_bar.height;
+    wheel_on_tab_bars(ui, &mut dock, bar_h);
+    show_front_tabs(ui, &mut dock);
     egui_dock::DockArea::new(&mut dock)
         .id(egui::Id::unique("lavmfx-dock"))
         .style(style)
@@ -972,6 +1038,18 @@ pub fn show(app: &mut LavmfxApp, ui: &mut Ui) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn front_tab_scrolls_into_view_only_when_hidden() {
+        // Bar 100 wide; tab 40 wide at 200 → scrolled so it ends at the right edge.
+        assert_eq!(scroll_to_show(0.0, 200.0, 40.0, 100.0), -140.0);
+        // Left of the view → it starts at the left edge.
+        assert_eq!(scroll_to_show(-150.0, 50.0, 40.0, 100.0), -50.0);
+        // Already in view → the scroll stays.
+        assert_eq!(scroll_to_show(-30.0, 60.0, 40.0, 100.0), -30.0);
+        // Wider than the bar → its start shows.
+        assert_eq!(scroll_to_show(0.0, 80.0, 140.0, 100.0), -80.0);
+    }
 
     #[test]
     fn presets_hold_every_tab_once_and_round_trip() {

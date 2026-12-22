@@ -307,6 +307,8 @@ Status words used below:
 - **Clock panel** (View › Panels › Clock): the toolbar's tempo controls,
   big, with the beat in the bar and where the beat comes from (Link, MIDI
   clock, audio tempo or our own). The same mappings work on both. *new*
+- A panel's tab bar scrolls to the tab brought to the front, and the mouse
+  wheel scrolls tab bars sideways. *new*
 - **Preview monitors**: View › Panels › New Preview Monitor adds up to
   seven more. Each picks what it shows at its top: the clip preview (a
   clicked thumbnail), or a layer or group as it plays, after its effects,
