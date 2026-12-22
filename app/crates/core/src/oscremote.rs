@@ -308,7 +308,7 @@ impl Composition {
         let mut source = c.value;
         let from = self.signals.control_mut(id).and_then(|k| {
             match &mut k.body {
-                Body::Slider { value } => value.set(c.value),
+                Body::Slider { value, .. } => value.set(c.value),
                 Body::Toggle { value } => value.value = c.value >= 0.5,
                 Body::Colour { colour } => {
                     if let Some(v) = &c.colour {

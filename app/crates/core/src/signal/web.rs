@@ -26,7 +26,7 @@ pub fn state(s: &Signals, held: &[Id]) -> J {
                 .iter()
                 .map(|c| {
                     let values: Vec<J> = match &c.body {
-                        Body::Slider { value } => vec![value.normalized().into()],
+                        Body::Slider { value, .. } => vec![value.normalized().into()],
                         Body::Button { press } => vec![held.contains(&press.id).into()],
                         Body::Toggle { value } => vec![value.value.into()],
                         Body::Pad { x, y } => vec![x.normalized().into(), y.normalized().into()],
@@ -49,6 +49,11 @@ pub fn state(s: &Signals, held: &[Id]) -> J {
                         "name": c.name,
                         "kind": c.body.kind().name(),
                         "horizontal": matches!(c.body, Body::Multi { horizontal: true, .. }),
+                        // A slider: "auto" (by its shape), "vertical" or "horizontal".
+                        "orientation": match &c.body {
+                            Body::Slider { orientation, .. } => orientation.name(),
+                            _ => "auto",
+                        },
                         "labels": labels,
                         "layers": c.is_layers(),
                         "cells": [c.cells.x, c.cells.y, c.cells.w, c.cells.h],

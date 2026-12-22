@@ -95,6 +95,9 @@ impl Kind {
 pub enum Body {
     Slider {
         value: RangeParam,
+        /// Standing or lying; Auto: by the shape of its cells.
+        #[serde(default, skip_serializing_if = "Orientation::is_auto")]
+        orientation: Orientation,
     },
     Button {
         press: EventParam,
@@ -132,6 +135,54 @@ pub enum Body {
     },
 }
 
+/// Which way a slider moves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Orientation {
+    /// Up when its cells are taller than wide, else sideways.
+    #[default]
+    Auto,
+    Vertical,
+    Horizontal,
+}
+
+impl Orientation {
+    pub const ALL: [(Orientation, &'static str); 3] = [
+        (Orientation::Auto, "Auto"),
+        (Orientation::Vertical, "Vertical"),
+        (Orientation::Horizontal, "Horizontal"),
+    ];
+
+    pub fn is_auto(&self) -> bool {
+        *self == Orientation::Auto
+    }
+
+    /// Stands up in a `w` × `h` area.
+    pub fn vertical(self, w: f32, h: f32) -> bool {
+        match self {
+            Orientation::Auto => h > w,
+            Orientation::Vertical => true,
+            Orientation::Horizontal => false,
+        }
+    }
+
+    /// The name the API and the web page use (`auto`, `vertical`, `horizontal`).
+    pub fn name(self) -> &'static str {
+        match self {
+            Orientation::Auto => "auto",
+            Orientation::Vertical => "vertical",
+            Orientation::Horizontal => "horizontal",
+        }
+    }
+
+    pub fn from_name(s: &str) -> Option<Self> {
+        Self::ALL
+            .iter()
+            .map(|(o, _)| *o)
+            .find(|o| o.name() == s.to_ascii_lowercase())
+    }
+}
+
 fn unit(ids: &mut IdGen, v: f64) -> RangeParam {
     RangeParam::new(ids.alloc(), 0.0, 1.0, v)
 }
@@ -139,7 +190,10 @@ fn unit(ids: &mut IdGen, v: f64) -> RangeParam {
 impl Body {
     pub fn new(ids: &mut IdGen, kind: Kind) -> Self {
         match kind {
-            Kind::Slider => Body::Slider { value: unit(ids, 0.0) },
+            Kind::Slider => Body::Slider {
+                value: unit(ids, 0.0),
+                orientation: Orientation::Auto,
+            },
             Kind::Button => Body::Button {
                 press: EventParam::holding(ids.alloc()),
             },
@@ -192,7 +246,7 @@ impl Body {
     /// Signal (and parameter) id of part `k`.
     pub fn part_id(&self, k: usize) -> Option<Id> {
         Some(match (self, k) {
-            (Body::Slider { value }, 0) => value.id,
+            (Body::Slider { value, .. }, 0) => value.id,
             (Body::Button { press }, 0) => press.id,
             (Body::Toggle { value }, 0) => value.id,
             (Body::Pad { x, .. }, 0) => x.id,
@@ -207,7 +261,7 @@ impl Body {
     /// The range parameters, for the drive (they can follow signals).
     pub fn ranges_mut(&mut self) -> Vec<&mut RangeParam> {
         match self {
-            Body::Slider { value } => vec![value],
+            Body::Slider { value, .. } => vec![value],
             Body::Pad { x, y } => vec![x, y],
             Body::Multi { sliders, .. } => sliders.iter_mut().collect(),
             Body::Button { .. } | Body::Toggle { .. } | Body::Toggles { .. } | Body::Colour { .. } => vec![],
@@ -237,7 +291,7 @@ impl Body {
     /// Hand-set value of part `k` (0..1; a colour's hue).
     fn raw(&self, k: usize, ctx: &SignalCtx<'_>) -> f64 {
         match self {
-            Body::Slider { value } => value.value,
+            Body::Slider { value, .. } => value.value,
             Body::Button { press } => {
                 f64::from(u8::from(ctx.fired.contains(&press.id) || ctx.held.contains(&press.id)))
             }

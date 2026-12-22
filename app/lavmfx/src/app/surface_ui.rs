@@ -18,7 +18,9 @@ use eframe::egui::{self, Align2, FontId, Rect, RichText, Sense, Stroke, StrokeKi
 use lavmfx_core::Id;
 use lavmfx_core::control::norm;
 use lavmfx_core::signal::links::LinkMode;
-use lavmfx_core::signal::panel::{Body, Cells, Control, Kind, MAX_CELLS, MAX_SLIDERS, Panel, PanelFile, arrange};
+use lavmfx_core::signal::panel::{
+    Body, Cells, Control, Kind, MAX_CELLS, MAX_SLIDERS, Orientation, Panel, PanelFile, arrange,
+};
 use lavmfx_core::signal::{NodeKind, Signals};
 
 use super::bin_ui::fit;
@@ -166,7 +168,7 @@ impl LavmfxApp {
         for &id in made.iter().chain(&lying) {
             let Some(c) = s.control_mut(id) else { continue };
             match &mut c.body {
-                Body::Slider { value } => value.set(0.7),
+                Body::Slider { value, .. } => value.set(0.7),
                 Body::Toggle { value } => value.value = true,
                 Body::Multi { sliders, .. } => {
                     for (i, p) in sliders.iter_mut().enumerate() {
@@ -852,7 +854,19 @@ fn control_settings(ui: &mut egui::Ui, bus: &Signals, c: &mut Control, acts: &mu
     };
     toggle_settings(ui, c, acts);
     match &mut c.body {
-        Body::Slider { value } => row(ui, "Value", value),
+        Body::Slider { value, orientation } => {
+            ui.horizontal(|ui| {
+                for (o, name) in Orientation::ALL {
+                    let tip = match o {
+                        Orientation::Auto => "Stands up when it's taller than wide",
+                        Orientation::Vertical => "Moves up and down",
+                        Orientation::Horizontal => "Moves left and right",
+                    };
+                    ui.selectable_value(orientation, o, name).on_hover_text(tip);
+                }
+            });
+            row(ui, "Value", value);
+        }
         Body::Pad { x, y } => {
             row(ui, "X", x);
             row(ui, "Y", y);
@@ -1025,8 +1039,8 @@ fn play_control(ui: &mut egui::Ui, rect: Rect, c: &mut Control, address: &str, h
         return;
     }
     match &mut c.body {
-        Body::Slider { value } => {
-            let vertical = rect.height() > rect.width();
+        Body::Slider { value, orientation } => {
+            let vertical = orientation.vertical(rect.width(), rect.height());
             let mut v = value.value;
             let mut child = ui.new_child(egui::UiBuilder::new().id_salt(uid).max_rect(rect));
             let r = widgets::area_slider(&mut child, &mut v, vertical, rect.size());
