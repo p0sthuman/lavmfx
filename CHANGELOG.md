@@ -3,6 +3,15 @@
 What changed in each LAVMFX release. Downloads are on the
 [Releases](https://github.com/p0sthuman/lavmfx/releases) page.
 
+## Unreleased
+
+### Fixed
+
+- Clicking a layer's V or A fader in the grid no longer switches its video or
+  audio off (the picture went black): it opens the value box, like every
+  slider. The Video / Audio switches are in the Layer panel.
+- The Layer panel shows the layer's video Opacity again (the grid's V fader).
+
 ## 0.4.0 (pre-release)
 
 Modular control: signals that move any parameter, control panels you build

@@ -5305,12 +5305,18 @@ impl LavmfxApp {
                         LearnTarget::Address(format!("/composition/layers/{}/clip", li + 1)),
                     );
                 }
-                // Video opacity is the V fader in the grid; here only while
-                // something moves it (this row has the cogwheel to stop that).
-                if let Some(o) = layer.video.as_mut().map(|v| &mut v.track.opacity)
-                    && moved_by_itself(o)
-                {
-                    param_row(ui, "Opacity", o, leftover_opacity());
+                // Video opacity: the V fader in the grid.
+                if let Some(o) = layer.video.as_mut().map(|v| &mut v.track.opacity) {
+                    param_row(
+                        ui,
+                        "Opacity",
+                        o,
+                        RowOpts {
+                            animate: true,
+                            hover: "Video opacity, on top of Master: the V fader in the grid",
+                            ..Default::default()
+                        },
+                    );
                 }
                 if view_cf {
                     choice_row(ui, "Crossfader", ("layer-cf", li), &mut layer.crossfadergroup, |_| true);
@@ -5866,6 +5872,7 @@ impl eframe::App for LavmfxApp {
             && self.selected_layer.is_none()
         {
             self.selected_layer = Some(l);
+            self.focus_tab = Some(dock::Tab::Layer);
         }
         prof::frame();
         // The composition's saved view: shown once after opening, then kept current.
@@ -6553,8 +6560,9 @@ fn layer_header(
 
 /// Fader column: with View › Audio controls three faders
 /// **M** (master), **A** (volume, pink) and **V** (opacity, green), the letter
-/// at each rail's foot; a click on the A / V fader switches the layer's audio /
-/// video off (grey line) and on. Without audio controls: one **V** (video opacity)
+/// at each rail's foot; a click opens the value box, like every slider (the
+/// layer's Video / Audio switches are in the Layer panel; off draws the fader
+/// grey). Without audio controls: one **V** (video opacity)
 /// fader as wide as the column, next to **M** while something moves the master (it used to be the master: imported layers
 /// with opacity 0 couldn't be brought up from the header).
 fn layer_faders(ui: &mut egui::Ui, layer: &mut lavmfx_core::Layer, audio_controls: bool) {
@@ -6577,26 +6585,25 @@ fn layer_faders(ui: &mut egui::Ui, layer: &mut lavmfx_core::Layer, audio_control
                 signals_ui::fader_target(ui, &r, &mut layer.master, Some(1.0));
                 takeover::mark(ui, r.rect, layer.master.id, true, |t| t);
             };
-            let opacity = |ui: &mut egui::Ui, layer: &mut lavmfx_core::Layer, w: f32| {
-                let v_col = if layer.video_off { pal.button } else { pal.accent };
-                let Some(o) = layer.video.as_mut().map(|v| &mut v.track.opacity) else {
-                    ui.add_space(w);
-                    return;
-                };
-                let mut v = o.value;
-                let r = widgets::cap_fader(ui, &mut v, o.min..=o.max, vec2(w, h), "V", v_col).on_hover_text(format!(
-                    "Layer opacity {:.0} % · click: video on/off · double-click: 100 % · right-click: 50 %",
-                    o.value * 100.0
+            let opacity =
+                |ui: &mut egui::Ui, layer: &mut lavmfx_core::Layer, w: f32| {
+                    let v_col = if layer.video_off { pal.button } else { pal.accent };
+                    let Some(o) = layer.video.as_mut().map(|v| &mut v.track.opacity) else {
+                        ui.add_space(w);
+                        return;
+                    };
+                    let mut v = o.value;
+                    let r = widgets::cap_fader(ui, &mut v, o.min..=o.max, vec2(w, h), "V", v_col).on_hover_text(format!(
+                    "Layer video opacity {:.0} %{} · click: type a value · double-click: 100 % · right-click: 50 %",
+                    o.value * 100.0,
+                    if layer.video_off { " · video off (Layer panel › V)" } else { "" }
                 ));
-                o.set(if r.double_clicked() { o.max } else { v });
-                // Right-click: half way, a quick blend level (double-click is full).
-                let half = o.min + (o.max - o.min) * 0.5;
-                signals_ui::fader_target(ui, &r, o, Some(half));
-                takeover::mark(ui, r.rect, o.id, true, |t| t);
-                if r.clicked() {
-                    layer.video_off = !layer.video_off;
-                }
-            };
+                    o.set(if r.double_clicked() { o.max } else { v });
+                    // Right-click: half way, a quick blend level (double-click is full).
+                    let half = o.min + (o.max - o.min) * 0.5;
+                    signals_ui::fader_target(ui, &r, o, Some(half));
+                    takeover::mark(ui, r.rect, o.id, true, |t| t);
+                };
             if !audio_controls {
                 if moved_by_itself(&layer.master) {
                     // A signal or an animation moves the master: show it, or
@@ -6621,8 +6628,13 @@ fn layer_faders(ui: &mut egui::Ui, layer: &mut lavmfx_core::Layer, audio_control
                     (10f64.powf(vol.value / 20.0) / amp_max).sqrt()
                 };
                 let r = widgets::cap_fader(ui, &mut t, 0.0..=1.0, vec2(fader_w, h), "A", a_col).on_hover_text(format!(
-                    "Layer volume {:.1} dB · click: audio on/off · double-click: 0 dB",
-                    vol.value
+                    "Layer volume {:.1} dB{} · click: type a value · double-click: 0 dB",
+                    vol.value,
+                    if layer.audio_off {
+                        " · audio off (Layer panel › A)"
+                    } else {
+                        ""
+                    }
                 ));
                 signals_ui::fader_target(ui, &r, vol, Some(0.0));
                 takeover::mark(ui, r.rect, vol.id, true, |t| {
