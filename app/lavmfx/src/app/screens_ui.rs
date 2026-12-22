@@ -966,6 +966,7 @@ impl LavmfxApp {
         let comp = self.outputs.comp_size();
         let title = self.outputs.preset.clone().unwrap_or_else(|| "Presets".into());
         let mut load: Option<AdvancedOutput> = None;
+        self.poll_menu_dialogs(ed, &mut load);
         ui.horizontal(|ui| {
             ui.menu_button(title, |ui| {
                 if ui
@@ -987,16 +988,12 @@ impl LavmfxApp {
                     ui.close();
                     let dir = presets_dir();
                     let _ = std::fs::create_dir_all(&dir);
-                    if let Some(p) = rfd::FileDialog::new()
+                    let name = format!("{}.json", self.outputs.preset.as_deref().unwrap_or("Preset"));
+                    let d = rfd::FileDialog::new()
                         .set_directory(&dir)
                         .add_filter("Output preset", &["json"])
-                        .set_file_name(format!("{}.json", self.outputs.preset.as_deref().unwrap_or("Preset")))
-                        .save_file()
-                    {
-                        self.write_preset(&p);
-                        self.outputs.preset = p.file_stem().map(|s| s.to_string_lossy().to_string());
-                        self.outputs.touch();
-                    }
+                        .set_file_name(name);
+                    super::dialog::path(ui.ctx(), key_preset_save(), d, rfd::FileDialog::save_file);
                 }
                 if ui.button("Import Arena setup (.xml)…").clicked() {
                     ui.close();
@@ -1004,16 +1001,7 @@ impl LavmfxApp {
                     if let Some(dir) = import_prefs_dir() {
                         d = d.set_directory(dir);
                     }
-                    if let Some(p) = d.pick_file() {
-                        match lavmfx_project::screens::import_file(&p) {
-                            Ok(a) => {
-                                load = Some(a);
-                                self.outputs.preset = None;
-                                self.status = format!("Imported {}", p.display());
-                            }
-                            Err(e) => self.status = format!("Can't import {}: {e}", p.display()),
-                        }
-                    }
+                    super::dialog::path(ui.ctx(), key_import_xml(), d, rfd::FileDialog::pick_file);
                 }
                 ui.menu_button("Export ILDA laser file", |ui| self.ilda_menu(ui, ed))
                     .response
@@ -1137,7 +1125,7 @@ impl LavmfxApp {
                         .clicked()
                     {
                         ui.close();
-                        self.import_svg(ed, true);
+                        super::dialog::path(ui.ctx(), key_svg(true), svg_dialog(), rfd::FileDialog::pick_file);
                     }
                     if ui
                         .button("Masks…")
@@ -1147,7 +1135,7 @@ impl LavmfxApp {
                         .clicked()
                     {
                         ui.close();
-                        self.import_svg(ed, false);
+                        super::dialog::path(ui.ctx(), key_svg(false), svg_dialog(), rfd::FileDialog::pick_file);
                     }
                 });
                 ui.separator();
@@ -1202,16 +1190,18 @@ impl LavmfxApp {
         if ui.button("Export…").clicked() {
             ui.close();
             let bytes = lavmfx_core::ilda::export_screen(screen, &ed.ilda);
-            if let Some(p) = rfd::FileDialog::new()
-                .add_filter("ILDA laser file", &["ild"])
-                .set_file_name(format!("{}.ild", screen.name))
-                .save_file()
-            {
-                self.status = match std::fs::write(&p, bytes) {
+            let name = format!("{}.ild", screen.name);
+            // Picks and writes on the worker; the status line follows in poll_menu_dialogs.
+            super::dialog::spawn(ui.ctx(), key_ilda(), move || {
+                let p = rfd::FileDialog::new()
+                    .add_filter("ILDA laser file", &["ild"])
+                    .set_file_name(name)
+                    .save_file()?;
+                Some(match std::fs::write(&p, bytes) {
                     Ok(()) => format!("Exported {}", p.display()),
                     Err(e) => format!("Can't write {}: {e}", p.display()),
-                };
-            }
+                })
+            });
         }
     }
 
@@ -2642,16 +2632,41 @@ impl LavmfxApp {
         }
     }
 
+    /// Answers of the Presets and + menus' file dialogs (they run on a worker
+    /// and come back after the menu has closed).
+    fn poll_menu_dialogs(&mut self, ed: &mut Editor, load: &mut Option<AdvancedOutput>) {
+        if let Some(p) = super::dialog::take_path(key_preset_save()) {
+            self.write_preset(&p);
+            self.outputs.preset = p.file_stem().map(|s| s.to_string_lossy().to_string());
+            self.outputs.touch();
+        }
+        if let Some(p) = super::dialog::take_path(key_import_xml()) {
+            match lavmfx_project::screens::import_file(&p) {
+                Ok(a) => {
+                    *load = Some(a);
+                    self.outputs.preset = None;
+                    self.status = format!("Imported {}", p.display());
+                }
+                Err(e) => self.status = format!("Can't import {}: {e}", p.display()),
+            }
+        }
+        if let Some(Some(msg)) = super::dialog::take::<Option<String>>(key_ilda()) {
+            self.status = msg;
+        }
+        for slices in [true, false] {
+            if let Some(p) = super::dialog::take_path(key_svg(slices)) {
+                self.import_svg(ed, slices, &p);
+            }
+        }
+    }
+
     /// Polygon slices (or output masks) from an SVG drawing's closed shapes.
-    fn import_svg(&mut self, ed: &mut Editor, slices: bool) {
-        let Some(p) = rfd::FileDialog::new().add_filter("SVG drawing", &["svg"]).pick_file() else {
-            return;
-        };
+    fn import_svg(&mut self, ed: &mut Editor, slices: bool, p: &std::path::Path) {
         let Some(s) = self.outputs.setup.screens.get(ed.screen) else {
             return;
         };
         let target = [s.width as f32, s.height as f32];
-        let shapes = match std::fs::read(&p)
+        let shapes = match std::fs::read(p)
             .map_err(|e| e.to_string())
             .and_then(|d| lavmfx_project::svg::import_svg(&d, target))
         {
@@ -3048,19 +3063,25 @@ fn screen_props(ui: &mut egui::Ui, s: &mut Screen, monitors: &[crate::output::Mo
     }
     ch |= color_rows(ui, &mut s.color, true);
     let mut loaded = false;
+    let guide_key = egui::Id::unique(("ao-input-guide", s.id));
+    if let Some(p) = super::dialog::take_path(guide_key) {
+        s.input_guide = Some(p.to_string_lossy().into());
+        ch = true;
+        loaded = true;
+    }
     section(ui, "Input Guide", |ui| {
         ui.horizontal(|ui| {
             if ui
-                .button("Load…")
+                .add_enabled(!super::dialog::is_open(guide_key), egui::Button::new("Load…"))
                 .on_hover_text("An image to line slices up with (shown on Input Selection only)")
                 .clicked()
-                && let Some(p) = rfd::FileDialog::new()
-                    .add_filter("Image", lavmfx_media::IMAGE_EXTENSIONS)
-                    .pick_file()
             {
-                s.input_guide = Some(p.to_string_lossy().into());
-                ch = true;
-                loaded = true;
+                super::dialog::path(
+                    ui.ctx(),
+                    guide_key,
+                    rfd::FileDialog::new().add_filter("Image", lavmfx_media::IMAGE_EXTENSIONS),
+                    rfd::FileDialog::pick_file,
+                );
             }
             if s.input_guide.is_some() && ui.button("Clear").clicked() {
                 s.input_guide = None;
@@ -3162,15 +3183,37 @@ fn soft_edge_rows(ui: &mut egui::Ui, e: &mut lavmfx_core::output::SoftEdge) -> b
     ch
 }
 
+fn key_preset_save() -> egui::Id {
+    egui::Id::unique("ao-preset-save-as")
+}
+
+fn key_import_xml() -> egui::Id {
+    egui::Id::unique("ao-import-arena-xml")
+}
+
+fn key_ilda() -> egui::Id {
+    egui::Id::unique("ao-ilda-export")
+}
+
+/// + › SVG › Slices… (`true`) or Masks… (`false`).
+fn key_svg(slices: bool) -> egui::Id {
+    egui::Id::unique(("ao-svg-import", slices))
+}
+
+fn svg_dialog() -> rfd::FileDialog {
+    rfd::FileDialog::new().add_filter("SVG drawing", &["svg"])
+}
+
 /// 3D Object section: load an OBJ, its placement and the projector camera.
 fn object_rows(ui: &mut egui::Ui, sl: &mut Slice, li: usize, ed: &mut Editor) -> bool {
     use lavmfx_core::object3d::ObjectMap;
     let mut ch = false;
-    let pick = || {
-        rfd::FileDialog::new()
-            .add_filter("3D object (OBJ)", &["obj"])
-            .pick_file()
-            .map(|p| p.to_string_lossy().to_string())
+    let key = egui::Id::unique(("ao-object", sl.id));
+    let open = super::dialog::is_open(key);
+    let picked = super::dialog::take_path(key).map(|p| p.to_string_lossy().to_string());
+    let pick = |ui: &egui::Ui| {
+        let d = rfd::FileDialog::new().add_filter("3D object (OBJ)", &["obj"]);
+        super::dialog::path(ui.ctx(), key, d, rfd::FileDialog::pick_file);
     };
     let output = sl.output;
     let aspect = {
@@ -3180,9 +3223,10 @@ fn object_rows(ui: &mut egui::Ui, sl: &mut Slice, li: usize, ed: &mut Editor) ->
     section(ui, "3D Object", |ui| {
         let Some(map) = &mut sl.object else {
             ui.label(RichText::new("Show a 3D mesh, textured with this slice's input, as a projector sees it.").weak());
-            if ui.button("Load OBJ…").clicked()
-                && let Some(path) = pick()
-            {
+            if ui.add_enabled(!open, egui::Button::new("Load OBJ…")).clicked() {
+                pick(ui);
+            }
+            if let Some(path) = picked {
                 let mut map = ObjectMap {
                     path,
                     ..Default::default()
@@ -3198,9 +3242,10 @@ fn object_rows(ui: &mut egui::Ui, sl: &mut Slice, li: usize, ed: &mut Editor) ->
         let mesh = crate::objects::mesh(&map.path);
         let mut remove = false;
         ui.horizontal(|ui| {
-            if ui.button("Change…").clicked()
-                && let Some(path) = pick()
-            {
+            if ui.add_enabled(!open, egui::Button::new("Change…")).clicked() {
+                pick(ui);
+            }
+            if let Some(path) = picked {
                 map.path = path;
                 ch = true;
             }
@@ -3721,6 +3766,7 @@ fn smooth_points(pts: &mut [lavmfx_core::bezier_mask::BezierPoint]) {
 /// Input Mask section: shape buttons, then the mask's rows.
 fn input_mask_rows(ui: &mut egui::Ui, sl: &mut Slice, li: usize, ed: &mut Editor) -> bool {
     let mut ch = false;
+    let mask_key = egui::Id::unique(("ao-input-mask-svg", sl.id));
     section(ui, "Input Mask", |ui| {
         let sz = vec2(30.0, 24.0);
         ui.horizontal(|ui| {
@@ -3753,8 +3799,10 @@ fn input_mask_rows(ui: &mut egui::Ui, sl: &mut Slice, li: usize, ed: &mut Editor
                     "Input mask from an SVG drawing: its largest closed shape, fitted to the input selection",
                 )
                 .clicked()
-                && let Some(p) = rfd::FileDialog::new().add_filter("SVG drawing", &["svg"]).pick_file()
             {
+                super::dialog::path(ui.ctx(), mask_key, svg_dialog(), rfd::FileDialog::pick_file);
+            }
+            if let Some(p) = super::dialog::take_path(mask_key) {
                 let size = [hi[0] - lo[0], hi[1] - lo[1]];
                 match std::fs::read(&p)
                     .map_err(|e| e.to_string())
