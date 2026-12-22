@@ -19,6 +19,11 @@ What changed in each LAVMFX release. Downloads are on the
 - Media Bin list: rows of clips that aren't playing have a darker background,
   so the playing ones stand out.
 
+### Changed
+
+- Layer panel: the switches in the Layer band read I A V S B (Ignore column,
+  Audio, Video, Solo, Bypass).
+
 ### Added
 
 - The toolbar's −, +, <, >, /2, ×2, AUTO, PAUSE, LINK and REC buttons can be

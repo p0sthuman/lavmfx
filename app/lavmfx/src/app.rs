@@ -5305,19 +5305,20 @@ impl LavmfxApp {
             let (mut video, mut audio) = (!layer.video_off, !layer.audio_off);
             let (mut bypassed, mut solo) = (layer.bypassed.value, layer.solo.value);
             let mut ignore_column = layer.ignorecolumntrigger.value;
-            let mut states = vec![
-                (&mut bypassed, "B", "Bypass: hide this layer"),
-                (&mut solo, "S", "Solo: show only soloed layers"),
-                (&mut video, "V", "Video: show this layer's video"),
-            ];
-            if view_audio {
-                states.push((&mut audio, "A", "Audio: play this layer's audio"));
-            }
-            states.push((
+            // I A V S B (A only with View › Audio controls).
+            let mut states = vec![(
                 &mut ignore_column,
                 "I",
                 "Ignore column: column launches skip this layer",
-            ));
+            )];
+            if view_audio {
+                states.push((&mut audio, "A", "Audio: play this layer's audio"));
+            }
+            states.extend([
+                (&mut video, "V", "Video: show this layer's video"),
+                (&mut solo, "S", "Solo: show only soloed layers"),
+                (&mut bypassed, "B", "Bypass: hide this layer"),
+            ]);
             let combo = blend.as_mut().map(|b| widgets::RowCombo {
                 name: "Blend Mode",
                 id: egui::Id::unique(("layer-blend", li)),
@@ -6705,9 +6706,6 @@ fn layer_faders(ui: &mut egui::Ui, layer: &mut lavmfx_core::Layer, audio_control
                         20.0 * (t * t * amp_max).log10()
                     };
                     vol.set(db.clamp(vol.min, vol.max));
-                }
-                if r.clicked() {
-                    layer.audio_off = !layer.audio_off;
                 }
             } else {
                 ui.add_space(fader_w);
