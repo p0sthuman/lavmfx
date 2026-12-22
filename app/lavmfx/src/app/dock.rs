@@ -1073,6 +1073,7 @@ impl TabViewer for Viewer<'_> {
         {
             super::effects_ui::panel_drop(ui, &mut self.app.comp, t, rect);
         }
+        super::prof::mark("dock: panel drops");
         super::prof::mark(match tab {
             Tab::Clips => "tab: clip grid",
             Tab::Monitor => "tab: monitor",
@@ -1140,6 +1141,7 @@ impl TabViewer for Viewer<'_> {
 
 /// Draw the dock filling `ui`.
 pub fn show(app: &mut LavmfxApp, ui: &mut Ui) {
+    super::prof::mark("before dock");
     // Panels get a copy of the layout to read; what they change goes
     // through `edit_dock`, run on the real one below.
     let copy = app.dock.clone();
@@ -1159,6 +1161,7 @@ pub fn show(app: &mut LavmfxApp, ui: &mut Ui) {
     let bar_h = style.tab_bar.height;
     wheel_on_tab_bars(ui, &mut dock, bar_h);
     show_front_tabs(ui, &mut dock);
+    super::prof::mark("dock: setup");
     egui_dock::DockArea::new(&mut dock)
         .id(egui::Id::unique("lavmfx-dock"))
         .style(style)
