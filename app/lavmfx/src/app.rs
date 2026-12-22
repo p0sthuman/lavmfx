@@ -6000,6 +6000,8 @@ impl LavmfxApp {
         if ctx.egui_wants_keyboard_input() {
             return;
         }
+        // Delete over a control panel being edited: its selected control.
+        self.surface_delete_key(ctx);
         self.clipboard_shortcuts(ctx);
         self.structure_shortcuts(ctx);
         // Arrows, Enter and Alt+Enter move in / play / preview a Media Bin's
@@ -6044,7 +6046,9 @@ impl eframe::App for LavmfxApp {
 
     /// Debug: `LAVMFX_SCREENSHOT_WHEEL="x,y"` keeps the pointer at x,y and scrolls down
     /// (with `LAVMFX_SCREENSHOT`), to check panel scrolling in self-screenshots;
-    /// `LAVMFX_SCREENSHOT_WHEEL_RIGHT` scrolls right instead.
+    /// `LAVMFX_SCREENSHOT_WHEEL_RIGHT` scrolls right instead;
+    /// `LAVMFX_SCREENSHOT_WHEEL_FROM=<seconds>` starts it that late (the pointer
+    /// rests there first, as a hand would).
     fn raw_input_hook(&mut self, _ctx: &egui::Context, raw: &mut egui::RawInput) {
         if std::env::var_os("LAVMFX_SCREENSHOT").is_some() {
             live::probe_keys(self.started, raw);
@@ -6061,6 +6065,13 @@ impl eframe::App for LavmfxApp {
         };
         let pos = egui::pos2(x, y);
         raw.events.push(egui::Event::PointerMoved(pos));
+        let from = std::env::var("LAVMFX_SCREENSHOT_WHEEL_FROM")
+            .ok()
+            .and_then(|v| v.parse::<f64>().ok())
+            .unwrap_or(0.0);
+        if self.started.elapsed().as_secs_f64() < from {
+            return;
+        }
         raw.events.push(egui::Event::MouseWheel {
             unit: egui::MouseWheelUnit::Line,
             delta: if std::env::var_os("LAVMFX_SCREENSHOT_WHEEL_RIGHT").is_some() {

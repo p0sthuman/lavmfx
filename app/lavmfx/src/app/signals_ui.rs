@@ -256,7 +256,7 @@ fn link_menu(ui: &egui::Ui, r: &egui::Response, t: &LearnTarget) {
         .collect();
     r.clone()
         .on_hover_text(format!("← {} (right-click: unlink)", names.join(", ")));
-    r.context_menu(|ui| unlink_items(ui, t));
+    right_click_menu(r, |ui| unlink_items(ui, t));
 }
 
 /// A button or switch without a right-click menu of its own as a mappable
@@ -1768,6 +1768,7 @@ impl LavmfxApp {
         for e in edits {
             match e {
                 LinkEdit::Link(signal, address, mode) => {
+                    let mode = links::suited_mode(&self.comp.signals, signal, mode);
                     if links::link(&mut self.comp.signal_links, signal, &address, mode) {
                         let name = self.comp.signals.name_of(signal).unwrap_or_else(|| "signal".into());
                         self.status = format!("{name} → {address}");
@@ -3692,5 +3693,92 @@ mod tests {
         assert_eq!(inputs_hover(&p).as_deref(), Some("2 signal inputs (Last Changed)"));
         p.inputs.as_mut().unwrap().bindings[0].enabled = false;
         assert_eq!(inputs_hover(&p).as_deref(), Some("1 signal input (Last Changed)"));
+    }
+}
+
+/// A right-click menu on `r` that works on lists too: a combo box or menu
+/// button keeps its own popup under the id `Response::context_menu` would
+/// use, so that menu opened but its items never took a click.
+fn right_click_menu(r: &egui::Response, add: impl FnOnce(&mut egui::Ui)) {
+    egui::Popup::context_menu(r)
+        .id(r.id.with("lavmfx-right-click"))
+        .show(add);
+}
+
+#[cfg(test)]
+mod unlink_menu_tests {
+    use super::*;
+    use std::cell::Cell;
+
+    /// Draw a list (combo box) or a button linked to "/x", with its unlink
+    /// menu; where its "Unlink …" item is, and the edits asked for.
+    fn frame(ctx: &egui::Context, list: bool, events: Vec<egui::Event>, at: &Cell<egui::Rect>) -> Vec<LinkEdit> {
+        let links = Links {
+            list: vec![SignalLink {
+                signal: 7,
+                address: "/x".into(),
+                mode: LinkMode::Follow,
+            }],
+            params: HashMap::new(),
+        };
+        ctx.data_mut(|d| d.insert_temp(link_registry_id(), LinkRegistry(Arc::new(links))));
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(600.0, 400.0))),
+            events,
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input, |ui| {
+            let r = if list {
+                egui::ComboBox::from_id_salt("list")
+                    .selected_text("Layer 3")
+                    .show_ui(ui, |ui| {
+                        let _ = ui.selectable_label(false, "Mask");
+                    })
+                    .response
+            } else {
+                ui.button("Press")
+            };
+            at.set(r.rect);
+            link_menu(ui, &r, &LearnTarget::Address("/x".into()));
+        });
+        out.textures_delta.clear();
+        ctx.data_mut(|d| d.remove_temp::<LinkEdits>(link_edits_id()))
+            .map(|e| e.0)
+            .unwrap_or_default()
+    }
+
+    fn click(at: egui::Pos2, button: egui::PointerButton) -> [Vec<egui::Event>; 3] {
+        let ev = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button,
+            pressed,
+            modifiers: Default::default(),
+        };
+        [vec![egui::Event::PointerMoved(at)], vec![ev(true)], vec![ev(false)]]
+    }
+
+    /// Right-click the control, then click the menu's item.
+    fn unlink(list: bool) -> bool {
+        let ctx = egui::Context::default();
+        let at = Cell::new(egui::Rect::NOTHING);
+        frame(&ctx, list, vec![], &at);
+        for e in click(at.get().center(), egui::PointerButton::Secondary) {
+            frame(&ctx, list, e, &at);
+        }
+        // The menu opens at the pointer; its only item is just below it.
+        let item = at.get().center() + vec2(20.0, 12.0);
+        let mut edits = Vec::new();
+        for e in click(item, egui::PointerButton::Primary) {
+            edits.extend(frame(&ctx, list, e, &at));
+        }
+        edits
+            .iter()
+            .any(|e| matches!(e, LinkEdit::Unlink(a, Some(7)) if a == "/x"))
+    }
+
+    #[test]
+    fn linked_lists_and_buttons_unlink_by_right_click() {
+        assert!(unlink(false), "a button");
+        assert!(unlink(true), "a list");
     }
 }

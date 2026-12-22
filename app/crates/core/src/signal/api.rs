@@ -64,7 +64,8 @@
 //! control's name. Control keys: `value` (slider 0..1, toggle on from 0.5),
 //! `x`, `y` (pad), `values` (multi-slider, from the first), `colour`
 //! (`"#rrggbb"`), `sliders` (how many), `horizontal` (multi-slider), `orientation`
-//! (slider: `"auto"` by its shape, `"vertical"`, `"horizontal"`), `at` (`[column, row]`, from 0),
+//! (slider: `"auto"` by its shape, `"vertical"`, `"horizontal"`), `snap` (slider: how many positions
+//! it snaps to, e.g. one per option of a list it picks from; 0 = smooth), `at` (`[column, row]`, from 0),
 //! `toggles` (how many), `labels` (a text per toggle, `""` = its number),
 //! `layers` (multi select: toggle n selects layer n and shows whether it's the
 //! selected one; `values` then follow the selection),
@@ -287,9 +288,14 @@ fn control_json(panel: &str, c: &super::panel::Control) -> J {
         "signals": c.signals().enumerate().map(|(k, (_, n))| json!({ "name": n, "out": c.out(k) })).collect::<Vec<_>>(),
     });
     match &c.body {
-        Body::Slider { value, orientation } => {
+        Body::Slider {
+            value,
+            orientation,
+            steps,
+        } => {
             j["value"] = value.value.into();
             j["orientation"] = orientation.name().into();
+            j["snap"] = (*steps).into();
         }
         Body::Toggle { value } => j["value"] = value.value.into(),
         Body::Button { .. } => {}
@@ -795,7 +801,7 @@ fn panel_keys(s: &mut Signals, ids: &mut crate::IdGen, id: crate::Id, body: &J) 
         let n = |v: Option<f64>, old: u32| v.map_or(old, |v| v.round().clamp(1.0, 32.0) as u32);
         p.set_grid(n(cols, p.cols), n(rows, p.rows));
     }
-    const KEYS: [&str; 12] = [
+    const KEYS: [&str; 13] = [
         "x",
         "y",
         "colour",
@@ -805,6 +811,7 @@ fn panel_keys(s: &mut Signals, ids: &mut crate::IdGen, id: crate::Id, body: &J) 
         "layers",
         "horizontal",
         "orientation",
+        "snap",
         "at",
         "size",
         "expression",
@@ -892,6 +899,17 @@ fn panel_keys(s: &mut Signals, ids: &mut crate::IdGen, id: crate::Id, body: &J) 
         };
         *orientation = super::panel::Orientation::from_name(v)
             .ok_or_else(|| bad("'orientation' must be \"auto\", \"vertical\" or \"horizontal\""))?;
+    }
+    if let Some(v) = num(body, "snap")? {
+        let Body::Slider { steps, value, .. } = &mut c.body else {
+            return wrong("snap");
+        };
+        *steps = if v < 2.0 {
+            0
+        } else {
+            (v.round() as u32).min(super::panel::MAX_STEPS)
+        };
+        value.set(super::panel::snap(value.value, *steps));
     }
     if let Some(v) = body.get("layers").filter(|v| !v.is_null()) {
         if c.body.kind() != Kind::Select {
@@ -1157,7 +1175,8 @@ fn drop_mode(comp: &mut Composition, sel: &Selection, address: &str) -> super::l
         Some(control::Value::Bool(_)) => LinkMode::Switch,
         Some(_) => LinkMode::Follow,
         None if last == "press" => LinkMode::Switch,
-        None if address.starts_with("/composition/bins/") && last == "page" => LinkMode::Follow,
+        // A bin's page and layer lists: swept (the bin's own picker links them so too).
+        None if address.starts_with("/composition/bins/") && matches!(last, "page" | "layer") => LinkMode::Follow,
         // A slot of a bin's page or a layer, a column: swept.
         None if matches!(last, "clip" | "column") => LinkMode::Follow,
         None => LinkMode::Press,
@@ -1187,6 +1206,7 @@ pub fn connect(comp: &mut Composition, sel: &Selection, address: &str, signal: c
             return Err("Texts can't follow a signal".into());
         }
         let mode = drop_mode(comp, sel, address);
+        let mode = super::links::suited_mode(&comp.signals, signal, mode);
         super::links::link(&mut comp.signal_links, signal, address, mode);
     }
     Ok(())
@@ -1998,6 +2018,41 @@ mod tests {
         let id = control::param_id(&mut c, &s, "/composition/layers/1/bypassed");
         assert_eq!(id, Some(c.layers[0].bypassed.id));
         assert_eq!(control::param_id(&mut c, &s, "/composition/layers/1/clear"), None);
+    }
+
+    /// A button or toggle steps a list (a bin's layer) one option per press;
+    /// a slider still sweeps it.
+    #[test]
+    fn on_off_controls_step_lists() {
+        use super::super::links::LinkMode;
+        use super::super::panel::Kind;
+        let mut c = Composition::new("T", 3, 1);
+        c.add_bin("Bin 1");
+        ok(&mut c, "add", json!({ "type": "panel", "name": "P" }));
+        let p = c.signals.id_by_name("p").unwrap();
+        let signal = |c: &mut Composition, kind| {
+            let id = c.signals.add_control(&mut c.ids, p, kind).unwrap();
+            c.signals.control(id).unwrap().1.body.part_id(0).unwrap()
+        };
+        let (toggle, button, slider) = (
+            signal(&mut c, Kind::Toggle),
+            signal(&mut c, Kind::Button),
+            signal(&mut c, Kind::Slider),
+        );
+        let s = Selection::default();
+        let at = "/composition/bins/1/layer";
+        for (id, mode) in [
+            (toggle, LinkMode::Press),
+            (button, LinkMode::Press),
+            (slider, LinkMode::Follow),
+        ] {
+            connect(&mut c, &s, at, id).unwrap();
+            let l = c.signal_links.iter().find(|l| l.signal == id).unwrap();
+            assert_eq!((l.address.as_str(), l.mode), (at, mode));
+        }
+        // A toggle on a switch still switches it.
+        connect(&mut c, &s, "/composition/layers/1/bypassed", toggle).unwrap();
+        assert_eq!(c.signal_links.last().unwrap().mode, LinkMode::Switch);
     }
 
     #[test]

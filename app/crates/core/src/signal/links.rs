@@ -56,6 +56,17 @@ pub fn link(links: &mut Vec<SignalLink>, signal: Id, address: &str, mode: LinkMo
     }
 }
 
+/// The mode a link of `signal` gets where `mode` was asked for: a button or
+/// toggle (only ever off or on) steps a list one option on each press
+/// instead of following it, which would only reach its first and last
+/// option (a bin's layer list: the selected layer and the top one).
+pub fn suited_mode(signals: &super::Signals, signal: Id, mode: LinkMode) -> LinkMode {
+    match mode {
+        LinkMode::Follow if signals.is_on_off(signal) => LinkMode::Press,
+        m => m,
+    }
+}
+
 /// Remove the links to `address` (of `signal` only, if given); how many.
 pub fn unlink(links: &mut Vec<SignalLink>, address: &str, signal: Option<Id>) -> usize {
     let n = links.len();

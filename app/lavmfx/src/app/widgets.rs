@@ -1600,6 +1600,23 @@ fn popup_field(ui: &mut egui::Ui, first: bool, field: egui::DragValue) -> egui::
     r
 }
 
+/// The mouse wheel over `rect`, for controls drawn by hand (a control
+/// panel's multi-slider, XY pad): `rect` takes the wheel like a slider does,
+/// and this frame's turn is answered as (notches, Shift held); up is
+/// positive. (0, _) when the pointer isn't there or a panel is scrolling.
+pub fn wheel_turn(ui: &egui::Ui, rect: egui::Rect) -> (f64, bool) {
+    wheel_zone(ui, rect);
+    if !ui.rect_contains_pointer(rect) || wheel_latched(ui.ctx()) {
+        return (0.0, false);
+    }
+    take_wheel(ui)
+}
+
+/// How far a notch moves a 0..1 value (Shift: finely).
+pub fn wheel_amount(notches: f64, fine: bool) -> f64 {
+    notches * if fine { WHEEL_FINE } else { WHEEL_STEP }
+}
+
 /// Take this frame's mouse-wheel events (they don't reach the panels then):
 /// (notches, Shift held). Reads the raw events: [`guard_wheel`] has already
 /// zeroed the smoothed delta while the pointer is over a slider / knob.

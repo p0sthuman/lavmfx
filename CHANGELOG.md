@@ -17,6 +17,20 @@ What changed in each LAVMFX release. Downloads are on the
 - **Blend mode on the preview monitor**: a monitor showing a layer or group
   has its blend mode in the top right corner. It is the same setting as the
   one in the layer header, so both always agree.
+- **Steps for control panel sliders**: a slider can snap to a number of
+  positions, e.g. one per entry of a Media Bin's layer list.
+- **Mouse wheel on control panels**: the wheel moves the fader under the
+  pointer of a multi-slider and an XY pad (Y; Shift: X), as it already did
+  sliders; on a slider with steps, one step per notch.
+- **Delete removes the selected control** while a control panel is being
+  edited (with the pointer over the panel).
+
+### Fixed
+
+- Right-click › Unlink and Remove all inputs did nothing on lists (a Media
+  Bin's layer, other drop-downs) that a signal drives.
+- A toggle or button linked to a list (a Media Bin's layer) only reached its
+  first and last entry; it now steps one entry per press.
 
 ## 0.4.1 (pre-release)
 
