@@ -145,7 +145,8 @@ case, spaces and `_`. What `edit_signals` can set, by type:
 
 Multi sliders take `horizontal`. A slider takes `orientation`: `"auto"`
 (the default: it stands up when its cells are taller than wide), `"vertical"`
-or `"horizontal"`. Multi toggles and multi selects take
+or `"horizontal"`, and `snap`: how many positions it snaps to, evenly from
+0 to 1 (e.g. one per option of a list it picks from; 0 = smooth). Multi toggles and multi selects take
 `labels`; a multi select also takes `layers`: toggle n then selects layer n,
 and the one that is on is the selected layer.
 

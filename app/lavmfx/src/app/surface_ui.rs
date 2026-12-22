@@ -63,6 +63,9 @@ pub struct Surfaces {
     held: Option<Id>,
     import: Option<mpsc::Receiver<Option<PathBuf>>>,
     export: Option<mpsc::Receiver<Result<PathBuf, String>>>,
+    /// Tabs editing with a control selected, where they were drawn, and in
+    /// which frame: Delete over one removes that control.
+    delete_spots: Vec<(u64, egui::Rect, u8)>,
 }
 
 /// Changes picked in the panel, made after drawing it.
@@ -268,7 +271,42 @@ impl LavmfxApp {
         for a in acts {
             self.surface_act(a, &mut view);
         }
+        if view.edit && view.selected.is_some() {
+            let frame = ui.ctx().cumulative_frame_nr();
+            self.surfaces.delete_spots.push((frame, ui.max_rect(), n));
+        }
         self.surfaces.views.insert(n, view);
+    }
+
+    /// Before the panels: Delete (or Backspace) with the pointer over a
+    /// control panel that's being edited removes its selected control, and
+    /// isn't passed on to the grid or a Media Bin. True when it did.
+    pub(super) fn surface_delete_key(&mut self, ctx: &egui::Context) -> bool {
+        let frame = ctx.cumulative_frame_nr();
+        let spots = std::mem::take(&mut self.surfaces.delete_spots);
+        let Some(pos) = ctx.pointer_hover_pos() else {
+            return false;
+        };
+        let Some(n) = spots
+            .iter()
+            .filter(|(f, ..)| *f + 1 >= frame)
+            .find(|(_, r, _)| r.contains(pos))
+            .map(|s| s.2)
+        else {
+            return false;
+        };
+        let pressed = ctx.input_mut(|i| {
+            i.consume_key(egui::Modifiers::NONE, egui::Key::Delete)
+                || i.consume_key(egui::Modifiers::NONE, egui::Key::Backspace)
+        });
+        let Some(mut view) = self.surfaces.views.remove(&n).filter(|_| pressed) else {
+            return false;
+        };
+        if let Some(id) = view.selected.filter(|_| view.edit) {
+            self.surface_act(Act::Remove(id), &mut view);
+        }
+        self.surfaces.views.insert(n, view);
+        true
     }
 
     fn surface_act(&mut self, a: Act, view: &mut SurfaceView) {
@@ -767,7 +805,7 @@ fn edit_grid(ui: &mut egui::Ui, grid: &Grid, p: &mut Panel, view: &mut SurfaceVi
                 acts.push(Act::Copy(c.id));
                 ui.close();
             }
-            if ui.button("Remove").clicked() {
+            if ui.button("Remove    Del").clicked() {
                 acts.push(Act::Remove(c.id));
                 ui.close();
             }
@@ -809,7 +847,7 @@ fn control_settings(ui: &mut egui::Ui, bus: &Signals, c: &mut Control, acts: &mu
         }
         if ui
             .small_button("Remove")
-            .on_hover_text("Parameters bound to it go back to their own value")
+            .on_hover_text("Parameters bound to it go back to their own value (Delete over the panel)")
             .clicked()
         {
             acts.push(Act::Remove(c.id));
@@ -854,7 +892,11 @@ fn control_settings(ui: &mut egui::Ui, bus: &Signals, c: &mut Control, acts: &mu
     };
     toggle_settings(ui, c, acts);
     match &mut c.body {
-        Body::Slider { value, orientation } => {
+        Body::Slider {
+            value,
+            orientation,
+            steps,
+        } => {
             ui.horizontal(|ui| {
                 for (o, name) in Orientation::ALL {
                     let tip = match o {
@@ -863,6 +905,27 @@ fn control_settings(ui: &mut egui::Ui, bus: &Signals, c: &mut Control, acts: &mu
                         Orientation::Horizontal => "Moves left and right",
                     };
                     ui.selectable_value(orientation, o, name).on_hover_text(tip);
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.label("Steps");
+                let r = ui
+                    .add(
+                        egui::DragValue::new(steps)
+                            .range(0..=lavmfx_core::signal::panel::MAX_STEPS)
+                            .speed(0.1)
+                            .custom_formatter(|n, _| if n < 2.0 { "Off".into() } else { format!("{n}") }),
+                    )
+                    .on_hover_text(
+                        "Positions the slider snaps to, evenly from 0 to 1 (Off: smooth). To pick from a \
+                         list, e.g. a Media Bin's layer, give it one step per option: the bin's layer has \
+                         the selected layer plus one per layer",
+                    );
+                if r.changed() {
+                    if *steps == 1 {
+                        *steps = 0;
+                    }
+                    value.set(lavmfx_core::signal::panel::snap(value.value, *steps));
                 }
             });
             row(ui, "Value", value);
@@ -1039,13 +1102,41 @@ fn play_control(ui: &mut egui::Ui, rect: Rect, c: &mut Control, address: &str, h
         return;
     }
     match &mut c.body {
-        Body::Slider { value, orientation } => {
+        Body::Slider {
+            value,
+            orientation,
+            steps,
+        } => {
             let vertical = orientation.vertical(rect.width(), rect.height());
+            // With steps, a wheel notch is a step (a smaller move would snap back).
+            if *steps >= 2 && !value.is_driven() {
+                let (n, _) = widgets::wheel_turn(ui, rect);
+                if n != 0.0 {
+                    let step = n.signum() * n.abs().round().max(1.0) / f64::from(*steps - 1);
+                    value.set(lavmfx_core::signal::panel::snap(value.value + step, *steps));
+                }
+            }
             let mut v = value.value;
             let mut child = ui.new_child(egui::UiBuilder::new().id_salt(uid).max_rect(rect));
             let r = widgets::area_slider(&mut child, &mut v, vertical, rect.size());
             if r.changed() && !value.is_driven() {
-                value.set(v);
+                value.set(lavmfx_core::signal::panel::snap(v, *steps));
+            }
+            // Its snap positions, as ticks along it.
+            if *steps >= 2 && *steps <= 32 {
+                let painter = ui.painter_at(rect);
+                let n = (*steps - 1) as f32;
+                for k in 1..*steps - 1 {
+                    let t = k as f32 / n;
+                    let (a, b) = if vertical {
+                        let y = rect.bottom() - t * rect.height();
+                        (pos2(rect.left(), y), pos2(rect.left() + 5.0, y))
+                    } else {
+                        let x = rect.left() + t * rect.width();
+                        (pos2(x, rect.bottom() - 5.0), pos2(x, rect.bottom()))
+                    };
+                    painter.line_segment([a, b], egui::Stroke::new(1.0, pal.text_weak));
+                }
             }
             signals_ui::release_menu(ui, &r, &mut [value], None);
             let painter = ui.painter_at(rect);
@@ -1109,6 +1200,14 @@ fn play_control(ui: &mut egui::Ui, rect: Rect, c: &mut Control, address: &str, h
                     if !p.is_driven() {
                         p.set(v);
                     }
+                }
+            }
+            // The wheel moves Y; with Shift (or sideways), X.
+            let (n, shift) = widgets::wheel_turn(ui, rect);
+            if n != 0.0 {
+                let p = if shift { &mut *x } else { &mut *y };
+                if !p.is_driven() {
+                    p.set((p.value + widgets::wheel_amount(n, false)).clamp(0.0, 1.0));
                 }
             }
             signals_ui::release_menu(ui, &r, &mut [x, y], None);
@@ -1202,6 +1301,14 @@ fn play_control(ui: &mut egui::Ui, rect: Rect, c: &mut Control, address: &str, h
             let over = r
                 .hover_pos()
                 .map(|p| (((turn(p).x - up.left()) / w).max(0.0) as usize).min(n - 1));
+            // The wheel moves the fader under the pointer.
+            let (notches, fine) = widgets::wheel_turn(ui, rect);
+            if let Some(p) = over
+                .and_then(|i| sliders.get_mut(i))
+                .filter(|p| notches != 0.0 && !p.is_driven())
+            {
+                p.set((p.value + widgets::wheel_amount(notches, fine)).clamp(0.0, 1.0));
+            }
             for (i, p) in sliders.iter_mut().enumerate() {
                 let slot = if lying {
                     let h = bars.height() / n as f32;
@@ -1230,7 +1337,10 @@ fn play_control(ui: &mut egui::Ui, rect: Rect, c: &mut Control, address: &str, h
             signals_ui::release_menu(ui, &r, &mut all, Some(over.unwrap_or(usize::MAX)));
             centred(&painter, rect, rect.bottom() - 9.0, &name, label_col);
             let which = over.map_or(String::new(), |i| format!(" s{}: {:.2}", i + 1, sliders[i].value));
-            tip(r, hover(&format!("{which} · drag across to draw")));
+            tip(
+                r,
+                hover(&format!("{which} · drag across to draw, or turn the wheel over one")),
+            );
         }
     }
 }
@@ -1541,5 +1651,86 @@ mod tests {
         for t in ["#ff8000ff", "#00000000", "#123456ff"] {
             assert_eq!(color_text(color32(t)), t);
         }
+    }
+}
+
+#[cfg(test)]
+mod wheel_tests {
+    use super::*;
+
+    /// Turn the wheel 3 notches down over control `kind` (set up by `prep`),
+    /// drawn in a scrolling grid as in the app; its first value after.
+    fn wheel(kind: Kind, prep: impl Fn(&mut Body)) -> f64 {
+        let ctx = egui::Context::default();
+        let mut ids = lavmfx_core::IdGen::new();
+        let mut bus = Signals::default();
+        let p = bus.add(&mut ids, NodeKind::Panel(Box::default()));
+        let cid = bus.add_control(&mut ids, p, kind).unwrap();
+        let mut c = bus.control(cid).unwrap().1.clone();
+        prep(&mut c.body);
+        let mut held = None;
+        for f in 0..40 {
+            let mut events = vec![egui::Event::PointerMoved(egui::pos2(30.0, 40.0))];
+            if (5..8).contains(&f) {
+                events.push(egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Line,
+                    delta: vec2(0.0, -1.0),
+                    modifiers: Default::default(),
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Wheel,
+                });
+            }
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(400.0, 300.0))),
+                time: Some(f as f64 / 60.0),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                widgets::guard_wheel(ui.ctx());
+                egui::ScrollArea::vertical().id_salt("grid").show(ui, |ui| {
+                    let rect = Rect::from_min_size(egui::pos2(10.0, 15.0), vec2(200.0, 80.0));
+                    play_control(ui, rect, &mut c, "/x", &mut held);
+                });
+            });
+            out.textures_delta.clear();
+        }
+        match &c.body {
+            Body::Slider { value, .. } => value.value,
+            Body::Multi { sliders, .. } => sliders[0].value,
+            Body::Pad { y, .. } => y.value,
+            _ => f64::NAN,
+        }
+    }
+
+    fn set(b: &mut Body, v: f64) {
+        match b {
+            Body::Slider { value, .. } => value.set(v),
+            Body::Multi { sliders, .. } => sliders.iter_mut().for_each(|p| p.set(v)),
+            Body::Pad { y, .. } => y.set(v),
+            _ => {}
+        }
+    }
+
+    #[test]
+    fn the_wheel_moves_panel_controls() {
+        let close = |a: f64, b: f64| (a - b).abs() < 1e-9;
+        // A slider: 3 notches of 0.04.
+        let v = wheel(Kind::Slider, |b| set(b, 0.7));
+        assert!(close(v, 0.58), "{v}");
+        // With 5 steps (0, .25, .5, .75, 1): a notch is a step.
+        let v = wheel(Kind::Slider, |b| {
+            set(b, 0.75);
+            if let Body::Slider { steps, .. } = b {
+                *steps = 5;
+            }
+        });
+        assert!(close(v, 0.0), "{v}");
+        // A multi-slider: the fader under the pointer (the first).
+        let v = wheel(Kind::Multi, |b| set(b, 0.5));
+        assert!(close(v, 0.38), "{v}");
+        // An XY pad: Y (Shift: X).
+        let v = wheel(Kind::Pad, |b| set(b, 0.5));
+        assert!(close(v, 0.38), "{v}");
     }
 }

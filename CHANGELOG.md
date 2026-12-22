@@ -3,6 +3,25 @@
 What changed in each LAVMFX release. Downloads are on the
 [Releases](https://github.com/p0sthuman/lavmfx/releases) page.
 
+## Unreleased
+
+### Added
+
+- **Steps for control panel sliders**: a slider can snap to a number of
+  positions, e.g. one per entry of a Media Bin's layer list.
+- **Mouse wheel on control panels**: the wheel moves the fader under the
+  pointer of a multi-slider and an XY pad (Y; Shift: X), as it already did
+  sliders; on a slider with steps, one step per notch.
+- **Delete removes the selected control** while a control panel is being
+  edited (with the pointer over the panel).
+
+### Fixed
+
+- Right-click › Unlink and Remove all inputs did nothing on lists (a Media
+  Bin's layer, other drop-downs) that a signal drives.
+- A toggle or button linked to a list (a Media Bin's layer) only reached its
+  first and last entry; it now steps one entry per press.
+
 ## 0.4.1 (pre-release)
 
 Modular control: signals that move any parameter, control panels you build

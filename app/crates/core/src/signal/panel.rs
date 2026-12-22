@@ -98,6 +98,10 @@ pub enum Body {
         /// Standing or lying; Auto: by the shape of its cells.
         #[serde(default, skip_serializing_if = "Orientation::is_auto")]
         orientation: Orientation,
+        /// Positions it snaps to, evenly from 0 to 1 (2 or more; 0: smooth),
+        /// e.g. one per option of a list it picks from.
+        #[serde(default, skip_serializing_if = "is_smooth")]
+        steps: u32,
     },
     Button {
         press: EventParam,
@@ -193,6 +197,7 @@ impl Body {
             Kind::Slider => Body::Slider {
                 value: unit(ids, 0.0),
                 orientation: Orientation::Auto,
+                steps: 0,
             },
             Kind::Button => Body::Button {
                 press: EventParam::holding(ids.alloc()),
@@ -291,7 +296,7 @@ impl Body {
     /// Hand-set value of part `k` (0..1; a colour's hue).
     fn raw(&self, k: usize, ctx: &SignalCtx<'_>) -> f64 {
         match self {
-            Body::Slider { value, .. } => value.value,
+            Body::Slider { value, steps, .. } => snap(value.value, *steps),
             Body::Button { press } => {
                 f64::from(u8::from(ctx.fired.contains(&press.id) || ctx.held.contains(&press.id)))
             }
@@ -308,6 +313,23 @@ impl Body {
             Body::Toggles { toggles, .. } => f64::from(u8::from(toggles.get(k).is_some_and(|t| t.value))),
         }
     }
+}
+
+/// Most snap positions of a slider.
+pub const MAX_STEPS: u32 = 128;
+
+fn is_smooth(steps: &u32) -> bool {
+    *steps < 2
+}
+
+/// `v` (0..1) on the nearest of `steps` even positions from 0 to 1 (fewer
+/// than 2: `v` as it is).
+pub fn snap(v: f64, steps: u32) -> f64 {
+    if steps < 2 || !v.is_finite() {
+        return v;
+    }
+    let n = f64::from(steps.min(MAX_STEPS) - 1);
+    (v.clamp(0.0, 1.0) * n).round() / n
 }
 
 /// Where a control sits, in grid cells from the top left.
@@ -806,6 +828,39 @@ mod tests {
         let s5 = c.signals.id_by_name("multi 1 s5").unwrap();
         assert_eq!(all[&s5], "/composition/signals/panel1/multi1/sliders/5");
         assert!(control::is_param(&mut c, &Selection::default(), &all[&s5]));
+    }
+
+    /// A slider with steps gives only its snap positions, however it's set
+    /// (OSC here), and keeps the setting in the file; without, it's smooth.
+    #[test]
+    fn sliders_snap_to_their_steps() {
+        assert_eq!(snap(0.34, 0), 0.34);
+        assert_eq!(snap(0.34, 1), 0.34);
+        assert_eq!(snap(0.34, 3), 0.5);
+        assert_eq!(snap(0.2, 9), 0.25);
+        assert_eq!((snap(-1.0, 5), snap(2.0, 5)), (0.0, 1.0));
+        let (mut c, p) = comp();
+        let id = add(&mut c, p, Kind::Slider);
+        if let Some(Body::Slider { steps, .. }) = c.signals.control_mut(id).map(|c| &mut c.body) {
+            *steps = 5;
+        }
+        send(&mut c, "panel1/slider1", Value::Float(0.3));
+        step(&mut c);
+        assert_eq!(out(&c, "slider 1"), 0.25);
+        let json = serde_json::to_string(&c).unwrap();
+        let back: Composition = serde_json::from_str(&json).unwrap();
+        assert!(matches!(
+            back.signals.control(id).unwrap().1.body,
+            Body::Slider { steps: 5, .. }
+        ));
+        // Saved before steps existed: smooth.
+        let old = json.replace(",\"steps\":5", "");
+        assert_ne!(old, json);
+        let back: Composition = serde_json::from_str(&old).unwrap();
+        assert!(matches!(
+            back.signals.control(id).unwrap().1.body,
+            Body::Slider { steps: 0, .. }
+        ));
     }
 
     #[test]
