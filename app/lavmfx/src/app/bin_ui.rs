@@ -1549,9 +1549,15 @@ impl LavmfxApp {
         let Some((b, slot)) = self.comp.find_bin_clip(d.clip) else {
             return;
         };
-        // On a timeline track (or its new-track row): it goes on the show there.
+        // On a timeline track (or its new-track row): it goes on the show
+        // there, the other selected clips after it in their order on the page.
         if let Some((track, t)) = self.tl_view.drop_at(p, ctx.cumulative_frame_nr()) {
-            self.timeline_add_bin_clip(track, t, d.clip);
+            let ids: Vec<Id> = self
+                .bin_clips_of(d.bin, &self.dragged_bin_clips(d.clip))
+                .iter()
+                .map(|c| c.id)
+                .collect();
+            self.timeline_add_bin_clips(track, t, &ids);
             return;
         }
         // On a layer header: plays there.
@@ -1630,16 +1636,22 @@ impl LavmfxApp {
     /// The label next to the pointer while a bin clip is dragged.
     fn bin_drag_label(&self, ctx: &egui::Context, p: egui::Pos2, copy: bool) {
         let on_timeline = self.tl_view.drop_at(p, ctx.cumulative_frame_nr());
+        let many = egui::DragAndDrop::payload::<BinClipDrag>(ctx).map_or(1, |d| self.dragged_bin_clips(d.clip).len());
+        let what = if many > 1 {
+            format!("Add {many} clips")
+        } else {
+            "Add".into()
+        };
         let text = if let Some((track, _)) = on_timeline {
             if track < self.comp.timeline.tracks.len() {
-                format!("Add to timeline track {}", track + 1)
+                format!("{what} to timeline track {}", track + 1)
             } else {
-                "Add to a new timeline track".into()
+                format!("{what} to a new timeline track")
             }
         } else if let Some(&(_, li)) = self.header_rects.iter().find(|(r, _)| r.contains(p)) {
             format!("Play on layer {}", li + 1)
         } else if let Some((l, c)) = self.slot_at(p) {
-            match egui::DragAndDrop::payload::<BinClipDrag>(ctx).map_or(1, |d| self.dragged_bin_clips(d.clip).len()) {
+            match many {
                 n if n > 1 => format!("Copy {n} clips to layer {}, from column {}", l + 1, c + 1),
                 _ => format!("Copy to layer {}, column {}", l + 1, c + 1),
             }

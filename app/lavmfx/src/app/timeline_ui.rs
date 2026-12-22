@@ -337,11 +337,20 @@ impl LavmfxApp {
         self.timeline_add_clip_by_id(track, at, id)
     }
 
-    /// Put Media Bin clip `id` on track `track` at `at`.
-    pub(super) fn timeline_add_bin_clip(&mut self, track: usize, at: f64, id: lavmfx_core::Id) {
-        self.status = match self.timeline_add_clip_by_id(track, at, id) {
-            Some(_) => "Media Bin clip added to the timeline".into(),
-            None => "Empty slots can't go on the timeline".into(),
+    /// Put Media Bin clips `ids` on track `track`, one after another from
+    /// `at` (as grid clips go; the new-track row makes one track for all).
+    pub(super) fn timeline_add_bin_clips(&mut self, mut track: usize, mut at: f64, ids: &[lavmfx_core::Id]) {
+        let mut added = 0;
+        for &id in ids {
+            if let Some((ti, end)) = self.timeline_add_clip_by_id(track, at, id) {
+                (track, at) = (ti, end);
+                added += 1;
+            }
+        }
+        self.status = match added {
+            0 => "Empty slots can't go on the timeline".into(),
+            1 => "Media Bin clip added to the timeline".into(),
+            n => format!("{n} Media Bin clips added to the timeline"),
         };
     }
 
