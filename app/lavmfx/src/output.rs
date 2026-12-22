@@ -279,6 +279,7 @@ impl Outputs {
 
     /// Refresh the display list (call with the root winit window).
     pub fn poll_monitors(&mut self, frame: &eframe::Frame) {
+        crate::display_events::listen(frame);
         let Some(w) = frame.winit_window() else { return };
         let before = std::mem::take(&mut self.monitors);
         self.monitors = w
