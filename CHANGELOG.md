@@ -25,6 +25,9 @@ What changed in each LAVMFX release. Downloads are on the
 
 ### Changed
 
+- Audio effects look like video effects: one band with a drag handle, the
+  fold arrow, the Dry Wet slider with the effect's name on it, B and ✕. Drag
+  the handle to reorder (the ▲ ▼ buttons are gone).
 - Layer panel: the switches in the Layer band read I A V S B (Ignore column,
   Audio, Video, Solo, Bypass).
 
