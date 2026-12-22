@@ -1,5 +1,5 @@
-//! Named themes (Preferences › Appearance): the built-in Dark and Light and
-//! the user's own, saved app-wide in `~/.config/lavmfx/themes.json`. A theme
+//! Named themes (Preferences › Appearance): the built-in ones (Dark, Light
+//! and a few colour themes that ship with the app) and the user's own, saved app-wide in `~/.config/lavmfx/themes.json`. A theme
 //! is a set of colours; the UI scale isn't part of it.
 
 use std::cell::RefCell;
@@ -15,15 +15,57 @@ pub struct Theme {
     pub look: Appearance,
 }
 
-/// The themes every install has; they can't be replaced or deleted.
-pub fn builtin() -> [Theme; 2] {
-    [("Dark", false), ("Light", true)].map(|(name, light)| Theme {
+type Rgb = Option<[u8; 3]>;
+
+/// Colour themes that ship with the app: (name, light, accent, ground,
+/// panel, band, text); None keeps the base theme's colour.
+const SHIPPED: &[(&str, bool, Rgb, Rgb, Rgb, Rgb, Rgb)] = {
+    const DARK: Rgb = Some([15, 15, 15]);
+    const GREY: Rgb = Some([172, 172, 172]);
+    &[
+        ("NeonDark", false, Some([98, 219, 226]), DARK, None, DARK, None),
+        ("DeepPurple", false, Some([98, 110, 226]), DARK, None, DARK, None),
+        ("CrimsonDark", false, Some([185, 48, 48]), DARK, None, DARK, None),
+        ("MintDark", false, Some([124, 226, 98]), DARK, None, DARK, None),
+        ("DarkFocus", false, Some([157, 116, 0]), DARK, None, DARK, GREY),
+        ("MonoDark", false, Some([66, 66, 66]), DARK, None, DARK, GREY),
+        (
+            "LightMustard",
+            true,
+            Some([167, 120, 25]),
+            Some([171, 171, 171]),
+            Some([170, 170, 170]),
+            Some([170, 170, 170]),
+            Some([0, 0, 0]),
+        ),
+    ]
+};
+
+/// The themes every install has: Dark, Light and the shipped colour themes.
+/// They can't be replaced or deleted.
+pub fn builtin() -> Vec<Theme> {
+    let base = [("Dark", false), ("Light", true)].map(|(name, light)| Theme {
         name: name.into(),
         look: Appearance {
             light,
             ..Default::default()
         },
-    })
+    });
+    let shipped = SHIPPED
+        .iter()
+        .map(|&(name, light, accent, ground, panel, band, text)| Theme {
+            name: name.into(),
+            look: Appearance {
+                light,
+                accent,
+                ground,
+                panel,
+                band,
+                text,
+                scale: 1.0,
+            },
+        });
+    base.into_iter().chain(shipped).collect()
 }
 
 fn is_builtin(name: &str) -> bool {
@@ -112,9 +154,23 @@ fn with_store<R>(f: impl FnOnce(&mut Store) -> Result<R, String>) -> Result<R, S
     })
 }
 
-/// The user's themes, in the order they were first saved.
+/// The user's themes, in the order they were first saved. One that is a
+/// built-in theme (same name and colours: saved before it shipped) is left out.
 pub fn list() -> Result<Vec<Theme>, String> {
-    with_store(|s| Ok(s.themes.clone()))
+    with_store(|s| Ok(own(&s.themes)))
+}
+
+fn own(themes: &[Theme]) -> Vec<Theme> {
+    let builtin = builtin();
+    themes
+        .iter()
+        .filter(|t| {
+            !builtin
+                .iter()
+                .any(|b| b.name.eq_ignore_ascii_case(&t.name) && b.look.same_colours(&t.look))
+        })
+        .cloned()
+        .collect()
 }
 
 /// See [`Store::save`].
@@ -162,5 +218,24 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "{ not json");
         std::fs::remove_file(&file).unwrap();
         std::fs::remove_dir(&dir).unwrap();
+    }
+
+    #[test]
+    fn shipped_themes_are_built_in_and_hide_their_saved_copies() {
+        let b = builtin();
+        assert_eq!((b[0].name.as_str(), b[1].name.as_str()), ("Dark", "Light"));
+        assert_eq!(b.len(), 2 + SHIPPED.len());
+        let names: std::collections::HashSet<String> = b.iter().map(|t| t.name.to_lowercase()).collect();
+        assert_eq!(names.len(), b.len(), "names are unique");
+        assert!(is_builtin("neondark"));
+        // A theme saved before it shipped is hidden; one changed since stays.
+        let neon = b.iter().find(|t| t.name == "NeonDark").unwrap().clone();
+        let mut changed = neon.clone();
+        changed.look.accent = Some([1, 2, 3]);
+        let mine = Theme {
+            name: "Mine".into(),
+            look: Appearance::default(),
+        };
+        assert_eq!(own(&[neon, changed.clone(), mine.clone()]), vec![changed, mine]);
     }
 }

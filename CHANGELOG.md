@@ -26,6 +26,9 @@ What changed in each LAVMFX release. Downloads are on the
 
 ### Added
 
+- Seven colour themes ship with the app (Preferences › Appearance):
+  NeonDark, DeepPurple, CrimsonDark, MintDark, DarkFocus, MonoDark and
+  LightMustard.
 - The toolbar's −, +, <, >, /2, ×2, AUTO, PAUSE, LINK and REC buttons can be
   mapped to keys, MIDI and OSC, and have control addresses
   (`/composition/tempocontroller/tempominus`, `tempoplus`, `tempohalve`,
