@@ -368,6 +368,14 @@ pub struct Sequencer {
     /// Step count `cur` was picked for (runtime; None: pick again).
     #[serde(default, rename = "rt_c", skip_serializing_if = "skip_runtime")]
     count: Option<i64>,
+    /// Added to the step count when picking, so a change of the skipped
+    /// steps carries on from the step playing instead of jumping (runtime).
+    #[serde(default, rename = "rt_shift", skip_serializing_if = "skip_runtime")]
+    shift: i64,
+    /// The skipped steps changed: line the count up with the play head
+    /// again (runtime).
+    #[serde(default, rename = "rt_reskip", skip_serializing_if = "skip_runtime")]
+    reskip: bool,
 }
 
 impl Sequencer {
@@ -392,6 +400,8 @@ impl Sequencer {
             ahead: 0,
             phase: 0.0,
             count: None,
+            shift: 0,
+            reskip: false,
         }
     }
 
@@ -431,13 +441,14 @@ impl Sequencer {
         while self.skip.last() == Some(&false) {
             self.skip.pop();
         }
-        self.count = None;
+        self.reskip = true;
     }
 
     /// Back to the first step, at clock position `beats`.
     pub fn restart_at(&mut self, beats: f64) {
         self.t = 0.0;
         self.origin = beats;
+        self.shift = 0;
         self.count = None;
     }
 
@@ -456,6 +467,42 @@ impl Sequencer {
 
     pub fn track_mut(&mut self, id: Id) -> Option<&mut Track> {
         self.tracks.iter_mut().find(|t| t.id == id)
+    }
+
+    /// After the skipped steps changed, at step count `tc`: the shift that
+    /// makes the count land on the step playing now (or, when that one is
+    /// skipped now, the next step played in the direction it was going), so
+    /// the sequence carries on from there instead of jumping.
+    fn carry_on(&self, active: &[usize], tc: i64) -> i64 {
+        let m = active.len();
+        let n = self.len();
+        let d = self.direction;
+        if d == Direction::Random || m == 0 {
+            return self.shift;
+        }
+        // Going up the steps (Forward; Ping-Pong while the step after is higher).
+        let up = match d {
+            Direction::Backward => false,
+            Direction::PingPong => self.ahead >= n || self.ahead > self.cur || self.cur == 0,
+            _ => true,
+        };
+        let target = if active.contains(&self.cur) {
+            self.cur
+        } else {
+            let next = |k: usize| if up { (self.cur + k) % n } else { (self.cur + n - k) % n };
+            (1..=n).map(next).find(|s| active.contains(s)).unwrap_or(active[0])
+        };
+        let k = active.iter().position(|&a| a == target).unwrap_or(0);
+        let period = match d {
+            Direction::PingPong if m >= 2 => 2 * m as i64 - 2,
+            _ => m as i64,
+        };
+        let fits = |s: i64| {
+            let c = tc + s;
+            pick(d, c, m, k, 0) == k
+                && (d != Direction::PingPong || m < 2 || (pick(d, c + 1, m, k, 0) > k) == up || k == 0 || k == m - 1)
+        };
+        (0..period).find(|&s| fits(s)).unwrap_or(self.shift)
     }
 
     /// Advance one frame and set every track's output.
@@ -498,14 +545,24 @@ impl Sequencer {
             self.phase = (x - k as f64).clamp(0.0, 1.0);
             self.count = None;
         } else {
-            let c = self.t.floor() as i64;
-            self.phase = self.t - c as f64;
+            let tc = self.t.floor() as i64;
+            self.phase = self.t - tc as f64;
+            if std::mem::take(&mut self.reskip) && self.count.is_some() {
+                self.shift = self.carry_on(&active, tc);
+                // The step after this one is picked again over the new steps.
+                self.ahead = usize::MAX;
+                self.count = Some(tc + self.shift);
+            }
+            let c = tc + self.shift;
             let at = |s: usize| active.iter().position(|&a| a == s).unwrap_or(0);
             let valid = active.contains(&self.cur) && active.contains(&self.ahead);
             if self.count != Some(c) || !valid {
                 let d = self.direction;
                 let m = active.len();
-                self.cur = if self.count == Some(c - 1) && valid {
+                self.cur = if self.count == Some(c) && active.contains(&self.cur) {
+                    // Same step count, only the step after it went: keep playing this one.
+                    self.cur
+                } else if self.count == Some(c - 1) && valid {
                     // One step on: the step picked ahead (random stays as shown).
                     self.ahead
                 } else {
@@ -621,6 +678,56 @@ mod tests {
         let before = s.tracks[0].out;
         s.step(&at(9.3), 1);
         assert_eq!(s.tracks[0].out, before);
+    }
+
+    /// Skipping or playing a step again while it runs carries on from the
+    /// step playing: no jump, then the new order.
+    #[test]
+    fn changing_skips_carries_on_from_the_step_playing() {
+        for d in [Direction::Forward, Direction::Backward, Direction::PingPong] {
+            let mut ids = IdGen::new();
+            let mut s = seq(&mut ids, TrackKind::Number, &[0.0; 8]);
+            s.direction = d;
+            // Quarter-beat steps: run to beat 2.6 (step count 10).
+            for k in 0..=10 {
+                s.step(&at(k as f64 * 0.25 + 0.1), 1);
+            }
+            let playing = s.cur;
+            let other = (0..8).find(|&i| i != playing && i != s.ahead).unwrap();
+            s.set_skip(other, true);
+            s.step(&at(2.6), 1);
+            assert_eq!(s.cur, playing, "{d:?}: no jump");
+            // From here on, every step is the neighbour of the last among the played ones.
+            let active: Vec<usize> = (0..8).filter(|&i| i != other).collect();
+            let mut last = active.iter().position(|&a| a == playing).unwrap() as i64;
+            for k in 11..30 {
+                s.step(&at(k as f64 * 0.25 + 0.1), 1);
+                let now = active.iter().position(|&a| a == s.cur).unwrap() as i64;
+                let gap = (now - last).rem_euclid(7);
+                assert!(gap == 1 || gap == 6, "{d:?}: step {k}: {last} → {now}");
+                last = now;
+            }
+        }
+    }
+
+    /// Skipping the step that plays now moves on to the next played one.
+    #[test]
+    fn a_skip_on_the_step_playing_moves_on() {
+        let mut ids = IdGen::new();
+        let mut s = seq(&mut ids, TrackKind::Number, &[0.0; 8]);
+        s.step(&at(0.8), 1);
+        assert_eq!(s.cur, 3);
+        s.set_skip(3, true);
+        s.step(&at(0.8), 1);
+        assert_eq!(s.cur, 4, "on to the next step");
+        s.step(&at(1.05), 1);
+        assert_eq!(s.cur, 5);
+        // Played again: the sequence keeps going from where it is.
+        s.set_skip(3, false);
+        s.step(&at(1.05), 1);
+        assert_eq!(s.cur, 5);
+        s.step(&at(1.3), 1);
+        assert_eq!(s.cur, 6);
     }
 
     #[test]
