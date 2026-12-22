@@ -183,6 +183,8 @@ pub struct LavmfxApp {
     /// Clips selected last were a Media Bin's (its id, the clips in the order
     /// picked): Ctrl+C / X / V act there, not on the grid.
     bin_keys: Option<(Id, Vec<Id>)>,
+    /// The Media Bin panel's tiles as drawn last, for the arrow keys.
+    bin_nav: Option<bin_ui::BinNav>,
     surfaces: surface_ui::Surfaces,
     /// Bin clip shown in the Clip panel (clicked in a Media Bin; a grid
     /// clip selected later takes over).
@@ -482,6 +484,7 @@ impl LavmfxApp {
             header_rects: Vec::new(),
             bin_views: Default::default(),
             bin_keys: None,
+            bin_nav: None,
             bin_drops: Default::default(),
             surfaces: Default::default(),
             selected_bin_clip: None,
@@ -5986,6 +5989,9 @@ impl LavmfxApp {
         }
         self.clipboard_shortcuts(ctx);
         self.structure_shortcuts(ctx);
+        // Arrows, Enter and Alt+Enter move in / play / preview a Media Bin's
+        // clips when clips were selected there last.
+        self.bin_key_nav(ctx);
         // Delete acts where clips were selected last: a Media Bin, else the grid.
         if let Some((bin, ids)) = self.bin_keys.clone() {
             if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Delete)) {

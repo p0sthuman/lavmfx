@@ -47,6 +47,55 @@ pub struct BinView {
     /// (from the top-left of the scrolled clips, so it scrolls with them)
     /// and the clips selected before (kept with Ctrl / Shift).
     marquee: Option<(egui::Vec2, Vec<Id>)>,
+    /// A clip picked with the arrow keys last frame: scrolled into view.
+    reveal: Option<Id>,
+}
+
+/// A Media Bin panel's tiles as drawn last, for the arrow keys: the bin, its
+/// shown slots in order (`None` = a gap), how many fit in a row, and the
+/// clip the keys move from.
+#[derive(Debug, Clone, Default)]
+pub struct BinNav {
+    bin: Id,
+    order: Vec<Option<Id>>,
+    per_row: usize,
+    at: Option<Id>,
+    /// A clip picked with the keys: the panel selects it (and shows it) at
+    /// its next draw.
+    pick: Option<Id>,
+}
+
+/// Which way an arrow key moves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Step {
+    Left,
+    Right,
+    Up,
+    Down,
+}
+
+/// The clip an arrow key moves to from `at` among the shown slots `order`
+/// (`per_row` in a row): gaps are passed over, the edges stop it. With
+/// nothing picked yet, the first clip.
+fn nav_step(order: &[Option<Id>], per_row: usize, at: Option<Id>, step: Step) -> Option<Id> {
+    let first = || order.iter().flatten().next().copied();
+    let Some(i) = at.and_then(|a| order.iter().position(|o| *o == Some(a))) else {
+        return first();
+    };
+    let d: isize = match step {
+        Step::Left => -1,
+        Step::Right => 1,
+        Step::Up => -(per_row.max(1) as isize),
+        Step::Down => per_row.max(1) as isize,
+    };
+    let mut k = i as isize + d;
+    while k >= 0 && (k as usize) < order.len() {
+        if let Some(id) = order[k as usize] {
+            return Some(id);
+        }
+        k += d;
+    }
+    at
 }
 
 impl Default for BinView {
@@ -61,6 +110,7 @@ impl Default for BinView {
             selected: Vec::new(),
             anchor: None,
             marquee: None,
+            reveal: None,
         }
     }
 }
@@ -763,6 +813,7 @@ impl LavmfxApp {
         let mods = ctx.input(|i| i.modifiers);
         let has_gaps = page.clips.iter().any(lavmfx_core::Clip::is_empty);
         let click_previews = bin.click_previews;
+        let reveal = view.reveal;
         let mut sels: Vec<Sel> = Vec::new();
         // The empty space between and after the tiles: a click there selects
         // nothing, a drag draws a box that selects, a right-click opens the
@@ -914,6 +965,11 @@ impl LavmfxApp {
                     (r.on_hover_text(hover), clip.id)
                 };
                 let handle = |r: egui::Response, id: Id, i: usize, acts: &mut Vec<Act>, sels: &mut Vec<Sel>| {
+                    // Tiles don't keep the keyboard focus: the arrow keys move
+                    // the bin's pick, not egui's focus into other panels.
+                    if r.has_focus() {
+                        r.surrender_focus();
+                    }
                     let gap = page.clips[i].is_empty();
                     if r.clicked() {
                         if gap {
@@ -1046,6 +1102,9 @@ impl LavmfxApp {
                     for &i in &shown {
                         let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::hover());
                         tile_rects.push((rect, i));
+                        if reveal.is_some_and(|id| page.clips[i].id == id) {
+                            ui.scroll_to_rect(rect, None);
+                        }
                         if ui.is_rect_visible(rect) {
                             let (r, id) = draw_clip(ui, rect, i, thumbs);
                             learn_target(ui, rect, LearnTarget::Address(slot_address(n, i)));
@@ -1059,6 +1118,9 @@ impl LavmfxApp {
                         for &i in &shown {
                             let (rect, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
                             tile_rects.push((rect, i));
+                            if reveal.is_some_and(|id| page.clips[i].id == id) {
+                                ui.scroll_to_rect(rect, None);
+                            }
                             if ui.is_rect_visible(rect) {
                                 let (r, id) = draw_clip(ui, rect, i, thumbs);
                                 learn_target(ui, rect, LearnTarget::Address(slot_address(n, i)));
@@ -1068,6 +1130,9 @@ impl LavmfxApp {
                     });
                 }
             });
+        if bg.has_focus() {
+            bg.surrender_focus();
+        }
         if bg.clicked() {
             sels.push(Sel::None);
         }
@@ -1158,6 +1223,15 @@ impl LavmfxApp {
                 }
             }
         }
+        // A clip picked with the arrow keys.
+        let key_pick = self
+            .bin_nav
+            .as_mut()
+            .filter(|nav| nav.bin == bin_id)
+            .and_then(|nav| nav.pick.take());
+        if let Some(id) = key_pick {
+            sels.push(Sel::Only(id));
+        }
         let picked_now = !sels.is_empty() || boxed;
         for sel in sels {
             match sel {
@@ -1187,6 +1261,82 @@ impl LavmfxApp {
         if picked_now {
             // Copy / cut / paste keys act where clips were selected last.
             self.bin_keys = (!view.selected.is_empty()).then(|| (bin_id, view.selected.clone()));
+        }
+        view.reveal = key_pick;
+        // For the arrow keys: the bin that has the keys, as drawn.
+        if self.bin_keys.as_ref().is_some_and(|(b, _)| *b == bin_id) {
+            let top = tile_rects.first().map(|(r, _)| r.top());
+            let per_row = if view.list {
+                1
+            } else {
+                tile_rects.iter().take_while(|(r, _)| Some(r.top()) == top).count()
+            };
+            let order = tile_rects
+                .iter()
+                .map(|&(_, i)| page.clips.get(i).filter(|c| !c.is_empty()).map(|c| c.id))
+                .collect();
+            let at = view.anchor.filter(|a| view.selected.contains(a));
+            self.bin_nav = Some(BinNav {
+                bin: bin_id,
+                order,
+                per_row,
+                at: at.or(view.selected.last().copied()),
+                pick: None,
+            });
+        }
+    }
+
+    /// Arrow keys move the pick in the Media Bin that had clips selected
+    /// last; Enter plays the picked clip and Alt+Enter previews it (the
+    /// other way round when the bin's click previews). Call only when no
+    /// text field has focus.
+    pub(super) fn bin_key_nav(&mut self, ctx: &egui::Context) {
+        let Some(nav) = self.bin_nav.as_mut() else { return };
+        if !self.bin_keys.as_ref().is_some_and(|(b, _)| *b == nav.bin) {
+            return;
+        }
+        let mut enter = None;
+        let mut step = None;
+        ctx.input_mut(|i| {
+            i.events.retain(|e| {
+                let egui::Event::Key {
+                    key,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } = e
+                else {
+                    return true;
+                };
+                if modifiers.command || modifiers.shift {
+                    return true;
+                }
+                match key {
+                    egui::Key::Enter => enter = Some(modifiers.alt),
+                    egui::Key::ArrowLeft if !modifiers.alt => step = Some(Step::Left),
+                    egui::Key::ArrowRight if !modifiers.alt => step = Some(Step::Right),
+                    egui::Key::ArrowUp if !modifiers.alt => step = Some(Step::Up),
+                    egui::Key::ArrowDown if !modifiers.alt => step = Some(Step::Down),
+                    _ => return true,
+                }
+                false
+            });
+        });
+        if let Some(s) = step
+            && let Some(id) = nav_step(&nav.order, nav.per_row, nav.at, s)
+        {
+            nav.at = Some(id);
+            nav.pick = Some(id);
+        }
+        let (bin, at) = (nav.bin, nav.at);
+        if let (Some(alt), Some(clip)) = (enter, at) {
+            let previews = self.comp.bin(bin).is_some_and(|b| b.click_previews);
+            let act = if alt != previews {
+                Act::Preview(clip)
+            } else {
+                Act::Trigger(clip)
+            };
+            self.apply_bin_acts(ctx, bin, vec![act]);
         }
     }
 
@@ -1832,6 +1982,31 @@ mod tests {
         };
         clip.load_video(&mut c.ids, name, info);
         clip
+    }
+
+    #[test]
+    fn arrows_move_over_gaps_and_stop_at_the_edges() {
+        // Two rows of three: 1 2 _ / 4 _ 6, then 7.
+        let order = [Some(1), Some(2), None, Some(4), None, Some(6), Some(7)];
+        let go = |at, s| nav_step(&order, 3, at, s);
+        assert_eq!(go(None, Step::Down), Some(1), "nothing picked: the first clip");
+        assert_eq!(
+            go(Some(99), Step::Right),
+            Some(1),
+            "a clip gone from the page: the first"
+        );
+        assert_eq!(go(Some(1), Step::Right), Some(2));
+        assert_eq!(go(Some(2), Step::Right), Some(4), "over the gap, onto the next row");
+        assert_eq!(go(Some(4), Step::Left), Some(2));
+        assert_eq!(go(Some(1), Step::Left), Some(1), "the start stops it");
+        assert_eq!(go(Some(7), Step::Right), Some(7), "the end stops it");
+        assert_eq!(go(Some(1), Step::Down), Some(4));
+        assert_eq!(go(Some(4), Step::Down), Some(7));
+        assert_eq!(go(Some(2), Step::Down), Some(2), "a gap below and nothing under it");
+        assert_eq!(go(Some(6), Step::Up), Some(6), "a gap above and nothing over it");
+        assert_eq!(go(Some(7), Step::Up), Some(4));
+        // A list: one per row.
+        assert_eq!(nav_step(&order, 1, Some(2), Step::Down), Some(4));
     }
 
     #[test]
