@@ -3982,7 +3982,8 @@ impl LavmfxApp {
         let pal = theme::pal(ui);
         let mut open: Option<(usize, Option<usize>, Option<usize>)> = None;
         let mut changed = false;
-        egui::ScrollArea::vertical().show(ui, |ui| {
+        // Fills the panel: shrunk to the names, its bar sat mid-panel.
+        egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             for (si, s) in self.outputs.setup.screens.iter_mut().enumerate() {
                 let r = egui::CollapsingHeader::new(&s.name)
                     .id_salt(("slices-tab", s.id))
@@ -3997,9 +3998,11 @@ impl LavmfxApp {
                                 changed |= ui.checkbox(&mut m.enabled, "").changed();
                                 let r = ui.add(
                                     egui::Label::new(RichText::new(&m.name).color(pal.pending))
+                                        .truncate()
                                         .sense(egui::Sense::click()),
                                 );
-                                if r.on_hover_text("Output mask · double-click: edit").double_clicked() {
+                                let hover = format!("{} · output mask · double-click: edit", m.name);
+                                if r.on_hover_text(hover).double_clicked() {
                                     open = Some((si, None, Some(mi)));
                                 }
                             });
@@ -4011,10 +4014,9 @@ impl LavmfxApp {
                             }
                             ui.horizontal(|ui| {
                                 changed |= ui.checkbox(&mut sl.enabled, "").changed();
-                                let r = ui.add(egui::Label::new(&sl.name).sense(egui::Sense::click()));
-                                if r.on_hover_text("Double-click: edit in Advanced Output")
-                                    .double_clicked()
-                                {
+                                let r = ui.add(egui::Label::new(&sl.name).truncate().sense(egui::Sense::click()));
+                                let hover = format!("{} · double-click: edit in Advanced Output", sl.name);
+                                if r.on_hover_text(hover).double_clicked() {
                                     open = Some((si, Some(li), None));
                                 }
                             });
