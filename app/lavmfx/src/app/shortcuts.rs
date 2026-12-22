@@ -861,7 +861,7 @@ impl LavmfxApp {
             kind,
             target: None,
             picked: None,
-            any_layer: self.learn_any_layer,
+            any_layer: false,
             rects: Vec::new(),
             addresses: HashMap::new(),
             addresses_at: None,
@@ -1066,7 +1066,6 @@ impl LavmfxApp {
         let Some(l) = &self.learn else { return };
         let kind = l.kind;
         let target = l.target.clone();
-        let mut any_layer = l.any_layer;
         let (title, what) = match kind {
             LearnKind::Keyboard => ("Edit Keyboard Shortcuts", "press a key"),
             LearnKind::Midi => ("Edit MIDI Shortcuts", "move / press a MIDI control"),
@@ -1089,10 +1088,7 @@ impl LavmfxApp {
             .show(ctx, |ui| {
                 ui.set_width(300.0);
                 let pal = theme::pal(ui);
-                ui.checkbox(&mut any_layer, "Selected layer").on_hover_text(
-                    "Map a layer's controls (Autopilot, dashboard, opacity…) for whichever layer is selected, \
-                     so one set of controller buttons works on every layer. Clip slots stay where they are.",
-                );
+                super::signals_ui::any_layer_checkbox(ui);
                 match &target {
                     None => {
                         ui.label("Click a highlighted control.");
@@ -1268,12 +1264,12 @@ impl LavmfxApp {
             });
         if let Some(l) = &mut self.learn {
             l.window = shown.map(|r| r.response.rect);
+            let any_layer = super::signals_ui::any_layer(ctx);
             if l.any_layer != any_layer {
                 l.any_layer = any_layer;
                 l.retarget();
             }
         }
-        self.learn_any_layer = any_layer;
         if let Some(t) = set_all {
             self.shortcuts.takeover = t;
             self.save_shortcuts();

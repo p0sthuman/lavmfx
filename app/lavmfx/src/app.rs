@@ -328,8 +328,6 @@ pub struct LavmfxApp {
     tc_out: timecode_out::TimecodeOutState,
     /// Shortcuts › Edit Keyboard / MIDI (learn mode) when on.
     learn: Option<shortcuts::Learn>,
-    /// Learn window › "Selected layer", kept between learn sessions.
-    learn_any_layer: bool,
     /// Ableton Link (created the first time it is switched on).
     link: Option<lavmfx_io::link::Link>,
     /// Last tempo tap (the TAP button flashes).
@@ -547,7 +545,6 @@ impl LavmfxApp {
             midi_clock: Default::default(),
             tc_out: Default::default(),
             learn: None,
-            learn_any_layer: false,
             link: None,
             tap_flash: None,
             nudge: Default::default(),

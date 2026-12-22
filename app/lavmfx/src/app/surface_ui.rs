@@ -453,7 +453,12 @@ impl LavmfxApp {
             egui::ScrollArea::vertical()
                 .id_salt(("control-settings", c.id))
                 .auto_shrink([false, false])
-                .show(&mut ui, |ui| control_settings(ui, bus, c, acts));
+                .show(&mut ui, |ui| {
+                    // How a drag of this control onto a layer's button links.
+                    super::signals_ui::any_layer_checkbox(ui);
+                    ui.separator();
+                    control_settings(ui, bus, c, acts);
+                });
         }
         ui.allocate_rect(whole, Sense::hover());
     }
