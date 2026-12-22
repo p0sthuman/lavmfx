@@ -46,10 +46,41 @@ pub struct Composition {
     #[serde(default, skip_serializing_if = "crate::showcues::CueList::is_empty")]
     pub cuelist: crate::showcues::CueList,
 
+    /// Signal bus: named values from LFOs, sequencers, panels, formulas…
+    /// that parameters can follow (not part of the REST schema).
+    #[serde(default, skip_serializing_if = "crate::signal::Signals::is_empty")]
+    pub signals: crate::signal::Signals,
+
+    /// Signals that press buttons or set settings by control address
+    /// (not part of the REST schema).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub signal_links: Vec<crate::signal::links::SignalLink>,
+
+    /// Signals and parameters sent out as OSC, MIDI or DMX (not part of the
+    /// REST schema).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub senders: Vec<crate::signal::send::Sender>,
+
+    /// Two-channel mixers between any two layers or groups (not part of the
+    /// REST schema).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mixers: Vec<crate::mixer::Mixer>,
+
+    /// The tracks on the spectrum that FFT drives follow (not part of the REST
+    /// schema). `None`: saved before they belonged to the composition; the
+    /// app then fills in the ones from its preferences.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fft_tracks: Option<crate::fft::Tracks>,
+
     /// Show timeline: media on tracks against show time (not part of the
     /// REST schema).
     #[serde(default, skip_serializing_if = "crate::timeline::Timeline::is_empty")]
     pub timeline: crate::timeline::Timeline,
+
+    /// Media Bins: pages of clips apart from the grid, played on the
+    /// layers each bin targets (not part of the REST schema).
+    #[serde(default, skip_serializing_if = "crate::bin::untouched")]
+    pub bins: Vec<crate::bin::MediaBin>,
 
     /// Fixtures' plain DMX channels (dimmer, strobe, pan…) as parameters, so
     /// cues, timeline lanes, OSC / MIDI and drives can move them:

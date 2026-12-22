@@ -88,7 +88,8 @@ fn tools() -> Vec<Tool> {
             title: "Set a parameter",
             description: "Set one parameter by control address. Numbers are in the parameter's own units (BPM, \
                 pixels, 0..1 opacity) unless normalized=true (then 0..1 over its min..max). Choices take the option \
-                text or its index; booleans take true/false. Undoable.",
+                text or its index (from 0); booleans take true/false. The outcome 'ignored' means it had that value \
+                already. Undoable.",
             read_only: false,
             schema: || {
                 json!({ "type": "object", "required": ["address", "value"], "properties": {
@@ -118,7 +119,12 @@ fn tools() -> Vec<Tool> {
             description: "Send a button press to a control address: '/composition/layers/2/clips/3/connect', \
                 '/composition/columns/4/connect', '/composition/layers/1/clear', '/composition/disconnectall', \
                 '/composition/decks/2/select', '/composition/tempocontroller/tempotap', \
-                '/composition/tempocontroller/resync', '/composition/connectnextcolumn'. A boolean parameter toggles.",
+                '/composition/tempocontroller/resync', '/composition/connectnextcolumn', Media Bin slots \
+                '/composition/bins/1/clips/3/connect' (slot 3 of the page bin 1 shows) or \
+                '/composition/bins/1/pages/2/clips/3/connect', '/composition/bins/1/connectnextclip' \
+                (prev, random), '/composition/bins/1/pages/2/select', '/composition/bins/1/selectnextpage'. \
+                '/composition/layers/1/connectnextclip' plays a layer's next clip. \
+                A boolean parameter toggles.",
             read_only: false,
             schema: || {
                 json!({ "type": "object", "required": ["address"], "properties": {
@@ -419,6 +425,293 @@ fn tools() -> Vec<Tool> {
             },
         },
         Tool {
+            name: "get_signals",
+            title: "Signals",
+            description: "The signal bus: named values, math, formulas, LFOs, step sequencers, gesture loopers and control panels that \
+                parameters can follow. Each has a name, type (value, math, formula, lfo, sequencer, looper or panel), its value (with min, max) or formula, \
+                this frame's output 'out', an 'error' when a formula can't run (it outputs 0), and for values, \
+                LFOs and sequencers the control address (set_parameter works on a value's address, an LFO's \
+                <address>/length, /phase, /width and a sequencer's <address>/length, /position; trigger \
+                <address>/restart, and a sequencer's /next, /prev). Math signals list from and math: the steps with each one's result. LFOs also list wave, unit, mode, length, \
+                phase, width and a 'recording' {signal, done 0..1} while one runs. Sequencers list advance, \
+                direction, steps, length, position, skip (step numbers), step (playing now, from 1) and tracks: \
+                each track is a signal of its own {name, kind, out, values per step, glide, count (index), \
+                gate (bool), colour (colour tracks)}. Loopers list source (input, a signal or a parameter \
+                address), input (own fader), bars (0 = until the next press), quantise, state (Stopped, \
+                Recording, Playing, Overdub, Replace), waiting {action, at_beat} while a press waits for its \
+                line, and length_beats; their presses are <address>/record, /play, /playonce, /overdub, \
+                /replace, /stop (trigger) and the fader <address>/input. Panels list cols, rows and controls {name, \
+                kind, at, size, address (set_parameter works on it; pads: <address>/x, /y; multi-sliders: \
+                <address>/sliders/<n>, <address>/toggles/<n>), value(s), expression, signals: the signals it gives with their out}.",
+            read_only: true,
+            schema: no_args,
+        },
+        Tool {
+            name: "get_senders",
+            title: "Senders",
+            description: "What is sent out: each sender's number, its signal or parameter address, destination (osc, \
+                midi or dmx with its settings), range and whether it's enabled. Edit with edit_signals (send, \
+                set_sender, unsend).",
+            read_only: true,
+            schema: no_args,
+        },
+        Tool {
+            name: "edit_signals",
+            title: "Edit signals and bind them to parameters",
+            description: "Edit the signal bus (undoable). Signals are named by name (case, spaces and _ ignored).\n\
+                add {type: value | math | formula | lfo | sequencer | looper | panel, name?, value?, min?, max? (value signals: 0 and 1 unless set; parameters read 0..1, formulas any number), formula?, LFO keys?, \
+                sequencer keys?, looper keys?} → {name} (a sequencer starts with one number track);\n\
+                add {type: track, sequencer, kind? (number, bool, index, colour), name?, track keys?} → {name};\n\
+                add {type: control, panel, kind? (slider, button, toggle, xy pad, colour, multi slider, multi toggle: each on or off, multi select: one on at most), name?, \
+                control keys?} → {name}: a control on a panel; it is a signal (a pad gives '<name> x' and \
+                '<name> y', a multi-slider '<name> s1'…, a multi toggle / select '<name> t1'…); a panel's own keys are cols, rows (grid cells);\n\
+                control keys: value (slider, toggle), x, y (pad), values (multi-slider; multi toggle / select: true / false), toggles (how many, 2..32), labels (a text per toggle, \"\" = its number), layers (multi select: toggle n selects layer n, the lit one is the selected layer; it then shows the layers' names, not its labels), colour (\"#rrggbb\"), \
+                sliders (2..32), horizontal (multi-slider: faders on their side), orientation (slider: auto by its shape, vertical, horizontal), at [column, row] from 0, size [columns, rows], expression ($VAL is the \
+                hand-set value, other signals by name; \"\" removes it);\n\
+                export {name} → {panel}: a control panel as a file; import {panel} → {name};\n\
+                remove {name} (a track or control too); set {name, value?, min?, max? | formula?, rename?, LFO, sequencer, track, control or \
+                looper keys?};\n\
+                looper keys: source (\"input\": its own fader; a signal name; a parameter address starting with \
+                /), bars (take length, 0..64; 0 = until the next press), quantise (off, beat, bar: starts and \
+                ends wait for the next line), input (0..1, its fader), press (record, play, once, overdub: \
+                write where the input moves, replace: write everything, stop, clear: throw the take away). \
+                Bind a parameter to the looper that records it to make it play the loop back;\n\
+                sequencer keys: advance (beats: one step per length beats on the clock's grid; seconds; position: \
+                position 0..1 across the steps; manual: next / prev), direction (forward, backward, ping-pong, \
+                random), steps (1..64), length (one step, 0.01..16), position (0..1), skip (list of step numbers \
+                to pass over, replaces), restart / next / prev: true;\n\
+                track keys: kind, glide (hold, linear, smooth, ease in, ease out: number and colour tracks), \
+                count (index tracks: choices; out = index / (count - 1)), gate (bool tracks: on part of the step), \
+                values (from step 1: numbers, bools 0 / 1, indices from 0; colour tracks: \"#rrggbb\" texts);\n\
+                math keys: from (a signal's name or a number) and math, the list of steps {op, by?, on?} worked through in \
+                order (replaces all): op add, subtract, multiply, divide, average, highest, lowest, power, invert (1 - x), \
+                absolute, wrap (the part after the point), limit (0..1), steps (that many levels), above (1 from 'by' up, \
+                else 0), smooth ('by' seconds), fall (up at once, down from 1 to 0 in 'by' seconds); by: a number or a signal's name. Easier for people to edit than a formula;\n\
+                LFO keys: wave (sine, triangle, saw up, saw down, square, random, smooth random, curve), \
+                unit (beats: on the clock's grid; seconds), mode (loop, bounce, once: plays after a restart), \
+                length (0.01..64 beats or seconds), phase (0..1 offset), width (0..1: triangle peak, square on \
+                time), restart: true, record: signal name (one cycle of it becomes the curve; null stops);\n\
+                bind {address (a range parameter, or a colour parameter with a colour track), signal, combine? (Last Changed, Add, Multiply, Max, Min), \
+                transform? {invert, lo, hi (0..1 of the parameter's range the signal covers), steps, smooth \
+                (seconds), deadband, formula (parameter units: $VAL, $MIN, $MAX)}} → {inputs}; \
+                any other address (a command or switch, e.g. '/composition/bins/1/connectnextclip', \
+                '/composition/bins/1/autoeject', a layer's bypassed) gets a link: mode? (press: pressed each \
+                time the signal rises through 0.5; follow, default: its value sent when it changes) → {link};\n\
+                unbind {address, signal? (none = all); the last one going puts back the value from before the inputs};\n\
+                send {signal | address (a range parameter), to (osc, midi, dmx), sender keys?} → {sender}: send it \
+                out to other apps, controllers or lights; set_sender {sender, to?, sender keys?} and unsend \
+                {sender} take its number (get_senders);\n\
+                sender keys: enabled, range [lo, hi] (what 0 and 1 are sent as: MIDI 0..127, pitch bend 0..16383, \
+                DMX 0..255, 16 bit 0..65535, OSC any); osc: osc_address, host (\"ip:port\", \"\" = the app's OSC \
+                output), argument (float by default; impulse = no value, once per press; colour and colour text need \
+                a colour signal); midi: device (output port name, \"\" = all ticked in Preferences), message (cc, note, pitch \
+                bend), channel (1..16), number; dmx: protocol (art-net, sacn), ip, universe, channel (1..512), \
+                fine (16 bit).\n\
+                Formulas: + - * / % ^, comparisons, and / or / not, a ? b : c, min max avg clamp mix step pow \
+                abs sqrt sin cos tan exp log floor ceil round fract sign, pi, $BEATS, $TEMPO, other signals by \
+                name with spaces as _. A parameter with several signals follows the one that moved last \
+                (Last Changed, its own value included) unless combine says otherwise.\n\
+                FFT Low, FFT Mid and FFT High (type fft, always there; the user's own tracks too, by their names) are the levels of the audio input's \
+                tracks: bind makes the parameter follow one (no combine / transform), formulas read fft_low….",
+            read_only: false,
+            schema: || {
+                let mut j = json!({ "type": "object", "required": ["action"], "properties": {
+                    "action": { "type": "string", "enum": SIGNAL_EDITS },
+                    "type": { "type": "string", "enum": ["value", "math", "formula", "lfo", "sequencer", "track", "looper",
+                        "panel", "control"] },
+                    "sequencer": { "type": "string" },
+                    "advance": { "type": "string", "enum": ["beats", "seconds", "position", "manual"] },
+                    "direction": { "type": "string", "enum": ["forward", "backward", "ping-pong", "random"] },
+                    "steps": { "type": "integer", "minimum": 1, "maximum": 64 },
+                    "position": { "type": "number", "minimum": 0, "maximum": 1 },
+                    "skip": { "type": "array", "items": { "type": "integer", "minimum": 1 } },
+                    "next": { "type": "boolean" },
+                    "prev": { "type": "boolean" },
+                    "kind": { "type": "string", "enum": ["number", "bool", "index", "colour",
+                        "slider", "button", "toggle", "xy pad", "multi slider", "multi toggle", "multi select"] },
+                    "glide": { "type": "string", "enum": ["hold", "linear", "smooth", "ease in", "ease out"] },
+                    "count": { "type": "integer", "minimum": 2, "maximum": 64 },
+                    "gate": { "type": "number", "minimum": 0, "maximum": 1 },
+                    "values": { "type": "array" },
+                    "wave": { "type": "string", "enum": ["sine", "triangle", "saw up", "saw down", "square",
+                        "random", "smooth random", "curve"] },
+                    "unit": { "type": "string", "enum": ["beats", "seconds"] },
+                    "mode": { "type": "string", "enum": ["loop", "bounce", "once"] },
+                    "length": { "type": "number", "minimum": 0.01, "maximum": 64 },
+                    "phase": { "type": "number", "minimum": 0, "maximum": 1 },
+                    "width": { "type": "number", "minimum": 0, "maximum": 1 },
+                    "restart": { "type": "boolean" },
+                    "record": { "type": ["string", "null"] },
+                    "name": { "type": "string" },
+                    "value": { "type": "number" },
+                    "min": { "type": "number" },
+                    "max": { "type": "number" },
+                    "formula": { "type": "string" },
+                    "rename": { "type": "string" },
+                    "address": { "type": "string" },
+                    "signal": { "type": "string" },
+                    "combine": { "type": "string", "enum": ["Last Changed", "Add", "Multiply", "Max", "Min"] },
+                    "transform": { "type": "object" }
+                }});
+                // A second table: one `json!` with everything hits the macro's recursion limit.
+                let sender = json!({
+                    "from": { "type": ["string", "number"] },
+                    "math": { "type": "array", "items": { "type": "object", "required": ["op"] } },
+                    "sender": { "type": "integer", "minimum": 1 },
+                    "to": { "type": "string", "enum": ["osc", "midi", "dmx"] },
+                    "enabled": { "type": "boolean" },
+                    "range": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2 },
+                    "osc_address": { "type": "string" },
+                    "host": { "type": "string" },
+                    "argument": { "type": "string",
+                        "enum": ["float", "int", "true / false", "impulse", "colour", "colour text"] },
+                    "device": { "type": "string" },
+                    "message": { "type": "string", "enum": ["cc", "note", "pitch bend"] },
+                    "channel": { "type": "integer", "minimum": 1, "maximum": 512 },
+                    "number": { "type": "integer", "minimum": 0, "maximum": 127 },
+                    "protocol": { "type": "string", "enum": ["art-net", "sacn"] },
+                    "ip": { "type": "string" },
+                    "universe": { "type": "integer", "minimum": 0 },
+                    "fine": { "type": "boolean" },
+                });
+                if let (Some(p), J::Object(sender)) = (j["properties"].as_object_mut(), sender) {
+                    p.extend(sender);
+                }
+                // Panel and control keys.
+                for (k, s) in [
+                    // A panel's name, or (import) an exported panel.
+                    ("panel", json!({ "type": ["string", "object"] })),
+                    ("cols", json!({ "type": "integer", "minimum": 1, "maximum": 32 })),
+                    ("rows", json!({ "type": "integer", "minimum": 1, "maximum": 32 })),
+                    ("x", json!({ "type": "number", "minimum": 0, "maximum": 1 })),
+                    ("y", json!({ "type": "number", "minimum": 0, "maximum": 1 })),
+                    ("colour", json!({ "type": "string" })),
+                    ("sliders", json!({ "type": "integer", "minimum": 2, "maximum": 32 })),
+                    ("horizontal", json!({ "type": "boolean" })),
+                    (
+                        "orientation",
+                        json!({ "type": "string", "enum": ["auto", "vertical", "horizontal"] }),
+                    ),
+                    ("toggles", json!({ "type": "integer", "minimum": 2, "maximum": 32 })),
+                    ("labels", json!({ "type": "array", "items": { "type": "string" } })),
+                    ("layers", json!({ "type": "boolean" })),
+                    (
+                        "at",
+                        json!({ "type": "array", "items": { "type": "integer", "minimum": 0 } }),
+                    ),
+                    (
+                        "size",
+                        json!({ "type": "array", "items": { "type": "integer", "minimum": 1 } }),
+                    ),
+                    ("expression", json!({ "type": "string" })),
+                ] {
+                    j["properties"][k] = s;
+                }
+                // Looper keys (apart: one json! this big passes the macro's recursion limit).
+                j["properties"]["source"] = json!({ "type": "string" });
+                j["properties"]["bars"] = json!({ "type": "integer", "minimum": 0, "maximum": 64 });
+                j["properties"]["quantise"] = json!({ "type": "string", "enum": ["off", "beat", "bar"] });
+                j["properties"]["input"] = json!({ "type": "number", "minimum": 0, "maximum": 1 });
+                j["properties"]["press"] = json!({ "type": "string",
+                    "enum": ["record", "play", "once", "overdub", "replace", "stop", "clear"] });
+                j
+            },
+        },
+        Tool {
+            name: "get_bins",
+            title: "Media Bins",
+            description: "The Media Bins: clip collections that launch onto layers. Each bin has its number, name, \
+                control address, shown page, voice (Selected: the selected layer; Mono: always the first target \
+                layer; Cycle: the target layers in turn; Poly: a free target layer), trigger (Immediately, \
+                Composition, or a beat length the launch waits for), target layers, auto_eject, preload, \
+                click_previews (a click in the panel previews instead of playing), autopilot (Off, Next, Previous, Random: what plays, from the next bar on, when a clip has played its Loops; the setting of \
+                the layer the bin plays on, so it moves grid clips there too), and \
+                its pages. A page lists its clips by slot (null = an empty slot: removed clips leave one, so \
+                slot numbers stay put for controllers), with name, file and playing. Play a slot with trigger \
+                '/composition/bins/<bin>/clips/<slot>/connect'.",
+            read_only: true,
+            schema: no_args,
+        },
+        Tool {
+            name: "edit_bins",
+            title: "Edit Media Bins",
+            description: "Edit the Media Bins (undoable). bin: number (from 1) or name; page: number, default the \
+                shown page; slots: numbers from 1.\n\
+                new {name?} → {bin}; remove {bin};\n\
+                set {bin, name?, voice? (Selected, Mono, Cycle, Poly), trigger? (Immediately, Composition, \
+                8 Bars … 1/4 Bar), layers? (layer numbers), auto_eject?, preload?, click_previews?, autopilot? (Off, Next, \
+                Previous, Random), page? (the page shown)};\n\
+                add_page {bin, name?} → {page}; remove_page {bin, page};\n\
+                add_files {bin, page?, files (media file paths)} → {page, slots, skipped};\n\
+                copy_clip {bin, page?, layer, column} (a grid clip) → {page, slot};\n\
+                remove_clips {bin, page?, slots} (leaves empty slots) → {removed};\n\
+                close_gaps {bin, page?} (closes up the empty slots; later slots move) → {closed}.",
+            read_only: false,
+            schema: || {
+                json!({ "type": "object", "required": ["action"], "properties": {
+                    "action": { "type": "string", "enum": BIN_EDITS },
+                    "bin": { "type": ["integer", "string"] },
+                    "name": { "type": "string" },
+                    "page": { "type": "integer", "minimum": 1 },
+                    "voice": { "type": "string", "enum": ["Selected", "Mono", "Cycle", "Poly"] },
+                    "trigger": { "type": "string" },
+                    "layers": { "type": "array", "items": { "type": "integer", "minimum": 1 } },
+                    "auto_eject": { "type": "boolean" },
+                    "preload": { "type": "boolean" },
+                    "click_previews": { "type": "boolean" },
+                    "autopilot": { "type": "string", "enum": ["Off", "Next", "Previous", "Random"] },
+                    "files": { "type": "array", "items": { "type": "string" } },
+                    "layer": { "type": "integer", "minimum": 1 },
+                    "column": { "type": "integer", "minimum": 1 },
+                    "slots": { "type": "array", "items": { "type": "integer", "minimum": 1 } }
+                }})
+            },
+        },
+        Tool {
+            name: "get_mixers",
+            title: "Two-channel mixers",
+            description: "The two-channel mixers: each fades between two layers or groups, a and b (null = nothing), \
+                video and audio. Lists number, name, control address, fader (0 = a, 1 = b), level_a and level_b \
+                (what each side is multiplied by now), fading_to while a fade runs, curve_a, curve_b, time \
+                (seconds a fade takes) and auto_fade.",
+            read_only: true,
+            schema: no_args,
+        },
+        Tool {
+            name: "edit_mixers",
+            title: "Edit two-channel mixers",
+            description: "Add, change or remove two-channel mixers (undoable, except the fader). mixer: number \
+                (from 1) or name.\n\
+                add {name?, settings?} → {mixer}; set {mixer, rename?, settings?} → {mixer}; remove {mixer};\n\
+                settings: a, b ({layer: n}, {group: n} or null), curve_a, curve_b (Linear, Gentle: equal power, \
+                Fast: full from the middle, Late: starts in the middle, Cut, Hold: full until the other side is \
+                fully in), time (seconds, 0..60), auto_fade (launching a clip on a side fades to it), fader \
+                (0..1, jumps).\n\
+                To fade, use trigger on '<address>/fade' (to the other side), '/fadea', '/fadeb'; '/cut', \
+                '/cuta', '/cutb' switch at once. set_parameter works on '<address>/fader' and '/time'.",
+            read_only: false,
+            schema: || {
+                let side = json!({ "type": ["object", "null"], "properties": {
+                    "layer": { "type": "integer", "minimum": 1 },
+                    "group": { "type": "integer", "minimum": 1 }
+                }});
+                let curve = json!({ "type": "string", "enum": ["Linear", "Gentle", "Fast", "Late", "Cut", "Hold"] });
+                json!({ "type": "object", "required": ["action"], "properties": {
+                    "action": { "type": "string", "enum": MIXER_EDITS },
+                    "mixer": { "type": ["integer", "string"] },
+                    "name": { "type": "string" },
+                    "rename": { "type": "string" },
+                    "a": side.clone(),
+                    "b": side,
+                    "curve_a": curve.clone(),
+                    "curve_b": curve,
+                    "time": { "type": "number", "minimum": 0, "maximum": 60 },
+                    "auto_fade": { "type": "boolean" },
+                    "fader": { "type": "number", "minimum": 0, "maximum": 1 }
+                }})
+            },
+        },
+        Tool {
             name: "get_timeline",
             title: "Show timeline",
             description: "The show timeline: tracks (each plays on a layer, 1-based) holding clips (id, source: \
@@ -533,6 +826,36 @@ const DESTRUCTIVE: [&str; 7] = [
     "new_composition",
 ];
 
+/// `edit_signals` actions, each a `signals/<action>` endpoint.
+const SIGNAL_EDITS: &[&str] = &[
+    "add",
+    "remove",
+    "set",
+    "bind",
+    "unbind",
+    "export",
+    "import",
+    "send",
+    "set_sender",
+    "unsend",
+];
+
+/// `edit_bins` actions, each a `bins/<action>` endpoint.
+const BIN_EDITS: &[&str] = &[
+    "new",
+    "remove",
+    "set",
+    "add_page",
+    "remove_page",
+    "add_files",
+    "copy_clip",
+    "remove_clips",
+    "close_gaps",
+];
+
+/// `edit_mixers` actions, each a `mixers/<action>` endpoint.
+const MIXER_EDITS: &[&str] = &["add", "set", "remove"];
+
 /// `tools/list` result.
 pub fn list() -> J {
     let tools: Vec<J> = tools()
@@ -557,6 +880,9 @@ pub fn list() -> J {
 
 /// `tools/call` result: text content, `isError` when the call failed.
 pub fn call(api: &dyn Api, name: &str, args: &J) -> J {
+    if let Err(e) = known_args(name, args) {
+        return json!({ "content": [{ "type": "text", "text": e }], "isError": true });
+    }
     if name == "snapshot" {
         return snapshot(api, args);
     }
@@ -566,6 +892,32 @@ pub fn call(api: &dyn Api, name: &str, args: &J) -> J {
     };
     let text = clip(text);
     json!({ "content": [{ "type": "text", "text": text }], "isError": is_error })
+}
+
+/// Refuse arguments the tool doesn't have: a typo would be dropped silently.
+fn known_args(name: &str, args: &J) -> Result<(), String> {
+    let (Some(tool), Some(args)) = (tools().into_iter().find(|t| t.name == name), args.as_object()) else {
+        return Ok(());
+    };
+    let schema = (tool.schema)();
+    let Some(known) = schema["properties"].as_object() else {
+        return Ok(());
+    };
+    let wrong: Vec<String> = args
+        .keys()
+        .filter(|k| !known.contains_key(*k))
+        .map(|k| format!("'{k}'"))
+        .collect();
+    if wrong.is_empty() {
+        return Ok(());
+    }
+    let known: Vec<&str> = known.keys().map(String::as_str).collect();
+    let takes = if known.is_empty() {
+        "no arguments".to_owned()
+    } else {
+        known.join(", ")
+    };
+    Err(format!("{name} has no {} (it takes {takes})", wrong.join(", ")))
 }
 
 /// `snapshot`: the app's PNG as MCP image content.
@@ -742,6 +1094,43 @@ fn run(api: &dyn Api, name: &str, args: &J) -> Result<String, String> {
         },
         "disconnect_all" => press("/composition/disconnectall".into()),
         "get_timeline" => lav("GET", "timeline", None),
+        "get_signals" => lav("GET", "signals", None),
+        "get_senders" => lav("GET", "senders", None),
+        "edit_signals" => {
+            let action = str_arg(args, "action")?;
+            if !SIGNAL_EDITS.contains(&action) {
+                return Err(format!("unknown action '{action}' ({})", SIGNAL_EDITS.join(", ")));
+            }
+            let mut body = args.clone();
+            if let Some(o) = body.as_object_mut() {
+                o.remove("action");
+            }
+            lav("POST", &format!("signals/{action}"), Some(&body))
+        }
+        "get_mixers" => lav("GET", "mixers", None),
+        "edit_mixers" => {
+            let action = str_arg(args, "action")?;
+            if !MIXER_EDITS.contains(&action) {
+                return Err(format!("unknown action '{action}' ({})", MIXER_EDITS.join(", ")));
+            }
+            let mut body = args.clone();
+            if let Some(o) = body.as_object_mut() {
+                o.remove("action");
+            }
+            lav("POST", &format!("mixers/{action}"), Some(&body))
+        }
+        "get_bins" => lav("GET", "bins", None),
+        "edit_bins" => {
+            let action = str_arg(args, "action")?;
+            if !BIN_EDITS.contains(&action) {
+                return Err(format!("unknown action '{action}' ({})", BIN_EDITS.join(", ")));
+            }
+            let mut body = args.clone();
+            if let Some(o) = body.as_object_mut() {
+                o.remove("action");
+            }
+            lav("POST", &format!("bins/{action}"), Some(&body))
+        }
         "edit_timeline" => {
             let action = str_arg(args, "action")?;
             let (_, path) = TIMELINE_EDITS
@@ -952,6 +1341,23 @@ mod tests {
     use std::cell::RefCell;
 
     #[test]
+    fn unknown_arguments_are_refused() {
+        let e = known_args(
+            "edit_signals",
+            &json!({ "action": "add", "type": "value", "nme": "typo" }),
+        )
+        .unwrap_err();
+        assert!(e.contains("no 'nme'") && e.contains("name"), "{e}");
+        assert!(
+            known_args("undo", &json!({ "steps": 2 }))
+                .unwrap_err()
+                .contains("no arguments")
+        );
+        assert_eq!(known_args("undo", &J::Null), Ok(()));
+        assert_eq!(known_args("cue", &json!({ "layer": 1, "action": "next" })), Ok(()));
+    }
+
+    #[test]
     fn show_cue_addresses() {
         let a = |v: J| show_cue_address(&v);
         assert_eq!(
@@ -1080,6 +1486,94 @@ mod tests {
         let r = call(&api, "trigger", &json!({ "address": "/composition/x" }));
         assert_eq!(r["isError"], true);
         assert!(text(&r).contains("404") && text(&r).contains("unknown address"));
+    }
+
+    #[test]
+    fn signal_tools() {
+        let api = fake(|_| (200, r#"{"name":"Fader"}"#.into()));
+        let r = call(
+            &api,
+            "edit_signals",
+            &json!({ "action": "add", "type": "value", "name": "Fader" }),
+        );
+        assert_eq!(r["isError"], false);
+        call(
+            &api,
+            "edit_signals",
+            &json!({ "action": "bind", "address": "/composition/master", "signal": "fader" }),
+        );
+        call(&api, "get_signals", &json!({}));
+        call(
+            &api,
+            "edit_signals",
+            &json!({ "action": "send", "signal": "fader", "to": "midi", "number": 7 }),
+        );
+        call(&api, "edit_signals", &json!({ "action": "export", "name": "Desk" }));
+        call(&api, "get_senders", &json!({}));
+        assert_eq!(call(&api, "edit_signals", &json!({ "action": "zap" }))["isError"], true);
+        let seen = api.seen.borrow();
+        let paths: Vec<(&str, &str)> = seen.iter().map(|(m, p, _)| (m.as_str(), p.as_str())).collect();
+        assert_eq!(
+            paths,
+            [
+                ("POST", "/api/v1/lavmfx/signals/add"),
+                ("POST", "/api/v1/lavmfx/signals/bind"),
+                ("GET", "/api/v1/lavmfx/signals"),
+                ("POST", "/api/v1/lavmfx/signals/send"),
+                ("POST", "/api/v1/lavmfx/signals/export"),
+                ("GET", "/api/v1/lavmfx/senders"),
+            ]
+        );
+        let body = seen[0].2.as_ref().unwrap();
+        assert!(body.get("action").is_none(), "the action picks the path, it isn't sent");
+        assert_eq!(body["name"], "Fader");
+    }
+
+    #[test]
+    fn bin_tools() {
+        let api = fake(|_| (200, r#"{"bin":2}"#.into()));
+        assert_eq!(
+            call(&api, "edit_bins", &json!({ "action": "new", "name": "Loops" }))["isError"],
+            false
+        );
+        call(
+            &api,
+            "edit_bins",
+            &json!({ "action": "add_files", "bin": 2, "files": ["/m/a.mov"] }),
+        );
+        call(&api, "get_bins", &json!({}));
+        assert_eq!(call(&api, "edit_bins", &json!({ "action": "zap" }))["isError"], true);
+        let seen = api.seen.borrow();
+        let paths: Vec<(&str, &str)> = seen.iter().map(|(m, p, _)| (m.as_str(), p.as_str())).collect();
+        assert_eq!(
+            paths,
+            [
+                ("POST", "/api/v1/lavmfx/bins/new"),
+                ("POST", "/api/v1/lavmfx/bins/add_files"),
+                ("GET", "/api/v1/lavmfx/bins"),
+            ]
+        );
+        let body = seen[1].2.as_ref().unwrap();
+        assert!(body.get("action").is_none());
+        assert_eq!(body["files"][0], "/m/a.mov");
+    }
+
+    #[test]
+    fn mixer_tools() {
+        let api = fake(|_| (200, r#"{"mixer":1}"#.into()));
+        let add = json!({ "action": "add", "a": { "layer": 1 }, "b": { "group": 1 } });
+        assert_eq!(call(&api, "edit_mixers", &add)["isError"], false);
+        call(&api, "get_mixers", &json!({}));
+        assert_eq!(call(&api, "edit_mixers", &json!({ "action": "zap" }))["isError"], true);
+        let seen = api.seen.borrow();
+        let paths: Vec<(&str, &str)> = seen.iter().map(|(m, p, _)| (m.as_str(), p.as_str())).collect();
+        assert_eq!(
+            paths,
+            [("POST", "/api/v1/lavmfx/mixers/add"), ("GET", "/api/v1/lavmfx/mixers"),]
+        );
+        let body = seen[0].2.as_ref().unwrap();
+        assert!(body.get("action").is_none());
+        assert_eq!(body["b"]["group"], 1);
     }
 
     #[test]

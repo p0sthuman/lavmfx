@@ -23,9 +23,12 @@ mapping › audio-reactive control › DMX**.
 | Interop | Import of Resolume Arena `.avc` compositions, ISF shaders, NDI in / out, PipeWire video sharing and capture devices (Linux), Spout video sharing (Windows), FFGL plugins (Linux, Windows) |
 | Recording | Record the output (with audio), snapshots, render clips with their effects; codec presets |
 | Feature round (0.3) | Show timeline with cue marks, keyframe lanes, show rendering and proxies; parameter cues; 3D object mapping with projector calibration; ILDA export and Helios laser DACs; cue points, folder and stack clips, Loop Crossfade; beat detection, per-channel FFT, BPM Rate drive; scheduled playback with `.ics` import; OSC wildcards and OSC Query; game controllers; Bezier masks and warp handles, SVG import; fixture channels as parameters; Art-Net timecode; NDI HX input; more still formats |
+| Modular control (next release) | Signals: values, formulas, LFOs, step sequencers and gesture loopers that any parameter can follow; control panels, also as a web page; Media Bin; two-channel mixers; senders (OSC, MIDI, DMX); MIDI clock in / out and timecode out; soft takeover and snap marks; OSC Query panel; Color LUT effect |
 
 ## Being finished
 
+- **Modular control** (last row above): built; it closes after hands-on
+  testing.
 - **DMX / pixel mapping**: Art-Net and sACN output, lumiverses and fixtures,
   a fixture library and editor, Art-Net input. Built; it closes after hands-on
   testing.
@@ -42,8 +45,8 @@ mapping › audio-reactive control › DMX**.
 - Portable builds are made for Arch / CachyOS, other Linux distributions
   (tarball and AppImage) and Windows; they still need testing on more
   machines. macOS builds from source.
-- Installers next: an Arch `PKGBUILD`, a Windows installer and a macOS
-  package.
+- Windows also has an installer (setup `.exe`). Next: an Arch `PKGBUILD` and
+  a macOS package.
 - Then the first stable release (0.x are pre-releases).
 
 ## Later
@@ -52,7 +55,7 @@ These are wanted, but not scheduled yet:
 
 - **Platforms**: Syphon (macOS) texture sharing, FFGL plugins on macOS, Spout
   GPU-to-GPU transfer, more capture formats.
-- **Live control**: MIDI clock in / out, controller presets (APC40, APC mini,
+- **Live control**: controller presets (APC40, APC mini,
   nanoKONTROL2), OSC learn, more REST endpoints.
 - **Playback**: beat-sliced loops, more crossfader behaviours, zero-copy
   hardware decoding.

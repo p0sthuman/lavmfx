@@ -242,6 +242,12 @@ impl Checker {
     }
 }
 
+/// Local time of day in seconds (timecode out).
+pub fn seconds_of_day() -> f64 {
+    let t = Timestamp::now().to_zoned_datetime(TimeZone::system()).time();
+    (t.hour() as f64 * 60.0 + t.minute() as f64) * 60.0 + t.second() as f64 + t.subsec_nanosecond() as f64 * 1e-9
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

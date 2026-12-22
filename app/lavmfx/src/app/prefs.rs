@@ -83,6 +83,9 @@ pub struct Audio {
     /// Global FFT threshold 0..0.95 of the meter (all FFT sources; each
     /// drive's own Thresh comes after it).
     pub fft_threshold: f64,
+    /// Where the tracks were kept before compositions had their own: only
+    /// read, to fill in those of a composition saved back then.
+    pub fft_tracks: lavmfx_core::fft::Tracks,
     /// Fan Noise Reduction 0 (off) … 1: the input's steady noise floor (laptop
     /// fans) is learned per band and gated out of the External FFT.
     pub fan_noise: f64,
@@ -131,6 +134,7 @@ impl Default for Audio {
             buffer_size: 480,
             fft_gain: 1.0,
             fft_threshold: 0.0,
+            fft_tracks: Default::default(),
             fan_noise: 0.0,
             fft_input: 0,
             smpte_fps: Default::default(),
@@ -148,6 +152,14 @@ impl Default for Audio {
 pub struct MidiDevices {
     pub disabled_inputs: Vec<String>,
     pub outputs: Vec<String>,
+    /// Follow the MIDI clock of this input (tempo, beat, Start).
+    pub clock_in: Option<String>,
+    /// The sender's Stop pauses our beat, Start / Continue run it again.
+    pub clock_in_stop: bool,
+    /// Outputs our MIDI clock goes to.
+    pub clock_out: Vec<String>,
+    /// Send no Start / Stop / Continue with it, only the ticks.
+    pub clock_out_ticks_only: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -362,6 +374,8 @@ pub struct Preferences {
     /// MIDI middle C naming: 0 legacy, 1 C3, 2 C4.
     pub midi_middle_c: usize,
     pub midi_devices: MidiDevices,
+    /// Timecode sent out (View › SMPTE).
+    pub timecode_out: super::timecode_out::TimecodeOut,
     /// Toolbar › LINK: Ableton Link on.
     pub ableton_link: bool,
     pub osc: Osc,
@@ -380,6 +394,9 @@ pub struct Preferences {
     pub recent: Vec<String>,
     /// Preferences › Schedule.
     pub schedule: Vec<lavmfx_core::schedule::Entry>,
+    /// Height of the External FFT panel's spectrum, set with the handle
+    /// under it; None = it fills the panel's visible room.
+    pub fft_panel_height: Option<f32>,
 }
 
 fn path() -> PathBuf {
@@ -518,8 +535,12 @@ pub struct AudioPage {
     pub out_status: String,
     /// FFT input spectrum.
     pub spectrum: lavmfx_core::fft::Spectrum,
+    /// Each input channel's spectrum (empty for a mono input).
+    pub channels: Vec<lavmfx_core::fft::Spectrum>,
     /// Set by Refresh: the app retries opening the input.
     pub retry: bool,
+    /// The button to the External FFT panel was clicked.
+    pub tune: bool,
 }
 
 fn dmx_page(ui: &mut egui::Ui, d: &mut Dmx, page: &mut DmxPage) {
@@ -697,6 +718,75 @@ fn heading(ui: &mut egui::Ui, text: &str) {
     ui.label(RichText::new(text).strong());
 }
 
+/// Appearance page: click a theme to load it, save the colours below as one,
+/// delete the user's own.
+fn theme_list(ui: &mut egui::Ui, a: &mut Appearance) {
+    use super::themes;
+    let name_id = egui::Id::unique("theme-name");
+    let error_id = egui::Id::unique("theme-error");
+    let mut name: String = ui.data(|d| d.get_temp(name_id)).unwrap_or_default();
+    let mut result = None;
+    let (mine, broken) = match themes::list() {
+        Ok(l) => (l, None),
+        Err(e) => (Vec::new(), Some(e)),
+    };
+    ui.horizontal_wrapped(|ui| {
+        for t in themes::builtin() {
+            if ui.selectable_label(a.same_colours(&t.look), &t.name).clicked() {
+                a.set_colours(&t.look);
+                name.clear();
+            }
+        }
+        for t in &mine {
+            ui.separator();
+            if ui.selectable_label(a.same_colours(&t.look), &t.name).clicked() {
+                a.set_colours(&t.look);
+                // Save then updates this theme.
+                name = t.name.clone();
+            }
+            ui.menu_button(RichText::new("×").small(), |ui| {
+                if ui.button(format!("Delete \"{}\"", t.name)).clicked() {
+                    result = Some(themes::delete(&t.name));
+                    ui.close();
+                }
+            })
+            .response
+            .on_hover_text("Delete this theme (asks first)");
+        }
+    });
+    ui.horizontal(|ui| {
+        let r = ui.add(
+            egui::TextEdit::singleline(&mut name)
+                .hint_text("Theme name")
+                .desired_width(160.0),
+        );
+        let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        let known = mine.iter().any(|t| t.name == name.trim());
+        let b = ui
+            .add_enabled(
+                !name.trim().is_empty(),
+                egui::Button::new(if known { "Update theme" } else { "Save theme" }),
+            )
+            .on_hover_text("Save the colours below under this name (a theme of the same name is replaced)");
+        if b.clicked() || enter {
+            result = Some(themes::save(&name, a));
+        }
+    });
+    if let Some(r) = result {
+        ui.data_mut(|d| d.insert_temp(error_id, r.err().unwrap_or_default()));
+    }
+    let error = broken.or_else(|| ui.data(|d| d.get_temp::<String>(error_id)));
+    if let Some(e) = error.filter(|e| !e.is_empty()) {
+        ui.label(RichText::new(e).color(theme::pal(ui).danger));
+    }
+    ui.data_mut(|d| d.insert_temp(name_id, name));
+    note(
+        ui,
+        "Click a theme to load it; change the colours below and save them as your own theme. \
+         The UI scale isn't part of a theme.",
+    );
+}
+
 fn color_override(ui: &mut egui::Ui, label: &str, v: &mut Option<[u8; 3]>, base: egui::Color32) {
     ui.horizontal(|ui| {
         ui.add_sized([110.0, 20.0], egui::Label::new(label));
@@ -848,12 +938,8 @@ fn page(
         }
         Page::Appearance => {
             let a = &mut p.appearance;
-            heading(ui, "Theme");
-            ui.horizontal(|ui| {
-                ui.selectable_value(&mut a.light, false, "Dark");
-                ui.selectable_value(&mut a.light, true, "Light");
-            });
-            note(ui, "View › Light theme switches too.");
+            heading(ui, "Themes");
+            theme_list(ui, a);
             heading(ui, "Colours");
             let base = a.palette();
             color_override(ui, "Accent", &mut a.accent, base.accent);
@@ -889,7 +975,7 @@ fn page(
                  effects (Effects › ISF), the others sources (Sources › ISF). MadMapper materials work too.",
             );
             let before = p.folders.isf_shaders.clone();
-            folder_list(ui, &mut p.folders.isf_shaders);
+            folder_list(ui, "isf", &mut p.folders.isf_shaders);
             let reload = ui
                 .small_button("Reload shaders")
                 .on_hover_text("Read the folders again (after editing a shader)")
@@ -927,7 +1013,7 @@ fn page(
                 ),
             );
             let before = p.folders.ffgl_plugins.clone();
-            folder_list(ui, &mut p.folders.ffgl_plugins);
+            folder_list(ui, "ffgl", &mut p.folders.ffgl_plugins);
             let rescan = ui.small_button("Rescan plugins").clicked();
             if rescan || before != p.folders.ffgl_plugins {
                 ffgl_rescan_wanted(true);
@@ -942,6 +1028,7 @@ fn page(
             }
             let names: std::collections::BTreeSet<&String> = midi_ports.0.iter().chain(&midi_ports.1).collect();
             egui::Grid::new("midi-devs").striped(true).show(ui, |ui| {
+                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
                 ui.label(RichText::new("Device").strong());
                 ui.label(RichText::new("Input").strong());
                 ui.label(RichText::new("Output").strong());
@@ -986,8 +1073,10 @@ fn page(
             }
             note(
                 ui,
-                "Map controls with Shortcuts › Edit MIDI (Ctrl+M): click a control, then move / press the MIDI control.",
+                "Map controls with Shortcuts › Edit MIDI (Ctrl+M): click a control, then move / press the MIDI control. \
+                 Soft takeover (faders that wait instead of making a value jump) is set there too.",
             );
+            midi_clock_section(ui, &mut p.midi_devices, midi_ports);
             heading(ui, "MIDI Middle C");
             for (i, t) in ["Legacy", "Middle C = C3", "Middle C = C4"].into_iter().enumerate() {
                 ui.radio_value(&mut p.midi_middle_c, i, t);
@@ -1023,16 +1112,16 @@ fn page(
         Page::Dmx => dmx_page(ui, &mut p.dmx, dmx),
         Page::Recording => {
             heading(ui, "Snapshot Output Directory");
-            folder_field(ui, &mut p.folders.snapshots);
+            folder_field(ui, "snapshots", &mut p.folders.snapshots);
             default_note(ui, &p.folders.snapshots, "Snapshots");
             heading(ui, "Recording Output Directory");
-            folder_field(ui, &mut p.folders.recordings);
+            folder_field(ui, "recordings", &mut p.folders.recordings);
             default_note(ui, &p.folders.recordings, "Recorded");
             recording_page(ui, &mut p.recording);
         }
         Page::ClipRendering => {
             heading(ui, "File Output Directory");
-            folder_field(ui, &mut p.folders.renders);
+            folder_field(ui, "renders", &mut p.folders.renders);
             default_note(ui, &p.folders.renders, "Renders");
             heading(ui, "Presets");
             preset_combo(ui, "render-preset", &mut p.rendering.preset);
@@ -1107,12 +1196,75 @@ fn page(
                  controllers that support it list every address with its type and range. With \
                  the announcement on they find this app by themselves on the local network.",
             );
+            note(
+                ui,
+                "Your control panels are a web page at http://this-computer:port/panels, for a phone or \
+                 tablet on the same network. Listen Address 0.0.0.0 lets other devices in, 127.0.0.1 only \
+                 this computer.",
+            );
         }
     }
 }
 
 /// Typed text of a field shown as "NN %": "120", "120 %", "120,5" → 1.2 / 1.205.
-fn parse_percent(t: &str) -> Option<f64> {
+/// Preferences › MIDI › MIDI Clock.
+fn midi_clock_section(ui: &mut egui::Ui, d: &mut MidiDevices, (ins, outs): &(Vec<String>, Vec<String>)) {
+    heading(ui, "MIDI Clock In");
+    egui::ComboBox::from_id_salt("pref-clock-in")
+        .selected_text(d.clock_in.as_deref().unwrap_or("Off"))
+        .width(ui.available_width().min(320.0))
+        .truncate()
+        .show_ui(ui, |ui| {
+            ui.selectable_value(&mut d.clock_in, None, "Off");
+            // A chosen device that isn't plugged in stays in the list.
+            let gone = d.clock_in.clone().filter(|n| !ins.contains(n));
+            for n in ins.iter().chain(&gone) {
+                ui.selectable_value(&mut d.clock_in, Some(n.clone()), n);
+            }
+        });
+    if d.clock_in.as_ref().is_some_and(|n| d.disabled_inputs.contains(n)) {
+        note(
+            ui,
+            "This device's Input is off in the list above: tick it to hear its clock.",
+        );
+    }
+    ui.checkbox(&mut d.clock_in_stop, "Stop pauses the beat").on_hover_text(
+        "On: Stop on the sender pauses our beat, Start / Continue runs it again. Off: only the tempo and Start count",
+    );
+    note(
+        ui,
+        "Tempo and beat follow this device (drum machine, DAW, DJ mixer); its Start is bar 1. Ableton Link goes first while LINK is on.",
+    );
+    heading(ui, "MIDI Clock Out");
+    let gone: Vec<String> = d.clock_out.iter().filter(|n| !outs.contains(n)).cloned().collect();
+    if outs.is_empty() && gone.is_empty() {
+        note(ui, "No MIDI outputs found.");
+    }
+    for n in outs.iter().chain(&gone) {
+        let mut on = d.clock_out.contains(n);
+        let followed = d.clock_in.as_ref() == Some(n);
+        let r = ui
+            .add_enabled(!followed, egui::Checkbox::new(&mut on, n))
+            .on_hover_text("Send our tempo and beat to this device")
+            .on_disabled_hover_text("We follow this device's clock, so it doesn't get ours back");
+        if r.changed() {
+            d.clock_out.retain(|x| x != n);
+            if on {
+                d.clock_out.push(n.clone());
+            }
+        }
+    }
+    let mut transport = !d.clock_out_ticks_only;
+    if ui
+        .checkbox(&mut transport, "Send Start / Stop")
+        .on_hover_text("Start on a bar line (RESYNC: at once), Stop with PAUSE. Off: only the tempo ticks")
+        .changed()
+    {
+        d.clock_out_ticks_only = !transport;
+    }
+}
+
+pub(super) fn parse_percent(t: &str) -> Option<f64> {
     let n: String = t
         .chars()
         .filter(|c| c.is_ascii_digit() || matches!(c, '.' | ',' | '-'))
@@ -1262,13 +1414,22 @@ fn schedule_page(
                         Action::Open { path } => {
                             ui.add(egui::TextEdit::singleline(path).desired_width(240.0))
                                 .on_hover_text(path.as_str());
-                            if ui.button("Browse…").clicked()
-                                && let Some(f) = rfd::FileDialog::new()
-                                    .set_title("Composition to open")
-                                    .add_filter("Composition", &[lavmfx_project::EXTENSION, "avc"])
-                                    .pick_file()
-                            {
+                            let key = egui::Id::unique(("sched-open", i));
+                            if let Some(f) = super::dialog::take_path(key) {
                                 *path = f.display().to_string();
+                            }
+                            if ui
+                                .add_enabled(!super::dialog::is_open(key), egui::Button::new("Browse…"))
+                                .clicked()
+                            {
+                                super::dialog::path(
+                                    ui.ctx(),
+                                    key,
+                                    rfd::FileDialog::new()
+                                        .set_title("Composition to open")
+                                        .add_filter("Composition", &[lavmfx_project::EXTENSION, "avc"]),
+                                    rfd::FileDialog::pick_file,
+                                );
                             }
                         }
                         Action::Column { column } => {
@@ -1311,18 +1472,25 @@ fn schedule_page(
         if ui.button("+ Add").clicked() {
             entries.push(Entry::default());
         }
+        let key = egui::Id::unique("sched-import-ics");
         if ui
-            .button("Import .ics…")
+            .add_enabled(!super::dialog::is_open(key), egui::Button::new("Import .ics…"))
             .on_hover_text(
                 "Each calendar event becomes an entry; its title says what to do: \
                  Stop, Column 3, or Open /path/show.lavmfx",
             )
             .clicked()
-            && let Some(f) = rfd::FileDialog::new()
-                .set_title("Import a calendar")
-                .add_filter("Calendar", &["ics"])
-                .pick_file()
         {
+            super::dialog::path(
+                ui.ctx(),
+                key,
+                rfd::FileDialog::new()
+                    .set_title("Import a calendar")
+                    .add_filter("Calendar", &["ics"]),
+                rfd::FileDialog::pick_file,
+            );
+        }
+        if let Some(f) = super::dialog::take_path(key) {
             *msg = match std::fs::read_to_string(&f) {
                 Ok(text) => {
                     let r = lavmfx_core::ics::import_local(&text);
@@ -1350,13 +1518,19 @@ fn schedule_page(
     }
 }
 
-fn folder_field(ui: &mut egui::Ui, v: &mut String) {
+/// A folder path with Browse…; `salt` tells the fields' dialogs apart.
+fn folder_field(ui: &mut egui::Ui, salt: &str, v: &mut String) {
+    let key = egui::Id::unique(("folder-field", salt));
+    if let Some(d) = super::dialog::take_path(key) {
+        *v = d.display().to_string();
+    }
     ui.horizontal(|ui| {
         ui.add(egui::TextEdit::singleline(v).desired_width(360.0));
-        if ui.button("Browse…").clicked()
-            && let Some(d) = rfd::FileDialog::new().pick_folder()
+        if ui
+            .add_enabled(!super::dialog::is_open(key), egui::Button::new("Browse…"))
+            .clicked()
         {
-            *v = d.display().to_string();
+            super::dialog::path(ui.ctx(), key, rfd::FileDialog::new(), rfd::FileDialog::pick_folder);
         }
     });
 }
@@ -1375,11 +1549,16 @@ fn ndi_section(ui: &mut egui::Ui, n: &mut Ndi, output_status: &str) {
             n.runtime_dir.clone()
         };
         ui.label(RichText::new(shown).weak());
-        if ui.small_button("Choose…").clicked()
-            && let Some(d) = rfd::FileDialog::new().pick_folder()
-        {
+        let key = egui::Id::unique("ndi-runtime-dir");
+        if let Some(d) = super::dialog::take_path(key) {
             n.runtime_dir = d.display().to_string();
             n.apply_runtime_dir();
+        }
+        if ui
+            .add_enabled(!super::dialog::is_open(key), egui::Button::new("Choose…").small())
+            .clicked()
+        {
+            super::dialog::path(ui.ctx(), key, rfd::FileDialog::new(), rfd::FileDialog::pick_folder);
         }
         if !n.runtime_dir.is_empty() && ui.small_button("−").clicked() {
             n.runtime_dir.clear();
@@ -1460,7 +1639,8 @@ fn isf_status(ui: &mut egui::Ui) {
         });
 }
 
-fn folder_list(ui: &mut egui::Ui, dirs: &mut Vec<String>) {
+/// Folders with − and + Add folder; `salt` tells the lists' dialogs apart.
+fn folder_list(ui: &mut egui::Ui, salt: &str, dirs: &mut Vec<String>) {
     let mut remove = None;
     for (i, d) in dirs.iter().enumerate() {
         ui.horizontal(|ui| {
@@ -1473,10 +1653,15 @@ fn folder_list(ui: &mut egui::Ui, dirs: &mut Vec<String>) {
     if let Some(i) = remove {
         dirs.remove(i);
     }
-    if ui.small_button("+ Add folder").clicked()
-        && let Some(d) = rfd::FileDialog::new().pick_folder()
-    {
+    let key = egui::Id::unique(("folder-list", salt));
+    if let Some(d) = super::dialog::take_path(key) {
         dirs.push(d.display().to_string());
+    }
+    if ui
+        .add_enabled(!super::dialog::is_open(key), egui::Button::new("+ Add folder").small())
+        .clicked()
+    {
+        super::dialog::path(ui.ctx(), key, rfd::FileDialog::new(), rfd::FileDialog::pick_folder);
     }
 }
 
@@ -1541,55 +1726,39 @@ fn audio_page(ui: &mut egui::Ui, view: &mut AudioPage, a: &mut Audio) {
         ui,
         "Plays clip audio. Clip audio also feeds the Composition / Layer FFT sources.",
     );
-    heading(ui, "Audio Input Device");
-    device_combo(
+    heading(ui, "Audio Input and FFT");
+    if super::fft_ui::settings(ui, "prefs", &devs, a, false) {
+        view.devices = None;
+        view.retry = true;
+    }
+    ui.label(RichText::new(&view.status).small());
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 48.0), egui::Sense::hover());
+    super::fft_ui::spectrum(ui, rect, &view.spectrum, a.fft_threshold);
+    for (k, s) in view.channels.iter().enumerate() {
+        ui.horizontal(|ui| {
+            ui.add_sized(
+                [64.0, 32.0],
+                egui::Label::new(RichText::new(format!("Channel {}", k + 1)).small().weak()),
+            );
+            let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 32.0), egui::Sense::hover());
+            super::fft_ui::spectrum(ui, rect, s, a.fft_threshold);
+        });
+    }
+    ui.ctx().request_repaint();
+    if ui
+        .button("Tune in the External FFT panel")
+        .on_hover_text("Low, Mid, High and tracks of your own, and Fan noise; drag a track onto a parameter from there")
+        .clicked()
+    {
+        view.tune = true;
+    }
+    note(
         ui,
-        "pref-in",
-        &devs.inputs,
-        devs.default_input.as_deref(),
-        &mut a.input_device,
+        "Gain and Threshold are the FFT GAIN and THRESH knobs in the toolbar. Composition and Layer FFT follow clip audio instead of this input.",
     );
     note(
         ui,
         "\"Monitor of …\" devices listen to what an output plays (another player, the system mix).",
-    );
-    heading(ui, "External Audio FFT Input");
-    fft_input_combo(ui, "prefs", &devs, a);
-    ui.label(RichText::new(&view.status).small());
-    spectrum_meter(ui, &view.spectrum);
-    note(
-        ui,
-        "Parameters follow this input with the cogwheel › External FFT. Composition and Layer FFT follow clip audio.",
-    );
-    heading(ui, "Audio FFT Input Gain");
-    ui.add(
-        egui::Slider::new(&mut a.fft_gain, 0.0..=40.0)
-            .logarithmic(true)
-            .custom_formatter(|v, _| format!("{v:.2}×")),
-    );
-    heading(ui, "Audio FFT Threshold");
-    ui.horizontal(|ui| {
-        super::widgets::thresh_knob(ui, &mut a.fft_threshold, "Thresh");
-        ui.label(
-            RichText::new("Quieter sound (ambient noise) is ignored by every FFT-driven parameter: External, Composition and Layer FFT. Each parameter's own Thresh adds to it.")
-                .small()
-                .weak(),
-        );
-    });
-    heading(ui, "Fan Noise Reduction");
-    ui.horizontal(|ui| {
-        ui.add(egui::Slider::new(&mut a.fan_noise, 0.0..=1.0).custom_formatter(|v, _| {
-            if v <= 0.0 {
-                "Off".into()
-            } else {
-                format!("{:.0} %", v * 100.0)
-            }
-        }))
-        .on_hover_text("0 = off. Double-click the value to type it.");
-    });
-    note(
-        ui,
-        "Removes the steady hum of laptop fans (or any constant noise) from the External FFT input: the quietest level of each band over the last few seconds is learned as noise and gated out. Higher = stronger. It keeps learning while the input is open (so it works the moment it's on) and follows the input gain. Sounds held steady for longer than ~4 s get weaker.",
     );
     heading(ui, "SMPTE Timecode Framerate");
     egui::ComboBox::from_id_salt("pref-smpte-fps")
@@ -1683,27 +1852,6 @@ pub fn fft_input_combo(ui: &mut egui::Ui, salt: &str, devs: &lavmfx_audio::Devic
                 ui.selectable_value(&mut a.fft_input, n, label(n));
             }
         });
-}
-
-/// Small bar display of a spectrum (Preferences › Audio).
-fn spectrum_meter(ui: &mut egui::Ui, s: &lavmfx_core::fft::Spectrum) {
-    let pal = theme::pal(ui);
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width().min(420.0), 40.0), egui::Sense::hover());
-    ui.painter().rect_filled(rect, 2.0, pal.field);
-    let w = rect.width() / s.len() as f32;
-    for (i, v) in s.iter().enumerate() {
-        let h = v.clamp(0.0, 1.0) * (rect.height() - 2.0);
-        let x = rect.left() + i as f32 * w;
-        ui.painter().rect_filled(
-            egui::Rect::from_min_max(
-                egui::pos2(x + 1.0, rect.bottom() - 1.0 - h),
-                egui::pos2(x + w - 1.0, rect.bottom() - 1.0),
-            ),
-            0.0,
-            pal.accent,
-        );
-    }
-    ui.ctx().request_repaint();
 }
 
 #[cfg(test)]

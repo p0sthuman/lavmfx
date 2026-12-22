@@ -145,6 +145,13 @@ pub struct RangeParam {
     /// Parameter drive (P menu; not in the REST schema).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub drive: Option<Box<crate::drive::Drive>>,
+    /// Bound signals (signal bus; not in the REST schema).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inputs: Option<Box<crate::signal::inputs::ParamInputs>>,
+    /// Snap marks in the param's units, ascending: the slider stops at them
+    /// and they can be recalled (not in the REST schema).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub marks: Vec<f64>,
 }
 
 /// One of a fixed list of string options.
@@ -171,6 +178,10 @@ pub struct ColorParam {
     pub palette: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub view: Option<ParameterView>,
+    /// Colour tracks of step sequencers it follows; boxed and skipped when
+    /// empty, so colours without inputs keep their size and JSON.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inputs: Option<Box<crate::signal::inputs::ColorInputs>>,
 }
 
 /// Value-less trigger (tap, resync, crossfader side A/B, ...).
@@ -181,6 +192,9 @@ pub struct EventParam {
     pub valuetype: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub view: Option<ParameterView>,
+    /// Stays pressed until its release ([`crate::trigger::hold`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub holds: bool,
 }
 
 /// Any parameter, as stored in a [`ParameterCollection`].
@@ -252,12 +266,65 @@ impl RangeParam {
             default: Some(value.clamp(min, max)),
             view: None,
             drive: None,
+            inputs: None,
+            marks: Vec::new(),
         }
     }
     /// Set the value, clamped to `[min, max]`.
     pub fn set(&mut self, v: f64) {
         self.value = v.clamp(self.min, self.max);
     }
+    /// Change the limits; false (and unchanged) unless `min` is below `max`.
+    /// The value stays where it is as far as the new limits allow; an
+    /// animation keeps covering the same part of the range.
+    pub fn set_limits(&mut self, min: f64, max: f64) -> bool {
+        if !(min.is_finite() && max.is_finite() && min < max) {
+            return false;
+        }
+        let (lo, span) = (self.min, self.max - self.min);
+        if let Some(d) = self.drive.as_mut().filter(|_| span > 0.0) {
+            for v in [&mut d.from, &mut d.to] {
+                *v = min + (*v - lo) / span * (max - min);
+            }
+            d.base = d.base.clamp(min, max);
+        }
+        (self.min, self.max) = (min, max);
+        self.set(self.value);
+        true
+    }
+    /// Two values this close are the same mark.
+    fn mark_eps(&self) -> f64 {
+        (self.max - self.min).abs() * 1e-6
+    }
+
+    /// Which mark `v` sits on.
+    pub fn mark_at(&self, v: f64) -> Option<usize> {
+        self.marks.iter().position(|m| (m - v).abs() <= self.mark_eps())
+    }
+
+    /// Add a mark at `v`; false if there's one already.
+    pub fn add_mark(&mut self, v: f64) -> bool {
+        let v = v.clamp(self.min, self.max);
+        if !v.is_finite() || self.mark_at(v).is_some() {
+            return false;
+        }
+        self.marks.push(v);
+        self.marks.sort_by(f64::total_cmp);
+        true
+    }
+
+    /// The mark after (`forward`) or before the value, going round at the ends.
+    pub fn step_mark(&self, forward: bool) -> Option<f64> {
+        let eps = self.mark_eps();
+        if forward {
+            let next = self.marks.iter().find(|m| **m > self.value + eps);
+            next.or(self.marks.first()).copied()
+        } else {
+            let prev = self.marks.iter().rev().find(|m| **m < self.value - eps);
+            prev.or(self.marks.last()).copied()
+        }
+    }
+
     /// Value mapped to 0..1.
     pub fn normalized(&self) -> f64 {
         if self.max > self.min {
@@ -372,6 +439,7 @@ impl ColorParam {
             value: value.into(),
             palette: Vec::new(),
             view: None,
+            inputs: None,
         }
     }
 }
@@ -382,6 +450,17 @@ impl EventParam {
             id,
             valuetype: vt_event(),
             view: None,
+            holds: false,
+        }
+    }
+}
+
+impl EventParam {
+    /// A button that is held from press to release.
+    pub fn holding(id: Id) -> Self {
+        Self {
+            holds: true,
+            ..Self::new(id)
         }
     }
 }

@@ -113,7 +113,8 @@ pub fn scan(dir: &Path, keep: impl Fn(&Path) -> bool) -> std::io::Result<Vec<Ite
             .file_name()
             .and_then(|n| n.to_str())
             .is_some_and(|n| n.starts_with('.'));
-        let Ok(meta) = entry.metadata() else { continue };
+        // Follows symlinks: a linked media file counts like the file.
+        let Ok(meta) = std::fs::metadata(&path) else { continue };
         if hidden || !meta.is_file() || !keep(&path) {
             continue;
         }
@@ -429,12 +430,18 @@ mod tests {
             std::fs::write(dir.join(f), b"x").unwrap();
         }
         std::fs::write(dir.join("sub/inner.png"), b"x").unwrap();
+        // A linked file counts (Unix only: Windows links need rights).
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(dir.join("a.mov"), dir.join("c-link.mov")).unwrap();
         let keep = |p: &Path| p.extension().is_some_and(|e| e == "png" || e == "mov");
         let items = scan(&dir, keep).unwrap();
         let got: Vec<_> = items
             .iter()
             .map(|i| i.path.file_name().unwrap().to_string_lossy().into_owned())
             .collect();
+        #[cfg(unix)]
+        assert_eq!(got, ["a.mov", "b2.png", "b10.png", "c-link.mov"]);
+        #[cfg(not(unix))]
         assert_eq!(got, ["a.mov", "b2.png", "b10.png"]);
         assert!(items.iter().all(|i| i.modified.is_some()));
         assert!(scan(&dir.join("missing"), keep).is_err());

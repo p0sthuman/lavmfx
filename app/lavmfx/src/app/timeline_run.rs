@@ -93,7 +93,9 @@ impl LavmfxApp {
     /// the timeline's fades shape it, not the layer's transition). `None`
     /// for grid clips.
     pub(super) fn timeline_out(&mut self, li: usize, old: &mut Option<Playback>) -> Option<bool> {
-        let o = old.as_ref().filter(|o| o.slot.deck == STAGE_DECK)?;
+        let o = old
+            .as_ref()
+            .filter(|o| o.slot.deck == STAGE_DECK && timeline::is_timeline_staged(o.slot.clip))?;
         log::debug!(
             "timeline: clip {} leaves layer {} ({})",
             o.slot.clip,
@@ -167,7 +169,10 @@ impl LavmfxApp {
         self.tl_run.transport.stop();
         let displaced = std::mem::take(&mut self.tl_run.displaced);
         for (li, before) in displaced {
-            if self.layer_slot(li).is_some_and(|s| s.deck == STAGE_DECK) {
+            if self
+                .layer_slot(li)
+                .is_some_and(|s| s.deck == STAGE_DECK && timeline::is_timeline_staged(s.clip))
+            {
                 self.stop_layer_now(li);
             }
             if let Some(s) = before
@@ -495,7 +500,7 @@ impl LavmfxApp {
             let col = match self.comp.timeline.staged_index(sid) {
                 Some(c) => Some(c),
                 None => {
-                    let col = timeline::stage(&mut self.comp, sid.unsigned_abs());
+                    let col = timeline::restage(&mut self.comp, sid);
                     // A file clip staged anew takes its info from the open player.
                     let info = self.playing[li]
                         .as_ref()
@@ -537,10 +542,48 @@ impl LavmfxApp {
                 fix(&mut p.slot);
             }
         }
+        // The Preview Monitor's bin clip: staged again, or the preview stops
+        // when its clip is gone.
+        for sid in self.preview_staged() {
+            match self
+                .comp
+                .timeline
+                .staged_index(sid)
+                .or_else(|| timeline::restage(&mut self.comp, sid))
+            {
+                Some(col) => {
+                    for s in [
+                        self.preview.as_mut().map(|p| &mut p.slot),
+                        self.preview_opening.as_mut().map(|o| &mut o.slot),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    .filter(|s| s.deck == STAGE_DECK && s.clip == sid)
+                    {
+                        s.col = col;
+                    }
+                }
+                None => self.stop_preview(),
+            }
+        }
+    }
+
+    /// The staged ids the Preview Monitor shows or opens (Media Bin clips):
+    /// the one shown stays until the one opening is ready.
+    fn preview_staged(&self) -> Vec<Id> {
+        [
+            self.preview.as_ref().map(|p| p.slot),
+            self.preview_opening.as_ref().map(|o| o.slot),
+        ]
+        .into_iter()
+        .flatten()
+        .filter(|s| s.deck == STAGE_DECK)
+        .map(|s| s.clip)
+        .collect()
     }
 
     /// Drop staged clips nothing shows or plays any more.
-    fn unstage_unused(&mut self) {
+    pub(super) fn unstage_unused(&mut self) {
         let mut keep: Vec<Id> = self.tl_run.shown.keys().copied().collect();
         keep.extend(self.tl_run.ahead.values().map(|a| a.0));
         keep.extend(self.tl_run.ready.values().map(|r| r.0));
@@ -555,6 +598,8 @@ impl LavmfxApp {
                     .map(|p| p.slot.clip),
             );
         }
+        // A Media Bin clip on the Preview Monitor.
+        keep.extend(self.preview_staged());
         if self.comp.timeline.staged.iter().any(|c| !keep.contains(&c.id)) {
             timeline::unstage_except(&mut self.comp, &keep);
             self.fix_staged_slots();

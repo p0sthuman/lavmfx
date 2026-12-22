@@ -121,13 +121,15 @@ pub fn decode(path: &Path) -> Result<Option<Pcm>> {
     let mut swr: Option<ff::software::resampling::Context> = None;
     let mut decoded = ff::frame::Audio::empty();
     type Swr = Option<ff::software::resampling::Context>;
-    let push = |frame: &ff::frame::Audio, swr: &mut Swr, data: &mut Vec<i16>| -> Result<()> {
+    let push = |frame: &mut ff::frame::Audio, swr: &mut Swr, data: &mut Vec<i16>| -> Result<()> {
+        // Plain PCM WAVs say how many channels they have, not which. The frame
+        // must name the same layout as the resampler, or it is refused
+        // ("Input changed").
+        if frame.channel_layout().is_empty() {
+            frame.set_channel_layout(ff::ChannelLayout::default(frame.channels() as i32));
+        }
         if swr.is_none() {
-            let layout = if frame.channel_layout().is_empty() {
-                ff::ChannelLayout::default(frame.channels() as i32)
-            } else {
-                frame.channel_layout()
-            };
+            let layout = frame.channel_layout();
             *swr = Some(
                 ff::software::resampling::Context::get(frame.format(), layout, rate, packed_f32, stereo, rate)
                     .map_err(err)?,
@@ -149,7 +151,7 @@ pub fn decode(path: &Path) -> Result<Option<Pcm>> {
             continue;
         }
         while dec.receive_frame(&mut decoded).is_ok() {
-            push(&decoded, &mut swr, &mut pcm.data)?;
+            push(&mut decoded, &mut swr, &mut pcm.data)?;
         }
         if pcm.data.len() as f64 / 2.0 / rate as f64 > MAX_SECONDS {
             break;
@@ -157,7 +159,7 @@ pub fn decode(path: &Path) -> Result<Option<Pcm>> {
     }
     let _ = dec.send_eof();
     while dec.receive_frame(&mut decoded).is_ok() {
-        push(&decoded, &mut swr, &mut pcm.data)?;
+        push(&mut decoded, &mut swr, &mut pcm.data)?;
     }
     pcm.data.shrink_to_fit();
     Ok(Some(pcm))
@@ -253,6 +255,36 @@ fn bytemuck_f32(b: &[u8]) -> &[f32] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A WAV with the plain PCM header: no channel mask, so no layout.
+    #[test]
+    fn decodes_wav_without_a_channel_layout() {
+        for channels in [1u16, 2] {
+            let (rate, frames) = (48_000u32, 4800u32);
+            let bytes = frames * u32::from(channels) * 2;
+            let mut wav = Vec::new();
+            wav.extend(b"RIFF");
+            wav.extend((36 + bytes).to_le_bytes());
+            wav.extend(b"WAVEfmt ");
+            wav.extend(16u32.to_le_bytes());
+            wav.extend(1u16.to_le_bytes());
+            wav.extend(channels.to_le_bytes());
+            wav.extend(rate.to_le_bytes());
+            wav.extend((rate * u32::from(channels) * 2).to_le_bytes());
+            wav.extend((channels * 2).to_le_bytes());
+            wav.extend(16u16.to_le_bytes());
+            wav.extend(b"data");
+            wav.extend(bytes.to_le_bytes());
+            wav.extend(std::iter::repeat_n(16_384i16.to_le_bytes(), (bytes / 2) as usize).flatten());
+            let path = std::env::temp_dir().join(format!("lavmfx-plain-{}-{channels}.wav", std::process::id()));
+            std::fs::write(&path, wav).unwrap();
+            let pcm = decode(&path);
+            let _ = std::fs::remove_file(&path);
+            let pcm = pcm.unwrap().unwrap();
+            assert_eq!((pcm.rate, pcm.data.len()), (rate, frames as usize * 2));
+            assert!(pcm.data[2000] > 10_000, "{channels} channels: {}", pcm.data[2000]);
+        }
+    }
 
     #[test]
     fn peaks_are_normalised_maxima() {

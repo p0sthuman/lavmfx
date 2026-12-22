@@ -110,6 +110,9 @@ pub struct PadShortcut {
     pub input: Input,
     pub address: String,
     pub mode: Mode,
+    /// Soft takeover of a trigger; `None` = the setting for all mappings.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub takeover: Option<crate::takeover::Takeover>,
 }
 
 impl PadShortcut {
@@ -222,6 +225,7 @@ mod tests {
             input,
             address: address.into(),
             mode,
+            takeover: None,
         }
     }
 

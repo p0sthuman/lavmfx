@@ -106,7 +106,7 @@ impl LavmfxApp {
             }
             ["select", "layer"] if press => {
                 let cur = self.selected_layer.or(self.focus_layer()).unwrap_or(0);
-                self.selected_layer = Some(step(cur, arg(0), layers));
+                self.pick_layer(step(cur, arg(0), layers));
             }
             ["select", "clip"] if press => self.select_next_clip(arg(0)),
             ["select", "group"] if press => {
@@ -153,7 +153,7 @@ impl LavmfxApp {
             }
             ["grid", "row", r, "select"] if press => {
                 if let Some(li) = idx(r).map(|r| loff + r - 1).filter(|&li| li < layers) {
-                    self.selected_layer = Some(li);
+                    self.pick_layer(li);
                     self.focus_tab = Some(super::dock::Tab::Layer);
                 }
             }

@@ -12,9 +12,10 @@
 //! backward/random) don't drop frames of earlier soft seeks: when decoding a
 //! seek takes longer than a frame, the newest finished one is still shown.
 
+use std::sync::Mutex;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TryRecvError, TrySendError};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::{MediaInfo, OpenOptions, Result, VideoDecoder, VideoFrame};
 
@@ -186,10 +187,36 @@ impl Player {
 impl Drop for Player {
     fn drop(&mut self) {
         self.cmd = None; // disconnects: the thread exits
-        while self.frames.try_recv().is_ok() {} // unblock a pending send
+        // Not joined here: closing a GPU decoder takes up to 100 ms, and this
+        // runs on the UI thread at every clip change.
         if let Some(t) = self.thread.take() {
-            let _ = t.join();
+            let mut closing = CLOSING.lock().unwrap_or_else(|e| e.into_inner());
+            closing.retain(|t| !t.is_finished());
+            closing.push(t);
         }
+    }
+}
+
+/// Decode threads of dropped players, still closing their files.
+static CLOSING: Mutex<Vec<JoinHandle<()>>> = Mutex::new(Vec::new());
+
+/// Wait up to `timeout` until the files of all dropped players are closed.
+/// The app calls this before it exits, so no decoder is inside a GPU driver
+/// while the process goes away. True: all closed.
+pub fn wait_closed(timeout: Duration) -> bool {
+    let until = Instant::now() + timeout;
+    loop {
+        {
+            let mut closing = CLOSING.lock().unwrap_or_else(|e| e.into_inner());
+            closing.retain(|t| !t.is_finished());
+            if closing.is_empty() {
+                return true;
+            }
+        }
+        if Instant::now() >= until {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(2));
     }
 }
 
@@ -308,7 +335,11 @@ mod tests {
     }
 
     fn fake() -> Player {
-        Player::new(Box::new(Fake {
+        Player::new(Box::new(fake_decoder()))
+    }
+
+    fn fake_decoder() -> Fake {
+        Fake {
             info: MediaInfo {
                 path: "fake".into(),
                 width: 1,
@@ -321,7 +352,7 @@ mod tests {
                 is_still: false,
             },
             i: 0,
-        }))
+        }
     }
 
     /// Poll until frames stop arriving (the decode thread is asynchronous
@@ -459,5 +490,36 @@ mod tests {
     fn split_wraps() {
         assert_eq!(split(2.5, 1.0), (2, 0.5));
         assert_eq!(split(0.2, 0.0), (0, 0.2));
+    }
+
+    /// Closes its file slowly, like a GPU decoder.
+    struct SlowClose(Fake);
+
+    impl VideoDecoder for SlowClose {
+        fn info(&self) -> &MediaInfo {
+            self.0.info()
+        }
+        fn seek(&mut self, t: Duration) -> Result<()> {
+            self.0.seek(t)
+        }
+        fn next_frame(&mut self) -> Result<Option<VideoFrame>> {
+            self.0.next_frame()
+        }
+    }
+
+    impl Drop for SlowClose {
+        fn drop(&mut self) {
+            std::thread::sleep(Duration::from_millis(400));
+        }
+    }
+
+    #[test]
+    fn dropping_a_player_does_not_wait_for_its_file() {
+        let p = Player::new(Box::new(SlowClose(fake_decoder())));
+        let t = Instant::now();
+        drop(p);
+        assert!(t.elapsed() < Duration::from_millis(300), "{:?}", t.elapsed());
+        assert!(wait_closed(Duration::from_secs(10)));
+        assert!(t.elapsed() >= Duration::from_millis(390), "{:?}", t.elapsed());
     }
 }

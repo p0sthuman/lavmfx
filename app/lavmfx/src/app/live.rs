@@ -187,7 +187,7 @@ pub fn probe_keys(started: Instant, raw: &mut egui::RawInput) {
         // Pointer steps, with optional modifiers in front.
         let (mods, last) = keys.trim().rsplit_once('+').unwrap_or(("", keys.trim()));
         if let Some((verb, xy)) = last.split_once(' ')
-            && matches!(verb, "click" | "down" | "move" | "up")
+            && matches!(verb, "click" | "rclick" | "down" | "move" | "up")
         {
             let mut modifiers = egui::Modifiers::NONE;
             for m in mods.split('+').map(|m| m.trim().to_ascii_lowercase()) {
@@ -207,7 +207,7 @@ pub fn probe_keys(started: Instant, raw: &mut egui::RawInput) {
                 raw.events.push(egui::Event::ModifiersChanged(modifiers));
                 raw.events.push(egui::Event::PointerMoved(pos));
                 let presses: &[bool] = match verb {
-                    "click" => &[true, false],
+                    "click" | "rclick" => &[true, false],
                     "down" => &[true],
                     "up" => &[false],
                     _ => &[],
@@ -215,7 +215,11 @@ pub fn probe_keys(started: Instant, raw: &mut egui::RawInput) {
                 for &pressed in presses {
                     raw.events.push(egui::Event::PointerButton {
                         pos,
-                        button: egui::PointerButton::Primary,
+                        button: if verb == "rclick" {
+                            egui::PointerButton::Secondary
+                        } else {
+                            egui::PointerButton::Primary
+                        },
                         pressed,
                         modifiers,
                     });
@@ -256,7 +260,7 @@ pub fn probe_keys(started: Instant, raw: &mut egui::RawInput) {
 }
 
 /// Beats per Beat Snap option ("None" = 0).
-fn snap_beats(name: &str) -> f64 {
+pub(super) fn snap_beats(name: &str) -> f64 {
     match name {
         "8 Bars" => 32.0,
         "4 Bars" => 16.0,
@@ -266,6 +270,18 @@ fn snap_beats(name: &str) -> f64 {
         "1/4 Bar" => 1.0,
         _ => 0.0,
     }
+}
+
+/// Says that a launch waits, how long and why, so it isn't taken for lag.
+fn waiting_text(what: &str, beats: f64, snap: f64, bpm: f64) -> String {
+    let secs = beats * 60.0 / bpm.max(1.0);
+    let every = match snap {
+        s if s > 4.0 => format!("{} bars", s / 4.0),
+        4.0 => "bar".into(),
+        1.0 => "beat".into(),
+        s => format!("{s} beats"),
+    };
+    format!("{what} starts in {secs:.1} s (Beat Snap: every {every})")
 }
 
 /// First beat on the `snap` grid at or after `beats` (a press just after a
@@ -300,6 +316,14 @@ impl LavmfxApp {
 
     /// Send `v` to a control address (keyboard, OSC, MIDI, REST all end here).
     pub(crate) fn control(&mut self, address: &str, v: Value) -> Outcome {
+        let out = self.control_quiet(address, v);
+        self.history_poke = Some(Instant::now());
+        out
+    }
+
+    /// [`control`](Self::control) without asking for an undo step (signal
+    /// links: a signal moving things isn't an edit).
+    pub(crate) fn control_quiet(&mut self, address: &str, v: Value) -> Outcome {
         let sel = self.control_selection();
         let out = control::apply(&mut self.comp, &sel, address, &v);
         log::debug!("control {address} {v:?} → {out:?}");
@@ -313,7 +337,6 @@ impl LavmfxApp {
             }
             _ => {}
         }
-        self.history_poke = Some(Instant::now());
         out
     }
 
@@ -341,6 +364,27 @@ impl LavmfxApp {
                     self.launch_column(c);
                 }
             }
+            // A fader over the slots: each once, gaps passed over. What it
+            // launched last counts, not what plays: a layer cleared (or
+            // given another clip) by hand stays so until the fader is on
+            // another slot.
+            Action::SweepClip { layer, column } => {
+                let Some(l) = self.comp.layers.get(layer) else { return };
+                let Some(clip) = l.clips.get(column).filter(|c| !c.is_empty()).map(|c| c.id) else {
+                    return;
+                };
+                if self.swept_clips.insert(l.id, clip) != Some(clip) {
+                    self.trigger(layer, column);
+                }
+            }
+            Action::SweepColumn(c) => {
+                let Some(id) = self.comp.columns.get(c).map(|c| c.id) else {
+                    return;
+                };
+                if self.swept_column.replace(id) != Some(id) {
+                    self.launch_column(c);
+                }
+            }
             Action::ConnectPrevColumn | Action::ConnectNextColumn => {
                 let deck = self.comp.active_deck();
                 let cur = self.launched_column.filter(|(d, _)| *d == deck).map(|(_, c)| c);
@@ -360,19 +404,8 @@ impl LavmfxApp {
                 if filled.is_empty() {
                     return;
                 }
-                let deck = self.comp.active_deck();
-                let cur = self
-                    .playing
-                    .get(l)
-                    .and_then(Option::as_ref)
-                    .filter(|p| p.slot.deck == deck)
-                    .map(|p| p.slot.col);
-                let i = match cur.and_then(|c| filled.iter().position(|&f| f == c)) {
-                    None => 0,
-                    Some(i) if fwd => (i + 1) % filled.len(),
-                    Some(i) => (i + filled.len() - 1) % filled.len(),
-                };
-                self.trigger(l, filled[i]);
+                let cur = self.latest_column(l);
+                self.trigger(l, step_column(&filled, cur, fwd));
             }
             Action::ClearLayer(l) => {
                 if l < layers {
@@ -390,7 +423,7 @@ impl LavmfxApp {
             }
             Action::SelectLayer(l) => {
                 if l < layers {
-                    self.selected_layer = Some(l);
+                    self.pick_layer(l);
                 }
             }
             Action::SelectDeck(d) => self.select_deck(d),
@@ -412,11 +445,15 @@ impl LavmfxApp {
                 }
             }
             Action::Resync => self.resync(),
+            Action::Tempo(c) => self.tempo_cmd(c),
+            Action::ToggleRecord => self.toggle_recording(),
             Action::RecallCue(t) => self.step_cue(t),
             Action::ToggleCueAuto => self.set_cue_auto(!self.cue_state.auto),
+            Action::Timecode(c) => self.timecode_cmd(c),
             Action::Timeline(c) => self.timeline_cmd(c),
             Action::JumpCue { layer, column, cue } => self.jump_cue(layer, column, cue),
             Action::SetCue { layer, column, cue } => self.set_cue_here(layer, column, cue),
+            Action::Bin { bin, cmd } => self.bin_cmd(bin, cmd),
         }
     }
 
@@ -462,6 +499,41 @@ impl LavmfxApp {
         }
     }
 
+    /// Why `a` did nothing, for callers that can't see the grid (REST, MCP).
+    pub(super) fn action_refusal(&self, a: &Action) -> Option<String> {
+        let (layer, column) = match *a {
+            Action::ConnectClip { layer, column, .. } => (layer, Some(column)),
+            Action::JumpCue { layer, column, .. } | Action::SetCue { layer, column, .. } => (layer, column),
+            _ => return None,
+        };
+        let Some(l) = self.comp.layers.get(layer) else {
+            return Some(format!("no layer {} (there are {})", layer + 1, self.comp.layers.len()));
+        };
+        if let Some(c) = column.filter(|&c| c >= l.clips.len()) {
+            return Some(format!("no column {} (there are {})", c + 1, l.clips.len()));
+        }
+        if matches!(a, Action::ConnectClip { .. }) {
+            return None;
+        }
+        let Some(col) = self.cue_clip(layer, column) else {
+            return Some(format!("no clip of the grid plays on layer {}", layer + 1));
+        };
+        match a {
+            Action::JumpCue { cue, .. } => {
+                let n = l.clips.get(col).map_or(0, |c| c.cues.len());
+                match cue {
+                    CueTarget::Index(i) if *i >= n => Some(format!("cue {} isn't set: the clip has {n} cues", i + 1)),
+                    _ if n == 0 => Some("the clip has no cues".into()),
+                    _ => None,
+                }
+            }
+            _ if self.playing_offset(layer, col).is_none() => {
+                Some("the clip isn't playing: a cue is set at its playhead".into())
+            }
+            _ => None,
+        }
+    }
+
     /// Set a cue at the playhead of the playing clip (a new one when `cue`
     /// is None or past the last).
     fn set_cue_here(&mut self, layer: usize, column: Option<usize>, cue: Option<usize>) {
@@ -500,6 +572,21 @@ impl LavmfxApp {
 
     /// Keyboard shortcuts (not while a text field has focus or keys are being learnt).
     pub(super) fn key_shortcuts(&mut self, ctx: &egui::Context) {
+        // Panel buttons held by a key let go with it (also when a text field
+        // took the keyboard meanwhile, or the window lost it).
+        let up = ctx.input(|i| {
+            let up = |k: &Key| {
+                !i.focused
+                    || i.events.iter().any(|e| {
+                        matches!(e, egui::Event::Key { key, physical_key, pressed: false, .. }
+                            if physical_key.unwrap_or(*key) == *k)
+                    })
+            };
+            self.held_keys.extract_if(.., |(k, _)| up(k)).collect::<Vec<_>>()
+        });
+        for (_, address) in up {
+            self.control(&address, Value::Bool(false));
+        }
         if ctx.egui_wants_keyboard_input() || self.learn.is_some() {
             return;
         }
@@ -533,7 +620,11 @@ impl LavmfxApp {
         });
         for n in hits {
             let s = self.shortcuts.keys[n].clone();
-            let v = self.shortcut_value(&s.address, s.kind, 1.0);
+            let mut v = self.shortcut_value(&s.address, s.kind, 1.0);
+            if v == Value::Trigger && super::shortcuts::holds(&s.address) {
+                v = Value::Bool(true);
+                self.held_keys.push((s.key, s.address.clone()));
+            }
             self.control(&s.address, v);
         }
     }
@@ -557,9 +648,19 @@ impl LavmfxApp {
     /// Bar 1 now (with Link: for every app in the session).
     pub(super) fn resync(&mut self) {
         match self.link.as_mut().filter(|l| l.enabled()) {
-            Some(l) => l.restart_bar(),
-            None => self.clock.resync(),
+            Some(l) => {
+                l.restart_bar();
+                // In step with the session again.
+                self.clock.unfollow();
+            }
+            None => {
+                self.resync_midi_clock();
+                self.clock.resync();
+            }
         }
+        // LFOs and sequencers start again on the new bar 1 (next frame,
+        // once the clock has jumped).
+        self.resync_signals = true;
     }
 
     /// Ableton Link: the session's tempo and beat drive our clock; our
@@ -619,6 +720,11 @@ impl LavmfxApp {
         });
         self.launch_queue.push((at, l));
         self.launch_deck = Some(self.comp.active_deck());
+        let what = match l {
+            Launch::Clip { layer, .. } => format!("Layer {}: the next clip", layer + 1),
+            Launch::Column(c) => format!("Column {}", c + 1),
+        };
+        self.status = waiting_text(&what, at - now, snap, self.clock.bpm);
         true
     }
 
@@ -631,6 +737,7 @@ impl LavmfxApp {
             self.beat_seen = n;
         }
         if self.prefs.audio.follow_tempo
+            && !self.follows_midi_clock()
             && let Some(t) = self.audio.detected_tempo()
         {
             let tempo = &mut self.comp.tempo_controller.tempo;
@@ -668,7 +775,7 @@ impl LavmfxApp {
     /// clip on the next bar (clip Action can override). Only the deck on
     /// view; not while a clip is opening or a launch waits on the layer.
     pub(super) fn tick_autopilot(&mut self) {
-        use lavmfx_core::autopilot::{after, due_secs, due_with_overlap, pick};
+        use lavmfx_core::autopilot::{after, pick};
         let deck = self.comp.active_deck();
         let bpm = self.clock.bpm;
         for li in 0..self.playing.len() {
@@ -692,19 +799,7 @@ impl LavmfxApp {
                 continue;
             };
             let Some(step) = after(layer, clip) else { continue };
-            let still = pb.info().is_some_and(|i| i.is_still);
-            let bpm_sync = matches!(clip.transport, Some(lavmfx_core::Transport::BpmSync(_)));
-            let loops = clip.autopilot_loops();
-            let Some(due) = due_secs(loops, pb.duration(), still && !bpm_sync, bpm) else {
-                continue;
-            };
-            let due = due_with_overlap(due, loops, pb.overlap_secs());
-            // A folder clip: Loops counts passes through the folder.
-            let done = match pb.folder_passes() {
-                Some(passes) => passes >= loops,
-                None => pb.played >= due,
-            };
-            if !done {
+            if !autopilot_done(pb, clip, bpm) {
                 continue;
             }
             let filled: Vec<usize> = layer
@@ -749,6 +844,7 @@ impl LavmfxApp {
                 self.launch_deck = Some(deck);
             }
         }
+        self.tick_bin_autopilot();
     }
 
     /// Run launches whose boundary has come.
@@ -787,6 +883,30 @@ impl LavmfxApp {
                 }
             }
         }
+    }
+
+    /// Column launched last on layer `l` of the active deck: waiting for its
+    /// Beat Snap, else opening, else playing. Previous / Next step from it, so
+    /// quick presses move on instead of asking for the same clip again.
+    fn latest_column(&self, l: usize) -> Option<usize> {
+        let deck = self.comp.active_deck();
+        let waiting = (self.launch_deck == Some(deck))
+            .then(|| {
+                self.launch_queue.iter().rev().find_map(|(_, q)| match q {
+                    Launch::Clip { layer, column, .. } if *layer == l => Some(*column),
+                    _ => None,
+                })
+            })
+            .flatten();
+        let opening = self.opening.get(l).and_then(Option::as_ref).map(|o| o.slot);
+        let playing = self.playing.get(l).and_then(Option::as_ref).map(|p| p.slot);
+        waiting.or_else(|| {
+            opening
+                .into_iter()
+                .chain(playing)
+                .find(|s| s.deck == deck)
+                .map(|s| s.col)
+        })
     }
 
     /// Slot (layer, column) waits for its Beat Snap boundary.
@@ -893,6 +1013,8 @@ impl LavmfxApp {
         c.tempo_controller = self.comp.tempo_controller.clone();
         // The panels' look isn't undone either.
         c.view_state = std::mem::take(&mut self.comp.view_state);
+        // Nor are the mixers' faders.
+        lavmfx_core::mixer::keep_faders(&mut c, &self.comp);
         self.comp = c;
         self.reconcile_layers(old_layers);
         self.launch_queue.clear();
@@ -978,11 +1100,40 @@ impl LavmfxApp {
     }
 }
 
+/// The filled column after (or before) `cur`, going round; the first one when
+/// `cur` isn't filled. `filled` isn't empty.
+fn step_column(filled: &[usize], cur: Option<usize>, fwd: bool) -> usize {
+    let n = filled.len();
+    let i = match cur.and_then(|c| filled.iter().position(|&f| f == c)) {
+        None => 0,
+        Some(i) if fwd => (i + 1) % n,
+        Some(i) => (i + n - 1) % n,
+    };
+    filled[i]
+}
+
 /// A cue jump that had to start its clip gives up after this.
 const CUE_SEEK_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+/// Whether the clip playing in `pb` has played its autopilot Loops (× its
+/// length; a still image: × 4 beats; a folder clip: passes through it).
+pub(super) fn autopilot_done(pb: &crate::playback::Playback, clip: &lavmfx_core::Clip, bpm: f64) -> bool {
+    use lavmfx_core::autopilot::{due_secs, due_with_overlap};
+    let still = pb.info().is_some_and(|i| i.is_still);
+    let bpm_sync = matches!(clip.transport, Some(lavmfx_core::Transport::BpmSync(_)));
+    let loops = clip.autopilot_loops();
+    let Some(due) = due_secs(loops, pb.pass_secs(), still && !bpm_sync, bpm) else {
+        return false;
+    };
+    let due = due_with_overlap(due, loops, pb.overlap_secs());
+    match pb.folder_passes() {
+        Some(passes) => passes >= loops,
+        None => pb.played >= due,
+    }
+}
+
 /// Autopilot On beat: beats after the bar to wait for a detected beat before
 /// changing anyway.
-const BEAT_WAIT_BEATS: f64 = 4.0;
+pub(super) const BEAT_WAIT_BEATS: f64 = 4.0;
 /// Follow tempo: the detected tempo is taken when it differs by this much.
 const FOLLOW_TEMPO_STEP: f64 = 0.5;
 
@@ -998,6 +1149,25 @@ mod tests {
         assert_eq!(next_snap(7.9, 1.0), 8.0);
         assert_eq!(snap_beats("1/2 Bar"), 2.0);
         assert_eq!(snap_beats("None"), 0.0);
+    }
+
+    #[test]
+    fn a_waiting_launch_says_how_long_and_why() {
+        let t = |beats, snap| waiting_text("Column 2", beats, snap, 120.0);
+        assert_eq!(t(5.0, 16.0), "Column 2 starts in 2.5 s (Beat Snap: every 4 bars)");
+        assert_eq!(t(1.0, 4.0), "Column 2 starts in 0.5 s (Beat Snap: every bar)");
+        assert_eq!(t(1.0, 2.0), "Column 2 starts in 0.5 s (Beat Snap: every 2 beats)");
+        assert_eq!(t(0.5, 1.0), "Column 2 starts in 0.2 s (Beat Snap: every beat)");
+    }
+
+    #[test]
+    fn next_and_previous_go_round_the_filled_columns() {
+        let filled = [1, 2, 5];
+        assert_eq!(step_column(&filled, None, true), 1);
+        assert_eq!(step_column(&filled, Some(2), true), 5);
+        assert_eq!(step_column(&filled, Some(5), true), 1);
+        assert_eq!(step_column(&filled, Some(1), false), 5);
+        assert_eq!(step_column(&filled, Some(3), true), 1, "cur was emptied");
     }
 
     #[test]

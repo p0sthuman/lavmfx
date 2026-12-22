@@ -70,28 +70,30 @@ pub const DARK: Palette = Palette {
     video_empty: Color32::from_gray(10),
 };
 
+/// Cool light grey, dark text, a deep green accent: every text colour keeps
+/// a contrast of 4.5 or more on the panel.
 pub const LIGHT: Palette = Palette {
-    ground: Color32::from_gray(196),
-    panel: Color32::from_gray(232),
-    band: Color32::from_gray(212),
-    field: Color32::from_gray(248),
-    button: Color32::from_gray(214),
-    button_hover: Color32::from_gray(200),
-    button_active: Color32::from_gray(184),
-    border: Color32::from_gray(190),
-    text: Color32::from_gray(40),
-    text_weak: Color32::from_gray(110),
-    text_strong: Color32::from_gray(10),
-    accent: Color32::from_rgb(22, 160, 124),
-    accent_dim: Color32::from_rgb(196, 232, 220),
+    ground: Color32::from_rgb(190, 194, 200),
+    panel: Color32::from_rgb(226, 229, 233),
+    band: Color32::from_rgb(206, 208, 212),
+    field: Color32::from_rgb(249, 250, 251),
+    button: Color32::from_rgb(201, 204, 207),
+    button_hover: Color32::from_rgb(188, 190, 193),
+    button_active: Color32::from_rgb(170, 172, 175),
+    border: Color32::from_rgb(181, 183, 186),
+    text: Color32::from_rgb(32, 36, 43),
+    text_weak: Color32::from_rgb(82, 89, 100),
+    text_strong: Color32::from_rgb(8, 10, 14),
+    accent: Color32::from_rgb(0, 116, 92),
+    accent_dim: Color32::from_rgb(172, 214, 202),
     on_accent: Color32::WHITE,
-    pending: Color32::from_rgb(196, 130, 10),
-    audio: Color32::from_rgb(196, 70, 128),
-    danger: Color32::from_rgb(190, 56, 44),
-    drop: Color32::from_rgb(30, 110, 220),
-    overlay: Color32::from_black_alpha(170),
-    overlay_text: Color32::from_gray(240),
-    video_empty: Color32::from_gray(20),
+    pending: Color32::from_rgb(176, 108, 0),
+    audio: Color32::from_rgb(190, 52, 116),
+    danger: Color32::from_rgb(196, 44, 36),
+    drop: Color32::from_rgb(24, 100, 214),
+    overlay: Color32::from_black_alpha(180),
+    overlay_text: Color32::from_gray(245),
+    video_empty: Color32::from_gray(24),
 };
 
 thread_local! {
@@ -150,6 +152,22 @@ impl Default for Appearance {
 }
 
 impl Appearance {
+    /// Same colours (the UI scale may differ).
+    pub fn same_colours(&self, o: &Appearance) -> bool {
+        Self {
+            scale: o.scale,
+            ..self.clone()
+        } == *o
+    }
+
+    /// Take the colours of `o`, keep the UI scale.
+    pub fn set_colours(&mut self, o: &Appearance) {
+        *self = Self {
+            scale: self.scale,
+            ..o.clone()
+        };
+    }
+
     /// Base palette with the overrides applied.
     ///
     /// A Panels colour also sets the surfaces drawn on panels (fields,
@@ -168,12 +186,12 @@ impl Appearance {
             if self.light {
                 // Light: fields are lighter than the panel, buttons darker.
                 let dk = |t: f32| panel.lerp_to_gamma(Color32::BLACK, t);
-                p.field = panel.lerp_to_gamma(Color32::WHITE, 0.7);
-                p.band = dk(0.086);
-                p.border = dk(0.18);
-                p.button = dk(0.078);
-                p.button_hover = dk(0.138);
-                p.button_active = dk(0.207);
+                p.field = panel.lerp_to_gamma(Color32::WHITE, 0.8);
+                p.band = dk(0.09);
+                p.border = dk(0.2);
+                p.button = dk(0.11);
+                p.button_hover = dk(0.17);
+                p.button_active = dk(0.25);
             } else {
                 let lt = |t: f32| panel.lerp_to_gamma(Color32::WHITE, t);
                 p.field = lt(0.04);
@@ -241,7 +259,7 @@ pub fn apply(ctx: &egui::Context, look: &Appearance) {
         v.selection.bg_fill = p.accent;
         v.selection.stroke = Stroke::new(1.0, p.on_accent);
         v.handle_shape = egui::style::HandleShape::Rect { aspect_ratio: 0.3 };
-        v.slider_trailing_fill = false;
+        v.slider_trailing_fill = true;
         v.striped = false;
 
         let w = &mut v.widgets;
@@ -398,6 +416,52 @@ mod tests {
                 assert!(d <= 2, "{name} (light {light}): {:?} vs {:?}", rgb(got), rgb(want));
             }
         }
+    }
+
+    /// Text is readable on the light theme's surfaces (WCAG contrast).
+    #[test]
+    fn light_theme_contrast() {
+        let lum = |c: Color32| {
+            let f = |v: u8| {
+                let v = v as f32 / 255.0;
+                if v <= 0.04045 {
+                    v / 12.92
+                } else {
+                    ((v + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            0.2126 * f(c.r()) + 0.7152 * f(c.g()) + 0.0722 * f(c.b())
+        };
+        let contrast = |a: Color32, b: Color32| {
+            let (a, b) = (lum(a), lum(b));
+            (a.max(b) + 0.05) / (a.min(b) + 0.05)
+        };
+        let p = LIGHT;
+        for (name, fg, bg) in [
+            ("text on panel", p.text, p.panel),
+            ("text on button", p.text, p.button),
+            ("weak text on panel", p.text_weak, p.panel),
+            ("title on an effect band", p.text_strong, p.accent_dim),
+            ("text on accent", p.on_accent, p.accent),
+            ("text on danger", p.overlay_text, p.danger),
+        ] {
+            let c = contrast(fg, bg);
+            assert!(c >= 4.5, "{name}: {c:.2}");
+        }
+    }
+
+    /// Loading a theme keeps the UI scale.
+    #[test]
+    fn colours_without_the_scale() {
+        let mut a = Appearance {
+            scale: 1.25,
+            accent: Some([1, 2, 3]),
+            ..Default::default()
+        };
+        assert!(!a.same_colours(&Appearance::default()));
+        a.set_colours(&Appearance::default());
+        assert!(a.same_colours(&Appearance::default()));
+        assert_eq!(a.scale, 1.25);
     }
 
     /// A tinted panel tints its fields and buttons; an explicit band wins.

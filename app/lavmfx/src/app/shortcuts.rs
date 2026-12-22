@@ -15,13 +15,14 @@ use eframe::egui::{self, Key, RichText};
 use lavmfx_core::Id;
 use lavmfx_core::control::{self, Value};
 use lavmfx_core::gamepad::{self as pad, PadEvent, PadShortcut, PadState};
+use lavmfx_core::takeover::Takeover;
 use lavmfx_io::dmx::DmxReceiver;
 use lavmfx_io::gamepad::Gamepads;
 use lavmfx_io::midi::{self, MidiIn, MidiInputs, MidiKind, MidiMsg, MidiOutputs};
 use serde::{Deserialize, Serialize};
 
 use super::live::{KeyKind, KeyShortcut, default_keys};
-use super::{LavmfxApp, theme};
+use super::{LavmfxApp, takeover, theme};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MidiShortcut {
@@ -34,6 +35,9 @@ pub struct MidiShortcut {
     pub number: u8,
     pub address: String,
     pub action: KeyKind,
+    /// Soft takeover of a fader; `None` = [`Shortcuts::takeover`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub takeover: Option<Takeover>,
 }
 
 impl MidiShortcut {
@@ -65,6 +69,9 @@ pub struct DmxShortcut {
     pub channel: u16,
     pub address: String,
     pub action: KeyKind,
+    /// Soft takeover of a fader; `None` = [`Shortcuts::takeover`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub takeover: Option<Takeover>,
 }
 
 impl DmxShortcut {
@@ -89,8 +96,34 @@ pub fn key_label(s: &KeyShortcut) -> String {
     if s.shift {
         t.push_str("Shift+");
     }
-    t.push_str(s.key.symbol_or_name());
+    t.push_str(&key_name(s.key));
     t
+}
+
+/// A key as text the UI font can show: its symbol when that's plain ASCII
+/// ("/", "1"), else its name ("Left", "Backspace").
+pub fn key_name(k: Key) -> String {
+    let sym = k.symbol_or_name();
+    if sym.is_ascii() {
+        return sym.to_owned();
+    }
+    let name = k.name();
+    name.strip_prefix("Arrow").unwrap_or(name).to_owned()
+}
+
+#[cfg(test)]
+mod key_name_tests {
+    use super::*;
+
+    #[test]
+    fn keys_print_in_ascii() {
+        for k in Key::ALL {
+            assert!(key_name(*k).is_ascii(), "{k:?} → {}", key_name(*k));
+        }
+        assert_eq!(key_name(Key::ArrowLeft), "Left");
+        assert_eq!(key_name(Key::Slash), "/");
+        assert_eq!(key_name(Key::A), "A");
+    }
 }
 
 /// Everything in `shortcuts.json`.
@@ -102,6 +135,9 @@ pub struct Shortcuts {
     pub dmx: Vec<DmxShortcut>,
     /// Game controller buttons / axes.
     pub pads: Vec<PadShortcut>,
+    /// What MIDI, DMX and gamepad faders do when their parameter is
+    /// elsewhere; a mapping can have its own.
+    pub takeover: Takeover,
 }
 
 impl Default for Shortcuts {
@@ -111,6 +147,7 @@ impl Default for Shortcuts {
             midi: Vec::new(),
             dmx: Vec::new(),
             pads: Vec::new(),
+            takeover: Takeover::Off,
         }
     }
 }
@@ -152,6 +189,8 @@ pub enum LearnTarget {
     Address(String),
     /// A parameter, by id (address looked up when needed).
     Param(Id),
+    /// A parameter's snap mark n (from 0).
+    Mark(Id, usize),
 }
 
 pub struct Learn {
@@ -165,28 +204,74 @@ pub struct Learn {
     addresses_at: Option<Instant>,
     /// Click taken from the input this frame (hit-tested in `raw_input_hook`).
     clicked: Option<egui::Pos2>,
+    /// The learn window last frame: clicks there are its own, even over a
+    /// target under it (a scrolled grid puts slots there).
+    window: Option<egui::Rect>,
 }
 
 /// Frame-local registry in egui's memory (widgets are free functions).
 #[derive(Clone, Default)]
 struct LearnFrame {
     active: bool,
-    targets: Vec<(egui::Rect, LearnTarget)>,
+    targets: Vec<Target>,
+}
+
+/// A mappable control drawn this frame.
+#[derive(Clone)]
+pub(super) struct Target {
+    pub rect: egui::Rect,
+    pub to: LearnTarget,
+    pub layer: egui::LayerId,
+    pub viewport: egui::ViewportId,
+}
+
+/// The mappable controls drawn this frame (only while learning, or while a
+/// signal is dragged).
+pub(super) fn frame_targets(ctx: &egui::Context) -> Vec<Target> {
+    ctx.data(|d| d.get_temp::<LearnFrame>(frame_id()).unwrap_or_default().targets)
 }
 
 fn frame_id() -> egui::Id {
     egui::Id::unique("learn-frame")
 }
 
-/// Register a mappable control (no-op unless learn mode is on).
+/// Register a mappable control: learn mode maps shortcuts to it, and a
+/// dragged signal can be dropped on it. Linked ones get their line here.
 pub fn learn_target(ui: &egui::Ui, rect: egui::Rect, t: LearnTarget) {
+    super::signals_ui::link_mark(ui, rect, &t);
     // Ask egui before taking its memory lock (it needs the same lock).
     let ctx = ui.ctx();
     if !ctx.data(|d| d.get_temp::<LearnFrame>(frame_id()).is_some_and(|f| f.active)) || !ui.is_rect_visible(rect) {
         return;
     }
     let r = rect.intersect(ui.clip_rect());
-    ctx.data_mut(|d| d.get_temp_mut_or_default::<LearnFrame>(frame_id()).targets.push((r, t)));
+    let target = Target {
+        rect: r,
+        to: t,
+        layer: ui.layer_id(),
+        viewport: ctx.viewport_id(),
+    };
+    ctx.data_mut(|d| d.get_temp_mut_or_default::<LearnFrame>(frame_id()).targets.push(target));
+}
+
+/// A control panel button or a tempo nudge: held from press to release.
+pub(super) fn holds(address: &str) -> bool {
+    address.ends_with("/press") || lavmfx_core::control::is_held(address)
+}
+
+/// Addresses a release is sent to as well (clips: piano style).
+fn wants_release(address: &str) -> bool {
+    address.ends_with("/connect") || holds(address)
+}
+
+/// A press as `address` takes it: "on" for a button that is held, a plain
+/// trigger for the rest.
+fn press_value(address: &str, v: Value) -> Value {
+    if v == Value::Bool(true) && !holds(address) {
+        Value::Trigger
+    } else {
+        v
+    }
 }
 
 /// Message for a learnt address: commands trigger, ranges follow a
@@ -242,8 +327,8 @@ fn pad_mode_label(m: pad::Mode) -> &'static str {
 
 #[derive(Default)]
 pub struct MidiState {
-    inputs: Option<MidiInputs>,
-    outputs: Option<MidiOutputs>,
+    pub inputs: Option<MidiInputs>,
+    pub outputs: Option<MidiOutputs>,
     /// Ports seen at the last scan (inputs, outputs).
     pub ports: (Vec<String>, Vec<String>),
     scanned: Option<Instant>,
@@ -255,8 +340,35 @@ pub struct MidiState {
     /// Last feedback value per shortcut index.
     sent: HashMap<usize, u8>,
     last_feedback: Option<Instant>,
+    /// Outputs the lamps and motor faders of mapped controls are sent to
+    /// (ticked in Preferences; senders may have opened others).
+    feedback: Vec<String>,
     /// Last message, for the Preferences page ("Last: CC7 ch1 = 64").
     pub last: String,
+}
+
+impl MidiState {
+    /// Send to the output `device`, or to every one of `ticked` when empty.
+    pub fn send(&mut self, device: &str, ticked: &[String], msg: &MidiMsg) -> Result<(), String> {
+        let out = self.outputs.as_mut();
+        let open = out.as_ref().map(|o| o.names()).unwrap_or_default();
+        let to: Vec<&str> = if device.is_empty() {
+            open.iter().filter(|n| ticked.contains(n)).map(String::as_str).collect()
+        } else {
+            open.iter().filter(|n| *n == device).map(String::as_str).collect()
+        };
+        let Some(out) = out.filter(|_| !to.is_empty()) else {
+            return Err(if device.is_empty() {
+                "No MIDI output is ticked in Preferences › MIDI: pick a device here".into()
+            } else {
+                format!("{device} isn't connected")
+            });
+        };
+        for d in to {
+            out.send(Some(d), msg);
+        }
+        Ok(())
+    }
 }
 
 impl LavmfxApp {
@@ -289,21 +401,30 @@ impl LavmfxApp {
             .filter(|n| !self.prefs.midi_devices.disabled_inputs.contains(n))
             .cloned()
             .collect();
+        let mut sent_to = super::senders::midi_devices(&self.comp.senders);
+        sent_to.extend(self.prefs.midi_devices.clock_out.iter().cloned());
+        sent_to.extend(self.prefs.timecode_out.mtc.iter().cloned());
         let want_out: Vec<String> = self
             .midi
             .ports
             .1
             .iter()
-            .filter(|n| self.prefs.midi_devices.outputs.contains(n))
+            .filter(|n| self.prefs.midi_devices.outputs.contains(n) || sent_to.contains(n))
             .cloned()
             .collect();
         let want = (want_in, want_out);
         if self.midi.opened.as_ref() != Some(&want) {
-            self.midi.inputs = MidiInputs::open(&want.0, self.smpte.mtc.clone())
-                .map_err(|e| log::warn!("MIDI: {e}"))
-                .ok();
-            self.midi.outputs = MidiOutputs::open(&want.1).map_err(|e| log::warn!("MIDI: {e}")).ok();
+            let mtc = self.smpte.mtc.clone();
+            let ins = self.midi.inputs.get_or_insert_with(|| MidiInputs::new(mtc));
+            if let Err(e) = ins.set_open(&want.0) {
+                log::warn!("MIDI: {e}");
+            }
+            let outs = self.midi.outputs.get_or_insert_default();
+            if let Err(e) = outs.set_open(&want.1, self.midi_clock.sending_to()) {
+                log::warn!("MIDI: {e}");
+            }
             self.midi.sent.clear();
+            self.midi.feedback.clear();
             log::info!("MIDI in: {:?}, out: {:?}", want.0, want.1);
             self.midi.opened = Some(want);
         }
@@ -318,11 +439,16 @@ impl LavmfxApp {
                     channel: m.msg.channel,
                     number: m.msg.number,
                     address: String::new(),
-                    action: KeyKind::Trigger
+                    action: KeyKind::Trigger,
+                    takeover: None,
                 }
                 .label(),
                 (m.msg.value * 127.0).round()
             );
+            self.ctl_mon.note("MIDI", self.midi.last.clone());
+            if self.sender_learn(&m) {
+                continue;
+            }
             if self
                 .learn
                 .as_ref()
@@ -342,13 +468,18 @@ impl LavmfxApp {
                 }
                 let v = if s.kind == MidiKind::Note && s.action == KeyKind::Trigger {
                     Value::Bool(m.msg.value > 0.0)
+                } else if s.action == KeyKind::Absolute {
+                    match self.take_over(&m.device, &s.label(), &s.address, s.takeover, m.msg.value) {
+                        Some(v) => v,
+                        None => continue,
+                    }
                 } else {
                     self.shortcut_value(&s.address, s.action, m.msg.value)
                 };
-                if v == Value::Bool(false) && !s.address.ends_with("/connect") {
+                if v == Value::Bool(false) && !wants_release(&s.address) {
                     continue;
                 }
-                let v = if v == Value::Bool(true) { Value::Trigger } else { v };
+                let v = press_value(&s.address, v);
                 self.control(&s.address, v);
             }
         }
@@ -370,6 +501,7 @@ impl LavmfxApp {
             number: m.msg.number,
             address: address.clone(),
             action: midi_action(is_range, m.msg.kind),
+            takeover: None,
         };
         // One control does one thing: drop its old mapping.
         self.shortcuts
@@ -383,15 +515,36 @@ impl LavmfxApp {
     /// Mapped controls get their value back (LEDs, motor faders): params as
     /// CC value / note velocity, clip `connect` as 127 while playing.
     fn midi_feedback(&mut self) {
-        if self.midi.outputs.is_none() || self.midi.last_feedback.is_some_and(|t| t.elapsed().as_millis() < 33) {
+        if self.midi.feedback != self.prefs.midi_devices.outputs {
+            self.midi.feedback = self.prefs.midi_devices.outputs.clone();
+            self.midi.sent.clear();
+        }
+        if self.midi.outputs.is_none()
+            || self.midi.feedback.is_empty()
+            || self.midi.last_feedback.is_some_and(|t| t.elapsed().as_millis() < 33)
+        {
             return;
         }
         self.midi.last_feedback = Some(Instant::now());
         let sel = self.control_selection();
         let deck = self.comp.active_deck();
         let mut out = Vec::new();
+        let bin_playing = self.bin_clips_playing();
         for (i, s) in self.shortcuts.midi.iter().enumerate() {
-            let v = if let Some(rest) = s.address.strip_suffix("/connect") {
+            let lamp = s
+                .address
+                .contains("bins")
+                .then(|| control::bin_lamp(&self.comp, &s.address))
+                .flatten();
+            let v = if let Some(lamp) = lamp {
+                // A bin slot lit while its clip plays, a page while shown.
+                let on = match lamp {
+                    control::BinLamp::Clip(id) => bin_playing.contains(&id),
+                    control::BinLamp::Page { bin, page } => self.comp.bin(bin).is_some_and(|b| b.page == page),
+                    control::BinLamp::Off => false,
+                };
+                if on { 1.0 } else { 0.0 }
+            } else if let Some(rest) = s.address.strip_suffix("/connect") {
                 // /composition/layers/L/clips/C
                 let parts: Vec<&str> = rest.split('/').collect();
                 match parts.as_slice() {
@@ -404,8 +557,25 @@ impl LavmfxApp {
                             .is_some_and(|p| p.slot.deck == deck && p.slot.col + 1 == c);
                         if on { 1.0 } else { 0.0 }
                     }
+                    // A column while it's the one launched last.
+                    ["", "composition", "columns", c] => {
+                        let on = c
+                            .parse::<usize>()
+                            .is_ok_and(|c| self.launched_column == Some((deck, c.wrapping_sub(1))));
+                        if on { 1.0 } else { 0.0 }
+                    }
                     _ => continue,
                 }
+            } else if let Some(rest) = s.address.strip_suffix("/select") {
+                // The shown deck, the selected layer.
+                let parts: Vec<&str> = rest.split('/').collect();
+                let now = match parts.as_slice() {
+                    ["", "composition", "decks", n] => n.parse().ok().zip(Some(deck)),
+                    ["", "composition", "layers", n] => n.parse().ok().zip(self.selected_layer),
+                    _ => continue,
+                };
+                let on = now.is_some_and(|(n, cur): (usize, usize)| n == cur + 1);
+                if on { 1.0 } else { 0.0 }
             } else {
                 match control::read(&mut self.comp, &sel, &s.address) {
                     Some(Value::Float(f)) => f,
@@ -429,11 +599,25 @@ impl LavmfxApp {
             }
         }
         let Some(o) = self.midi.outputs.as_mut() else { return };
-        let names = o.names();
+        let mut names = o.names();
+        names.retain(|n| self.midi.feedback.contains(n));
         for (i, dev, msg, b) in out {
             // Same-named output if open (most controllers), else all.
             let to = dev.filter(|d| names.contains(d));
-            o.send(to.as_deref(), &msg);
+            let label = MidiShortcut {
+                device: None,
+                kind: msg.kind,
+                channel: msg.channel,
+                number: msg.number,
+                address: String::new(),
+                action: KeyKind::Trigger,
+                takeover: None,
+            }
+            .label();
+            for n in names.iter().filter(|n| to.as_ref().is_none_or(|d| d == *n)) {
+                o.send(Some(n), &msg);
+                self.ctl_mon.note_out("MIDI", format!("{n}: {label} = {b}"));
+            }
             self.midi.sent.insert(i, b);
         }
     }
@@ -484,6 +668,7 @@ impl LavmfxApp {
                 let (lum, c) = (input.lumiverse.max(1), c as u16);
                 let prev = self.dmx_in.prev.insert((lum, c), v).unwrap_or(0);
                 self.dmx_in.last = format!("lumiverse {lum}, channel {c} = {v}");
+                self.ctl_mon.note("DMX", self.dmx_in.last.clone());
                 if self
                     .learn
                     .as_ref()
@@ -503,8 +688,15 @@ impl LavmfxApp {
                     .collect();
                 for s in hits {
                     let rising = prev < 128 && v >= 128;
+                    let falling = prev >= 128 && v < 128;
                     let value = match s.action {
-                        KeyKind::Absolute => Value::Float(f64::from(v) / 255.0),
+                        KeyKind::Absolute => {
+                            match self.take_over("dmx", &s.label(), &s.address, s.takeover, f64::from(v) / 255.0) {
+                                Some(v) => v,
+                                None => continue,
+                            }
+                        }
+                        _ if holds(&s.address) && (rising || falling) => Value::Bool(rising),
                         _ if !rising => continue,
                         a => match self.shortcut_value(&s.address, a, 1.0) {
                             Value::Bool(true) => Value::Trigger,
@@ -529,6 +721,7 @@ impl LavmfxApp {
             address: address.clone(),
             // Faders follow the channel; commands fire when it crosses 50 %.
             action: if is_range { KeyKind::Absolute } else { KeyKind::Trigger },
+            takeover: None,
         };
         if self.shortcuts.dmx.contains(&s) {
             return;
@@ -560,6 +753,7 @@ impl LavmfxApp {
             let prev = self.gamepad.state.update(&e);
             if e.value.abs() >= pad::DEAD_ZONE {
                 self.gamepad.last = format!("{}: {} = {:.2}", e.device, e.input.label(), e.value);
+                self.ctl_mon.note("Pad", self.gamepad.last.clone());
             }
             if self
                 .learn
@@ -578,8 +772,15 @@ impl LavmfxApp {
                     Some(pad::Send::Toggle) => {
                         self.shortcut_value(&s.address, KeyKind::Toggle { min: 0.0, max: 1.0 }, 1.0)
                     }
-                    // A press is a trigger; a release only reaches clips (piano style).
-                    Some(pad::Send::Value(Value::Bool(true))) if !s.address.ends_with("/connect") => Value::Trigger,
+                    // A press is a trigger; a release only reaches clips (piano style)
+                    // and panel buttons.
+                    Some(pad::Send::Value(Value::Bool(true))) if !wants_release(&s.address) => Value::Trigger,
+                    Some(pad::Send::Value(Value::Float(v))) if s.mode == pad::Mode::Absolute => {
+                        match self.take_over(&e.device, &s.label(), &s.address, s.takeover, v) {
+                            Some(v) => v,
+                            None => continue,
+                        }
+                    }
                     Some(pad::Send::Value(v)) => v,
                 };
                 self.control(&s.address, v);
@@ -608,6 +809,7 @@ impl LavmfxApp {
             input: e.input,
             address: address.clone(),
             mode: pad::learn_mode(e.input, is_range),
+            takeover: None,
         };
         if self.shortcuts.pads.contains(&s) {
             return;
@@ -622,6 +824,8 @@ impl LavmfxApp {
     }
 
     pub(super) fn save_shortcuts(&mut self) {
+        // The feedback values are kept by index: send them all again.
+        self.midi.sent.clear();
         if let Err(e) = self.shortcuts.save() {
             self.status = format!("Can't save shortcuts: {e}");
         }
@@ -637,6 +841,7 @@ impl LavmfxApp {
             addresses: HashMap::new(),
             addresses_at: None,
             clicked: None,
+            window: None,
         });
     }
 
@@ -651,7 +856,7 @@ impl LavmfxApp {
                 button: egui::PointerButton::Primary,
                 pressed,
                 ..
-            } if l.rects.iter().any(|(r, _)| r.contains(*pos)) => {
+            } if !l.window.is_some_and(|w| w.contains(*pos)) && l.rects.iter().any(|(r, _)| r.contains(*pos)) => {
                 if *pressed {
                     hit = Some(*pos);
                 }
@@ -666,7 +871,7 @@ impl LavmfxApp {
 
     /// Start of the frame: tell widgets to register; keys while learning.
     pub(super) fn learn_begin(&mut self, ctx: &egui::Context) {
-        let active = self.learn.is_some();
+        let active = self.learn.is_some() || super::signals_ui::dragging(ctx);
         ctx.data_mut(|d| {
             *d.get_temp_mut_or_default::<LearnFrame>(frame_id()) = LearnFrame {
                 active,
@@ -751,16 +956,17 @@ impl LavmfxApp {
     /// End of the frame: collect targets, draw the overlay and the panel.
     pub(super) fn learn_end(&mut self, ctx: &egui::Context) {
         let Some(l) = &mut self.learn else { return };
-        let targets = ctx.data(|d| d.get_temp::<LearnFrame>(frame_id()).unwrap_or_default().targets);
+        let targets = frame_targets(ctx);
         if l.addresses_at.is_none_or(|t| t.elapsed().as_secs_f32() > 1.0) {
             l.addresses = control::param_addresses(&self.comp);
             l.addresses_at = Some(Instant::now());
         }
         l.rects = targets
             .into_iter()
-            .filter_map(|(r, t)| match t {
-                LearnTarget::Address(a) => Some((r, a)),
-                LearnTarget::Param(id) => l.addresses.get(&id).map(|a| (r, a.clone())),
+            .filter_map(|t| match t.to {
+                LearnTarget::Address(a) => Some((t.rect, a)),
+                LearnTarget::Param(id) => l.addresses.get(&id).map(|a| (t.rect, a.clone())),
+                LearnTarget::Mark(id, n) => l.addresses.get(&id).map(|a| (t.rect, format!("{a}/marks/{}", n + 1))),
             })
             .collect();
         // Labels of existing shortcuts per address.
@@ -793,6 +999,10 @@ impl LavmfxApp {
             egui::Id::unique("learn-overlay"),
         ));
         for (r, a) in &l.rects {
+            // Not over the learn window (its own clicks win there too).
+            if l.window.is_some_and(|w| w.contains(r.center())) {
+                continue;
+            }
             let sel = l.target.as_deref() == Some(a.as_str());
             let mapped = labels.get(a.as_str());
             let fill = if sel {
@@ -837,9 +1047,11 @@ impl LavmfxApp {
         };
         let mut open = true;
         let mut remove: Option<usize> = None;
+        let mut set_own: Option<(usize, Option<Takeover>)> = None;
+        let mut set_all: Option<Takeover> = None;
         let mut clear = false;
         let mut done = false;
-        egui::Window::new(title)
+        let shown = egui::Window::new(title)
             .open(&mut open)
             .resizable(false)
             .default_pos(ctx.content_rect().right_top() + egui::vec2(-340.0, 60.0))
@@ -907,14 +1119,16 @@ impl LavmfxApp {
                 }
                 ui.separator();
                 if let Some(a) = &target {
-                    let rows: Vec<(usize, String)> = match kind {
+                    // (index, text, takeover setting of a fader)
+                    let fader = |a: KeyKind, t: Option<Takeover>| (a == KeyKind::Absolute).then_some(t);
+                    let rows: Vec<(usize, String, Option<Option<Takeover>>)> = match kind {
                         LearnKind::Keyboard => self
                             .shortcuts
                             .keys
                             .iter()
                             .enumerate()
                             .filter(|(_, s)| &s.address == a)
-                            .map(|(i, s)| (i, key_label(s)))
+                            .map(|(i, s)| (i, key_label(s), None))
                             .collect(),
                         LearnKind::Midi => self
                             .shortcuts
@@ -924,7 +1138,7 @@ impl LavmfxApp {
                             .filter(|(_, s)| &s.address == a)
                             .map(|(i, s)| {
                                 let dev = s.device.clone().unwrap_or_else(|| "any device".into());
-                                (i, format!("{} · {dev}", s.label()))
+                                (i, format!("{} · {dev}", s.label()), fader(s.action, s.takeover))
                             })
                             .collect(),
                         LearnKind::Dmx => self
@@ -933,7 +1147,10 @@ impl LavmfxApp {
                             .iter()
                             .enumerate()
                             .filter(|(_, s)| &s.address == a)
-                            .map(|(i, s)| (i, format!("Lumiverse {} · channel {}", s.lumiverse, s.channel)))
+                            .map(|(i, s)| {
+                                let t = format!("Lumiverse {} · channel {}", s.lumiverse, s.channel);
+                                (i, t, fader(s.action, s.takeover))
+                            })
                             .collect(),
                         LearnKind::Gamepad => self
                             .shortcuts
@@ -943,14 +1160,15 @@ impl LavmfxApp {
                             .filter(|(_, s)| &s.address == a)
                             .map(|(i, s)| {
                                 let dev = s.device.clone().unwrap_or_else(|| "any pad".into());
-                                (i, format!("{} · {} · {dev}", s.label(), pad_mode_label(s.mode)))
+                                let own = (s.mode == pad::Mode::Absolute).then_some(s.takeover);
+                                (i, format!("{} · {} · {dev}", s.label(), pad_mode_label(s.mode)), own)
                             })
                             .collect(),
                     };
                     if rows.is_empty() {
                         ui.label(RichText::new("No shortcut yet.").weak());
                     }
-                    for (i, t) in rows {
+                    for (i, t, own) in rows {
                         ui.horizontal(|ui| {
                             if super::widgets::icon_button(
                                 ui,
@@ -964,10 +1182,31 @@ impl LavmfxApp {
                             {
                                 remove = Some(i);
                             }
-                            ui.label(t);
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if let Some(mut own) = own
+                                    && takeover::picker(ui, ("takeover", i), &mut own, Some(self.shortcuts.takeover))
+                                {
+                                    set_own = Some((i, own));
+                                }
+                                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                                    ui.add(egui::Label::new(&t).truncate()).on_hover_text(&t);
+                                });
+                            });
                         });
                     }
                     ui.separator();
+                }
+                if kind != LearnKind::Keyboard {
+                    ui.horizontal(|ui| {
+                        ui.label("Soft takeover").on_hover_text(
+                            "What a fader does when its parameter is somewhere else, e.g. after selecting another \
+                             layer. For every MIDI, DMX and gamepad mapping without its own setting.",
+                        );
+                        let mut t = Some(self.shortcuts.takeover);
+                        if takeover::picker(ui, "takeover-all", &mut t, None) {
+                            set_all = t;
+                        }
+                    });
                 }
                 ui.horizontal(|ui| {
                     let n = match kind {
@@ -992,6 +1231,23 @@ impl LavmfxApp {
                     }
                 });
             });
+        if let Some(l) = &mut self.learn {
+            l.window = shown.map(|r| r.response.rect);
+        }
+        if let Some(t) = set_all {
+            self.shortcuts.takeover = t;
+            self.save_shortcuts();
+        }
+        if let Some((i, t)) = set_own {
+            let s = &mut self.shortcuts;
+            match kind {
+                LearnKind::Keyboard => {}
+                LearnKind::Midi => s.midi[i].takeover = t,
+                LearnKind::Dmx => s.dmx[i].takeover = t,
+                LearnKind::Gamepad => s.pads[i].takeover = t,
+            }
+            self.save_shortcuts();
+        }
         if let Some(i) = remove {
             match kind {
                 LearnKind::Keyboard => {
@@ -1037,6 +1293,7 @@ mod tests {
             number: 60,
             address: "/composition/columns/1/connect".into(),
             action: KeyKind::Trigger,
+            takeover: None,
         };
         assert_eq!(s.label(), "C3 ch1");
         let m = |dev: &str, n| MidiIn {
@@ -1063,6 +1320,7 @@ mod tests {
             number: 7,
             address: "/composition/master".into(),
             action: KeyKind::Absolute,
+            takeover: Some(Takeover::Pickup),
         });
         let j = serde_json::to_string(&s).unwrap();
         let back: Shortcuts = serde_json::from_str(&j).unwrap();

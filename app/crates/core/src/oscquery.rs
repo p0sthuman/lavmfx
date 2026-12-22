@@ -21,10 +21,16 @@ pub fn tree(comp: &Composition) -> J {
     let mut root = container("/");
     let mut c = comp.clone();
     c.decks.clear();
+    // Bin clips' parameters have no address (bins are listed below by their commands).
+    c.bins.clear();
+    let mut marked = Vec::new();
     if let Ok(v) = serde_json::to_value(&c) {
         control::walk_params(&v, "/composition".to_owned(), &mut |path, p| {
             if let Some(leaf) = param_node(&path, p) {
                 insert(&mut root, &path, leaf);
+            }
+            if let Some(n) = p.get("marks").and_then(J::as_array).map(Vec::len) {
+                marked.push((path, n));
             }
         });
     }
@@ -38,6 +44,28 @@ pub fn tree(comp: &Composition) -> J {
         });
         insert(root, &path, leaf);
     };
+    // A command that takes a value: 0..1 over its options.
+    let sweep = |root: &mut J, path: String, what: &str| {
+        let leaf = json!({
+            "FULL_PATH": path,
+            "TYPE": "f",
+            "ACCESS": WRITE,
+            "RANGE": [{"MIN": 0.0, "MAX": 1.0}],
+            "DESCRIPTION": what,
+        });
+        insert(root, &path, leaf);
+    };
+    for (path, n) in marked {
+        for i in 1..=n {
+            action(
+                &mut root,
+                format!("{path}/marks/{i}"),
+                &format!("Jump to snap mark {i}"),
+            );
+        }
+        action(&mut root, format!("{path}/nextmark"), "Jump to the next snap mark");
+        action(&mut root, format!("{path}/prevmark"), "Jump to the previous snap mark");
+    }
     for (seg, what) in [
         ("connectprevcolumn", "Launch the previous column"),
         ("connectnextcolumn", "Launch the next column"),
@@ -46,8 +74,22 @@ pub fn tree(comp: &Composition) -> J {
         ("selectnextdeck", "Next deck"),
         ("tempocontroller/tempotap", "Tap tempo"),
         ("tempocontroller/resync", "Resync the beat"),
+        ("tempocontroller/tempominus", "Tempo −1 BPM"),
+        ("tempocontroller/tempoplus", "Tempo +1 BPM"),
+        ("tempocontroller/tempohalve", "Half the tempo"),
+        ("tempocontroller/tempodouble", "Double the tempo"),
+        ("tempocontroller/tempopull", "Nudge the beat back while held"),
+        ("tempocontroller/tempopush", "Nudge the beat forward while held"),
+        ("tempocontroller/autotempo", "Follow the detected tempo on / off"),
+        ("tempocontroller/pause", "Pause / run the beat clock"),
+        ("tempocontroller/link", "Ableton Link on / off"),
+        ("record", "Start / stop recording the composition"),
         ("cuelist/go", "Recall the next parameter cue"),
         ("cuelist/back", "Recall the previous parameter cue"),
+        ("timecode/start", "Run the timecode generator"),
+        ("timecode/stop", "Stop the timecode generator"),
+        ("timecode/toggle", "Run / stop the timecode generator"),
+        ("timecode/restart", "Timecode generator back to its start"),
         ("timeline/play", "Play the timeline"),
         ("timeline/stop", "Stop the timeline"),
         ("timeline/toggle", "Play / stop the timeline"),
@@ -60,6 +102,11 @@ pub fn tree(comp: &Composition) -> J {
         let what = format!("Recall parameter cue {}", cue.name);
         action(&mut root, format!("/composition/cuelist/{}/go", i + 1), &what);
     }
+    sweep(
+        &mut root,
+        "/composition/column".into(),
+        "Launch a column: 0..1 sweeps over them",
+    );
     for ci in 1..=comp.columns.len() {
         action(
             &mut root,
@@ -77,6 +124,11 @@ pub fn tree(comp: &Composition) -> J {
         ] {
             action(&mut root, format!("/composition/layers/{l}/{seg}"), what);
         }
+        sweep(
+            &mut root,
+            format!("/composition/layers/{l}/clip"),
+            "Play one of the layer's clips: 0..1 sweeps over them",
+        );
         // Only slots with something in them (a big grid has thousands of empty ones).
         for (ci, _) in layer.clips.iter().enumerate().filter(|(_, c)| !c.is_empty()) {
             let base = format!("/composition/layers/{l}/clips/{}", ci + 1);
@@ -86,6 +138,61 @@ pub fn tree(comp: &Composition) -> J {
                 "Play this clip (1 = press, 0 = release)",
             );
             action(&mut root, format!("{base}/select"), "Select this clip");
+        }
+    }
+    for i in 0..comp.mixers.len() {
+        let base = crate::mixer::address(&comp.mixers, i);
+        for (seg, what) in crate::mixer::COMMANDS {
+            action(&mut root, format!("{base}/{seg}"), what);
+        }
+    }
+    for (bi, bin) in comp.bins.iter().enumerate() {
+        let base = format!("/composition/bins/{}", bi + 1);
+        for (seg, what) in [
+            ("connectprevclip", "Play the previous clip of the shown page"),
+            ("connectnextclip", "Play the next clip of the shown page"),
+            ("connectrandomclip", "Play a random clip of the shown page"),
+            ("clear", "Stop this bin's clips on their layers"),
+            ("selectprevpage", "Show the previous page"),
+            ("selectnextpage", "Show the next page"),
+        ] {
+            action(&mut root, format!("{base}/{seg}"), what);
+        }
+        for (seg, what) in [
+            ("clip", "Play a slot of the shown page: 0..1 sweeps over the slots"),
+            ("page", "Show a page: 0..1 sweeps over the pages"),
+            ("voice", "Voice: 0..1 sweeps Selected, Mono, Cycle, Poly"),
+            (
+                "trigger",
+                "Trigger: 0..1 sweeps Composition, Immediately and the beat lengths",
+            ),
+            (
+                "layer",
+                "Play on one layer: 0..1 sweeps the selected layer, then each layer",
+            ),
+            ("autopilot", "Autopilot: 0..1 sweeps Off, Next, Previous, Random"),
+            ("autoeject", "Auto-eject: on from 0.5"),
+            ("preload", "Preload: on from 0.5"),
+            ("clickpreview", "Click previews (instead of playing): on from 0.5"),
+        ] {
+            sweep(&mut root, format!("{base}/{seg}"), what);
+        }
+        // Slots of the shown page, as a pad grid plays them (they follow the page).
+        if let Some(page) = bin.current() {
+            for (ci, _) in page.clips.iter().enumerate().filter(|(_, c)| !c.is_empty()) {
+                action(
+                    &mut root,
+                    format!("{base}/clips/{}/connect", ci + 1),
+                    "Play this slot of the shown page",
+                );
+            }
+        }
+        for (pi, page) in bin.pages.iter().enumerate() {
+            let p = format!("{base}/pages/{}", pi + 1);
+            action(&mut root, format!("{p}/select"), &format!("Show page {}", page.name));
+            for (ci, _) in page.clips.iter().enumerate().filter(|(_, c)| !c.is_empty()) {
+                action(&mut root, format!("{p}/clips/{}/connect", ci + 1), "Play this clip");
+            }
         }
     }
     root
@@ -228,10 +335,25 @@ fn short(x: f64) -> String {
 mod tests {
     use super::*;
 
+    #[test]
+    fn snap_marks_are_listed_below_their_parameter() {
+        let mut c = Composition::new("T", 2, 1);
+        c.layers[0].master.add_mark(0.5);
+        let t = tree(&c);
+        let a = "/composition/layers/1/master";
+        assert_eq!(node(&t, a).unwrap()["TYPE"], "f");
+        assert!(node(&t, &format!("{a}/marks/1")).is_some() && node(&t, &format!("{a}/nextmark")).is_some());
+        assert!(node(&t, "/composition/layers/2/master/nextmark").is_none());
+    }
+
     fn comp() -> Composition {
         let mut c = Composition::new("t", 2, 2);
         let ids = &mut c.ids;
         c.layers[0].clips[1].load_source(ids, "Solid Color");
+        let bin = c.add_bin("Bin 1");
+        let mut clip = crate::model::Clip::empty(&mut c.ids);
+        clip.load_source(&mut c.ids, "Solid Color");
+        c.bin_mut(bin).unwrap().insert(0, 0, clip);
         c
     }
 
@@ -307,6 +429,27 @@ mod tests {
                 "{path} (access {access}) reads"
             );
         }
+        // Every write-only leaf (the commands) is an address the control layer knows.
+        for (path, _) in leaves.iter().filter(|(_, a)| *a == 2) {
+            let out = control::apply(&mut c, &sel, path, &control::Value::Float(1.0));
+            assert_ne!(out, control::Outcome::Unknown, "{path}");
+        }
+        for p in [
+            "/composition/bins/1/clips/1/connect",
+            "/composition/bins/1/pages/1/select",
+            "/composition/bins/1/clip",
+            "/composition/layers/1/clip",
+            "/composition/column",
+            "/composition/bins/1/connectrandomclip",
+        ] {
+            assert!(leaves.iter().any(|(l, _)| l == p), "{p} listed");
+        }
+        assert!(
+            !leaves
+                .iter()
+                .any(|(l, _)| l.starts_with("/composition/bins/1/pages/1/clips/1/video")),
+            "bin clip parameters aren't listed"
+        );
         // Writing 0.5 to opacity over OSC: the tree shows it.
         control::apply(
             &mut c,
@@ -330,5 +473,23 @@ mod tests {
         assert_eq!(h["EXTENSIONS"]["VALUE"], true);
         assert_eq!(short(100.0), "100");
         assert_eq!(short(0.25), "0.25");
+    }
+
+    #[test]
+    fn control_panels_are_listed() {
+        use crate::signal::{NodeKind, panel::Kind};
+        let mut c = comp();
+        let p = c.signals.add(&mut c.ids, NodeKind::Panel(Box::default()));
+        for (k, _) in Kind::ALL {
+            c.signals.add_control(&mut c.ids, p, k).unwrap();
+        }
+        let t = tree(&c);
+        let at = |a: &str| node(&t, &format!("/composition/signals/panel1/{a}")).unwrap_or_else(|| panic!("no {a}"));
+        assert_eq!(at("slider1/value")["TYPE"], "f");
+        assert_eq!(at("button1/press")["TYPE"], "i");
+        assert_eq!(at("toggle1/value")["TYPE"], "F");
+        assert_eq!(at("pad1/y")["TYPE"], "f");
+        assert_eq!(at("colour1/colour")["TYPE"], "s");
+        assert_eq!(at("multi1/sliders/8")["TYPE"], "f");
     }
 }

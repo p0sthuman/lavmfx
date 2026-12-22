@@ -21,22 +21,34 @@ mod agent_api;
 mod audio_fx_ui;
 mod chase_ui;
 mod clipboard;
+mod control_monitor;
 mod cues_ui;
+mod dialog;
 mod dock;
 mod effects_ui;
 mod live;
 mod media_ui;
+mod midi_clock;
+mod mixer_ui;
+mod osc_query;
 pub(crate) mod prefs;
 mod presets;
 pub(crate) mod prof;
 mod remote;
 mod schedule;
 mod screens_ui;
+mod senders;
 mod shortcuts;
+mod signals_ui;
 mod smpte;
+mod surface_ui;
 mod tablet;
 pub(crate) use dock::config_dir;
+mod bin_run;
+mod bin_ui;
+mod clock_ui;
 mod ffgl_host;
+mod fft_ui;
 mod gpu_check;
 mod help;
 mod isf_host;
@@ -47,8 +59,11 @@ mod record_ui;
 mod render_ui;
 mod show_render;
 mod structure;
+mod takeover;
 mod text;
 mod theme;
+mod themes;
+mod timecode_out;
 mod timeline_run;
 mod timeline_ui;
 mod toolbar;
@@ -58,10 +73,10 @@ mod widgets;
 use lavmfx_core::effects::FxTarget;
 use lavmfx_core::mix::shader_blend;
 use shortcuts::{LearnTarget, learn_target};
-use widgets::{
-    LABEL_W, RowOpts, Wheel, bool_row, choice_combo, choice_combo_with, choice_row, param_row, section, toggle,
-    wheel_slider,
-};
+use widgets::{RowOpts, Wheel, choice_combo, choice_combo_with, choice_row, param_row, section, wheel_slider};
+
+/// A change to the dock layout, waiting for the dock to finish drawing.
+type DockEdit = Box<dyn Fn(&mut egui_dock::DockState<dock::Tab>)>;
 
 const COMP_SIZE: (u32, u32) = (1920, 1080);
 const CLIP_W: f32 = 112.0;
@@ -113,8 +128,13 @@ pub struct LavmfxApp {
     selected_group: Option<usize>,
     /// Slot to scroll into view on the next grid pass (layer select → its playing clip).
     reveal: Option<(usize, usize)>,
+    /// The selected layer and the clip playing (or opening) on it last frame:
+    /// when that clip changes, the selection follows it.
+    followed: (Option<usize>, Option<lavmfx_core::Id>),
     /// Dock tab to bring to the front after this frame's panels.
     focus_tab: Option<dock::Tab>,
+    /// The signal the Signal Editor shows (picked in the Signals list).
+    pub(crate) selected_signal: Option<lavmfx_core::Id>,
     /// Open rename dialog: what, and the text being edited.
     rename: Option<(structure::RenameTarget, String)>,
     /// Group band rows of the last grid pass, with the group's top layer.
@@ -123,6 +143,11 @@ pub struct LavmfxApp {
     grid_view: egui::Rect,
     /// Layer shown in the layer panel.
     selected_layer: Option<usize>,
+    /// The layer each Layer panel is pinned to, by id (None: it follows
+    /// the selection); saved with the composition.
+    layer_pins: [Option<lavmfx_core::Id>; dock::PANELS],
+    /// The same for the Group panels.
+    group_pins: [Option<lavmfx_core::Id>; dock::PANELS],
     /// Right edge (screen x) of the clip grid's pinned header column; slots
     /// left of it are hidden under the headers.
     grid_pin: f32,
@@ -134,6 +159,10 @@ pub struct LavmfxApp {
     resume: HashMap<Id, f64>,
     /// Last launched column (deck, column), highlighted in the header.
     launched_column: Option<(usize, usize)>,
+    /// Per layer: the clip a fader or signal over its clips launched last,
+    /// and the same for columns (`…/layers/<l>/clip`, `…/column`).
+    swept_clips: std::collections::HashMap<lavmfx_core::Id, lavmfx_core::Id>,
+    swept_column: Option<lavmfx_core::Id>,
     thumbs: Thumbs,
     /// Audio waveforms of clip files (grid slots, clip banner).
     waves: crate::waves::Waves,
@@ -146,6 +175,23 @@ pub struct LavmfxApp {
     last_stats: Instant,
     /// Clip slot rectangles from the last frame, for drag-and-drop targeting.
     slot_rects: Vec<(egui::Rect, (usize, usize))>,
+    /// Layer header rects of the clip grid this frame (bin clips dropped there play).
+    header_rects: Vec<(egui::Rect, usize)>,
+    /// Media Bin panels: view per tab, and where drops land.
+    bin_views: bin_ui::BinViews,
+    bin_drops: bin_ui::BinDrops,
+    /// Clips selected last were a Media Bin's (its id, the clips in the order
+    /// picked): Ctrl+C / X / V act there, not on the grid.
+    bin_keys: Option<(Id, Vec<Id>)>,
+    /// The Media Bin panel's tiles as drawn last, for the arrow keys.
+    bin_nav: Option<bin_ui::BinNav>,
+    surfaces: surface_ui::Surfaces,
+    /// Bin clip shown in the Clip panel (clicked in a Media Bin; a grid
+    /// clip selected later takes over).
+    selected_bin_clip: Option<Id>,
+    /// While the Clip panel shows a bin clip: its banner label, and a
+    /// Trigger pressed there.
+    clip_panel_bin: Option<(String, bool)>,
     /// Pointer position while files are dragged over the window, and how
     /// many files are being dragged. Only known where the backend reports
     /// motion during a drag (not winit 0.30 X11/Wayland).
@@ -162,6 +208,11 @@ pub struct LavmfxApp {
     native_bc: bool,
     /// Docked panels.
     dock: egui_dock::DockState<dock::Tab>,
+    /// Layout changes panels asked for while the dock was drawing them, run
+    /// on the real layout afterwards (see [`Self::edit_dock`]).
+    dock_later: Vec<DockEdit>,
+    /// The dock is drawing: `dock` is a copy of the layout for reading.
+    dock_drawing: bool,
     /// View-menu toggles.
     view: dock::ViewOptions,
     /// Preferences (saved in `~/.config/lavmfx/preferences.json`).
@@ -206,10 +257,22 @@ pub struct LavmfxApp {
     preview_fx_on: bool,
     preview_fx_keep: bool,
     preview_tex: egui::TextureId,
+    /// Per preview monitor: its texture for a layer / group it shows
+    /// (registered when first needed).
+    preview_route_tex: Vec<Option<egui::TextureId>>,
     preview: Option<Playback>,
     preview_opening: Option<Opening>,
     /// Composition-time step of the last tick (for the preview).
     last_dt: f64,
+    /// The audio input's spectrum this frame (before the threshold), mixed and per channel.
+    fft_external: lavmfx_core::fft::Spectrum,
+    fft_channels: lavmfx_core::fft::ChannelSpectra,
+    /// The FFT tracks' levels, each through its Smooth.
+    fft_levels: lavmfx_core::fft::TrackLevels,
+    /// The parameters that followed an FFT track last frame.
+    fft_followers: Vec<(lavmfx_core::fft::TrackId, lavmfx_core::Id)>,
+    /// The External FFT panel is in front in its panel group.
+    fft_panel_shown: bool,
     /// Pending Composition › Open… dialog.
     comp_picker: Option<mpsc::Receiver<Option<PathBuf>>>,
     /// Pending "Save As…" file dialog.
@@ -222,6 +285,8 @@ pub struct LavmfxApp {
     layer_rows: Vec<(egui::Rect, usize)>,
     /// Name typed in the "Save Layout As…" dialog (`Some` = dialog open).
     layout_name: Option<String>,
+    /// Save Layout As › Keep my colours with it.
+    layout_keeps_look: bool,
     /// Composition undo / redo (M7).
     history: lavmfx_core::history::History,
     /// Last user input or control message not yet committed to `history`.
@@ -235,15 +300,22 @@ pub struct LavmfxApp {
     launch_deck: Option<usize>,
     /// Keyboard + MIDI shortcuts (`shortcuts.json`; default keys built in).
     shortcuts: shortcuts::Shortcuts,
+    /// Control Monitor panel: incoming messages, mappings, addresses.
+    ctl_mon: control_monitor::ControlMonitor,
     /// MIDI devices and feedback.
     midi: shortcuts::MidiState,
     dmx_in: shortcuts::DmxInState,
     gamepad: shortcuts::GamepadState,
+    takeover: takeover::TakeoverState,
+    senders: senders::SendersState,
+    osc_query: osc_query::OscQueryState,
+    mixer: mixer_ui::MixerState,
     lasers: laser::Lasers,
     /// Show cues: armed cue, running fade.
     cue_state: cues_ui::CueState,
     /// The playing timeline (transport, what it put on which layer).
     tl_run: timeline_run::TimelineRun,
+    bin_run: bin_run::BinRun,
     /// Timeline › Render running.
     show_render: Option<show_render::ShowRender>,
     /// Timeline proxies (PROXY, Make proxies).
@@ -252,15 +324,34 @@ pub struct LavmfxApp {
     tl_view: timeline_ui::TimelineView,
     /// SMPTE 1 / 2 timecode inputs.
     smpte: smpte::SmpteState,
+    midi_clock: midi_clock::MidiClockState,
+    tc_out: timecode_out::TimecodeOutState,
     /// Shortcuts › Edit Keyboard / MIDI (learn mode) when on.
     learn: Option<shortcuts::Learn>,
     /// Ableton Link (created the first time it is switched on).
     link: Option<lavmfx_io::link::Link>,
     /// Last tempo tap (the TAP button flashes).
     tap_flash: Option<Instant>,
+    /// Tempo nudge held: by a key, MIDI or OSC, or a button on screen this
+    /// frame (toolbar or Clock panel); `apply_nudge` uses it after the panels.
+    nudge: lavmfx_core::clock::NudgeHold,
     /// Beat detection: the input's onset count last frame; a beat this frame.
     beat_seen: u64,
     beat_now: bool,
+    /// Signal bus outputs this frame (stepped before the parameter drive).
+    pub(crate) signal_frame: lavmfx_core::signal::SignalFrame,
+    /// What each signal link last saw ([`lavmfx_core::signal::links`]).
+    /// Panel buttons held down by a key: (key, address).
+    held_keys: Vec<(egui::Key, String)>,
+    pub(crate) link_run: lavmfx_core::signal::links::LinkRun,
+    link_params: signals_ui::LinkParams,
+    /// RESYNC was pressed: restart LFOs and sequencers on the next step.
+    pub(crate) resync_signals: bool,
+    /// Event parameters pressed since the last frame ([`lavmfx_core::trigger`]),
+    /// read once here for the signal bus and Slice Chase.
+    pub(crate) fired: Vec<lavmfx_core::Id>,
+    /// Parameters gesture loopers record, as the drive left them last frame.
+    tapped: Vec<(lavmfx_core::Id, f64)>,
     /// Autopilot changes waiting for the next detected beat:
     /// (layer, column, clip, beats after which it changes anyway).
     beat_launch: Vec<(usize, usize, lavmfx_core::Id, f64)>,
@@ -268,6 +359,16 @@ pub struct LavmfxApp {
     cue_seek: Vec<(usize, lavmfx_core::Id, f64, Instant)>,
     /// OSC in / out and the REST webserver.
     remote: remote::Remote,
+}
+
+/// Screenshot hooks: add effect `name`, or `name=/its/file`, to a chain.
+fn debug_add_effect(comp: &mut Composition, to: FxTarget, name: &str) {
+    let (name, file) = name.split_once('=').unwrap_or((name, ""));
+    comp.add_effect(to, name.trim(), None);
+    let last = comp.effects_mut(to).and_then(|c| c.last_mut());
+    if let Some(lavmfx_core::Param::Text(t)) = last.and_then(|e| e.params.get_mut(lavmfx_core::effects::FILE_KEY)) {
+        t.value = file.into();
+    }
 }
 
 impl LavmfxApp {
@@ -356,17 +457,22 @@ impl LavmfxApp {
             opening: Vec::new(),
             outgoing: Vec::new(),
             selected_layer: None,
+            layer_pins: Default::default(),
+            group_pins: Default::default(),
             grid_pin: f32::NEG_INFINITY,
             grid_marquee: None,
             grid_origin: egui::Pos2::ZERO,
             selected_group: None,
             reveal: None,
             focus_tab: None,
+            selected_signal: None,
             rename: None,
             group_bands: Vec::new(),
             grid_view: egui::Rect::NOTHING,
             resume: HashMap::new(),
             launched_column: None,
+            swept_clips: Default::default(),
+            swept_column: None,
             thumbs: Thumbs::new(),
             waves: crate::waves::Waves::new(),
             clipboard: Default::default(),
@@ -375,6 +481,14 @@ impl LavmfxApp {
             last_wall_dt: 0.0,
             last_stats: Instant::now(),
             slot_rects: Vec::new(),
+            header_rects: Vec::new(),
+            bin_views: Default::default(),
+            bin_keys: None,
+            bin_nav: None,
+            bin_drops: Default::default(),
+            surfaces: Default::default(),
+            selected_bin_clip: None,
+            clip_panel_bin: None,
             picker: None,
             stack_picker: None,
             schedule: Default::default(),
@@ -382,6 +496,9 @@ impl LavmfxApp {
             drag: None,
             native_bc,
             dock: dock::preset("Default"),
+            dock_later: Vec::new(),
+            followed: (None, None),
+            dock_drawing: false,
             view: dock::ViewOptions::default(),
             prefs,
             prefs_win: Default::default(),
@@ -402,27 +519,44 @@ impl LavmfxApp {
             layout_saved: String::new(),
             layout_checked: Instant::now(),
             layout_name: None,
+            layout_keeps_look: false,
             history: Default::default(),
             history_poke: None,
             history_job: None,
             launch_queue: Vec::new(),
             launch_deck: None,
             shortcuts: shortcuts::Shortcuts::load(),
+            ctl_mon: Default::default(),
             midi: Default::default(),
             dmx_in: Default::default(),
             gamepad: Default::default(),
+            takeover: Default::default(),
+            senders: Default::default(),
+            osc_query: Default::default(),
+            mixer: Default::default(),
             lasers: Default::default(),
             cue_state: Default::default(),
             tl_run: Default::default(),
+            bin_run: Default::default(),
             show_render: None,
             proxies: Default::default(),
             tl_view: Default::default(),
             smpte: Default::default(),
+            midi_clock: Default::default(),
+            tc_out: Default::default(),
             learn: None,
             link: None,
             tap_flash: None,
+            nudge: Default::default(),
             beat_seen: 0,
             beat_now: false,
+            signal_frame: Default::default(),
+            held_keys: Vec::new(),
+            link_run: Default::default(),
+            link_params: Default::default(),
+            resync_signals: false,
+            fired: Vec::new(),
+            tapped: Vec::new(),
             beat_launch: Vec::new(),
             cue_seek: Vec::new(),
             remote: Default::default(),
@@ -435,9 +569,15 @@ impl LavmfxApp {
             preview_fx_on: false,
             preview_fx_keep: false,
             preview_tex,
+            preview_route_tex: Vec::new(),
             preview: None,
             preview_opening: None,
             last_dt: 0.0,
+            fft_external: lavmfx_core::fft::SILENT,
+            fft_channels: [lavmfx_core::fft::SILENT; lavmfx_core::fft::MAX_CHANNELS],
+            fft_levels: Default::default(),
+            fft_followers: Vec::new(),
+            fft_panel_shown: false,
             layer_rows: Vec::new(),
         };
         if let Some(l) = dock::load_current() {
@@ -572,10 +712,14 @@ impl LavmfxApp {
                     // layout (View › Layouts).
                     if let Ok(name) = std::env::var("LAVMFX_SCREENSHOT_LAYOUT") {
                         if dock::PRESETS.contains(&name.as_str()) {
-                            app.dock = dock::preset(&name);
+                            app.apply_preset(&name);
                         } else {
                             log::warn!("LAVMFX_SCREENSHOT_LAYOUT: unknown layout {name}");
                         }
+                    }
+                    // Debug: `LAVMFX_SCREENSHOT_NODASH=1` hides the dashboards.
+                    if std::env::var_os("LAVMFX_SCREENSHOT_NODASH").is_some() {
+                        app.view.dashboards = false;
                     }
                     // Debug: `LAVMFX_SCREENSHOT_SOURCES=1` brings the Sources tab to the front.
                     // `=effects` / `=layer` / `=composition`: that tab instead; `=fft`: the
@@ -594,6 +738,90 @@ impl LavmfxApp {
                             dock::focus_tab(&mut app.dock, dock::Tab::ExternalFft);
                         }
                         Ok("layer") => dock::focus_tab(&mut app.dock, dock::Tab::Layer),
+                        // `=panels`: the Layer, Group, Composition and Clip panels as four tall
+                        // columns, with layers 1 and 2 grouped; `=panels-fx`: Effects on top in the Layer panel.
+                        Ok(v @ ("panels" | "panels-fx")) => {
+                            if v == "panels-fx" {
+                                let order = ["Effects", "Dashboard", "Layer", "Audio"];
+                                let order = order.map(str::to_owned).to_vec();
+                                app.comp.view_state.orders.insert("Layer".into(), order);
+                                app.restore_view = true;
+                            }
+                            app.selected_group = Some(app.comp.new_group(&[0, 1], "Group 1"));
+                            app.dock = dock::columns(&[
+                                dock::Tab::Layer,
+                                dock::Tab::Group,
+                                dock::Tab::Composition,
+                                dock::Tab::Clip,
+                            ]);
+                            // The Clip panel's Autopilot open.
+                            let id = app.comp.layers[0].clips[0].id;
+                            let open = (format!("Clip/{:?}", ("clip-autopilot", id)), true);
+                            app.comp.view_state.folds.extend([open.clone()]);
+                            widgets::load_folds(&cc.egui_ctx, &[open].into());
+                        }
+                        // `=previews`: a second preview monitor showing layer 1.
+                        Ok("previews") => {
+                            dock::open_new_preview(&mut app.dock);
+                            app.view.preview_sources[1] = dock::PreviewSource::Layer(0);
+                        }
+                        // `=control-in` / `=control-mappings` / `=control-addresses`: the
+                        // Control Monitor in that view (addresses filtered to "opacity").
+                        Ok(v @ ("control-in" | "control-mappings" | "control-addresses")) => {
+                            if let Some(p) = app.dock.find_tab(&dock::Tab::Clip) {
+                                app.dock[p.surface][p.node].append_tab(dock::Tab::ControlMonitor);
+                            }
+                            dock::focus_tab(&mut app.dock, dock::Tab::ControlMonitor);
+                            let filter = if v == "control-addresses" { "opacity" } else { "" };
+                            app.ctl_mon.debug_show(v.chars().nth(8).unwrap_or('i'), filter);
+                        }
+                        // `=takeover`: a MIDI fader that waits for layer 1's opacity and
+                        // master, and the MIDI learn window (nothing is saved).
+                        Ok("takeover") => {
+                            dock::focus_tab(&mut app.dock, dock::Tab::Layer);
+                            app.selected_layer = Some(0);
+                            app.debug_takeover();
+                        }
+                        // `=senders`: the Senders panel with one of each kind (OSC off, MIDI
+                        // to no output, DMX to this computer).
+                        Ok("senders") => app.debug_senders(),
+                        // `=osc-query`: the OSC Query panel reading the server at
+                        // `LAVMFX_SCREENSHOT_OSCQ=ip:port`, its first folder made into controls.
+                        Ok("osc-query") => app.debug_osc_query(),
+                        // `=mixer`: the Mixer panel with layer 1 → layer 2 part way over.
+                        Ok("mixer") => app.debug_mixer(),
+                        // `=clock`: the Clock panel, beside the External FFT panel;
+                        // `=clock-side`: in the Clip panel's (tall) column.
+                        Ok("clock") => {
+                            dock::toggle_tab(&mut app.dock, dock::Tab::Clock);
+                            dock::focus_tab(&mut app.dock, dock::Tab::Clock);
+                        }
+                        Ok("clock-side") => {
+                            if let Some(p) = app.dock.find_tab(&dock::Tab::Clip) {
+                                app.dock[p.surface][p.node].append_tab(dock::Tab::Clock);
+                            }
+                            dock::focus_tab(&mut app.dock, dock::Tab::Clock);
+                        }
+                        Ok("smpte") => {
+                            dock::toggle_tab(&mut app.dock, dock::Tab::Smpte);
+                            dock::focus_tab(&mut app.dock, dock::Tab::Smpte);
+                        }
+                        // `=marks`: layer 1's master with three snap marks, in MIDI learn mode.
+                        Ok("marks") => {
+                            dock::focus_tab(&mut app.dock, dock::Tab::Layer);
+                            app.selected_layer = Some(0);
+                            for m in [0.25, 0.5, 0.75] {
+                                app.comp.layers[0].master.add_mark(m);
+                            }
+                            app.start_learn(shortcuts::LearnKind::Midi);
+                        }
+                        // `=layers`: the Layer panel plus a second one pinned to layer 2.
+                        Ok("layers") => {
+                            dock::focus_tab(&mut app.dock, dock::Tab::Layer);
+                            dock::open_new_layer_panel(&mut app.dock);
+                            app.layer_pins[1] = app.comp.layers.get(1).map(|l| l.id);
+                            app.selected_layer = Some(0);
+                        }
                         // `=timeline`: the Timeline panel in place of the clip grid (with
                         // `LAVMFX_SCREENSHOT_TIMELINE` it shows the demo show).
                         Ok("timeline") => {
@@ -602,6 +830,215 @@ impl LavmfxApp {
                             }
                             dock::focus_tab(&mut app.dock, dock::Tab::Timeline);
                         }
+                        // `=signals`: the Signals panel next to the Clip panel, with a value, a
+                        // formula reading it and a broken formula; layer 1's master follows both
+                        // (the value within 20..75 %). The value goes from 0.2 to 0.8, in the Signal Editor.
+                        Ok("signals") => {
+                            if let Some(p) = app.dock.find_tab(&dock::Tab::Clip) {
+                                app.dock[p.surface][p.node].append_tab(dock::Tab::Signals);
+                            }
+                            dock::focus_tab(&mut app.dock, dock::Tab::Signals);
+                            dock::focus_tab(&mut app.dock, dock::Tab::Layer);
+                            use lavmfx_core::signal::NodeKind;
+                            let s = &mut app.comp.signals;
+                            let v = s.add_value(&mut app.comp.ids, 0.6);
+                            let _ = s.rename(v, "Fader");
+                            let f = s.add(
+                                &mut app.comp.ids,
+                                NodeKind::Expr {
+                                    formula: "fader * 0.5 + sin($BEATS * pi) * 0.25".into(),
+                                },
+                            );
+                            s.add(
+                                &mut app.comp.ids,
+                                NodeKind::Expr {
+                                    formula: "nope + 1".into(),
+                                },
+                            );
+                            if let Some(l) = app.comp.layers.first_mut() {
+                                let inp = l.master.inputs.get_or_insert_with(Default::default);
+                                inp.bind(v);
+                                inp.bind(f);
+                                inp.bindings[0].transform.set_low(0.2, 0.0, 1.0);
+                                inp.bindings[0].transform.set_high(0.75, 0.0, 1.0);
+                            }
+                            if let Some(NodeKind::Value { value }) = s.node_mut(v).map(|n| &mut n.kind) {
+                                value.set_limits(0.2, 0.8);
+                            }
+                            app.selected_signal = Some(v);
+                            dock::open_signal_editor(&mut app.dock);
+                            app.selected_layer = Some(0);
+                        }
+                        // `=lfo`: the Signals panel with a sine LFO driving layer 1's master,
+                        // a square, a drawn curve recording the sine (shown in the Signal Editor), a
+                        // value and a formula: the compact list above the editor.
+                        Ok("lfo") => {
+                            if let Some(p) = app.dock.find_tab(&dock::Tab::Clip) {
+                                app.dock[p.surface][p.node].append_tab(dock::Tab::Signals);
+                            }
+                            dock::focus_tab(&mut app.dock, dock::Tab::Signals);
+                            use lavmfx_core::signal::NodeKind;
+                            use lavmfx_core::signal::lfo::{Lfo, Unit, Wave};
+                            let ids = &mut app.comp.ids;
+                            let s = &mut app.comp.signals;
+                            let l = Lfo::new(ids);
+                            let sine = s.add(ids, NodeKind::Lfo(Box::new(l)));
+                            let mut sq = Lfo::new(ids);
+                            sq.wave = Wave::Square;
+                            sq.unit = Unit::Seconds;
+                            sq.length.set(0.5);
+                            sq.width.set(0.3);
+                            s.add(ids, NodeKind::Lfo(Box::new(sq)));
+                            let mut cv = Lfo::new(ids);
+                            cv.wave = Wave::Curve;
+                            cv.curve.move_point(1, 1.0, 0.2);
+                            cv.curve.insert(0.3, 0.9);
+                            cv.length.set(8.0);
+                            cv.record(sine);
+                            let cv = s.add(ids, NodeKind::Lfo(Box::new(cv)));
+                            let v = s.add_value(ids, 0.4);
+                            let _ = s.rename(v, "Fader");
+                            s.add(
+                                ids,
+                                NodeKind::Expr {
+                                    formula: "fader * lfo_1".into(),
+                                },
+                            );
+                            // The curve LFO (recording the sine) in the Signal Editor.
+                            app.selected_signal = Some(cv);
+                            dock::open_signal_editor(&mut app.dock);
+                            if let Some(l) = app.comp.layers.first_mut() {
+                                l.master.inputs.get_or_insert_with(Default::default).bind(sine);
+                            }
+                            app.selected_layer = Some(0);
+                        }
+                        // `=math`: FFT Low and an LFO in a math signal, in the Signal Editor.
+                        Ok("math") => {
+                            use lavmfx_core::signal::math::{Op, Operand, Step};
+                            use lavmfx_core::signal::{NodeKind, fft_id, lfo::Lfo};
+                            if let Some(p) = app.dock.find_tab(&dock::Tab::Clip) {
+                                app.dock[p.surface][p.node].append_tab(dock::Tab::Signals);
+                            }
+                            dock::focus_tab(&mut app.dock, dock::Tab::Signals);
+                            let l = Lfo::new(&mut app.comp.ids);
+                            let l = app.comp.signals.add(&mut app.comp.ids, NodeKind::Lfo(Box::new(l)));
+                            app.add_math(fft_id(lavmfx_core::fft::TrackId::Low));
+                            let id = app.selected_signal.unwrap_or_default();
+                            if let Some(NodeKind::Math(m)) = app.comp.signals.node_mut(id).map(|n| &mut n.kind) {
+                                m.steps = [Op::Multiply, Op::Average, Op::Invert, Op::Smooth, Op::Fall]
+                                    .map(Step::new)
+                                    .into();
+                                m.steps[0].by = Operand::Number(1.5);
+                                m.steps[1].by = Operand::Signal(l);
+                                m.steps[2].on = false;
+                            }
+                        }
+                        // `=seq`: a step sequencer in the Signal Editor below the list: 16 steps with
+                        // two skipped, a gliding number track (driving layer 1's master), a bool
+                        // track with a short gate, an index track and a rainbow colour track.
+                        Ok("seq") => {
+                            if let Some(p) = app.dock.find_tab(&dock::Tab::Clip) {
+                                app.dock[p.surface][p.node].append_tab(dock::Tab::Signals);
+                            }
+                            dock::focus_tab(&mut app.dock, dock::Tab::Signals);
+                            use lavmfx_core::signal::seq::{Fill, TrackKind};
+                            let ids = &mut app.comp.ids;
+                            let s = &mut app.comp.signals;
+                            let q = s.add_sequencer(ids);
+                            let b = s.add_track(ids, q, TrackKind::Bool);
+                            let x = s.add_track(ids, q, TrackKind::Index);
+                            let c = s.add_track(ids, q, TrackKind::Colour);
+                            let names = ["Level", "Kick", "Pick", "Tint"];
+                            let level = s.outputs()[1].id;
+                            for (id, name) in [Some(level), b, x, c].into_iter().zip(names) {
+                                if let Some(id) = id {
+                                    let _ = s.rename(id, name);
+                                }
+                            }
+                            if let Some(sq) = s.sequencer_mut(q) {
+                                sq.set_skip(6, true);
+                                sq.set_skip(7, true);
+                                let steps = sq.steps;
+                                for (k, t) in sq.tracks.iter_mut().enumerate() {
+                                    match k {
+                                        0 => {
+                                            t.fill(Fill::Ramp, steps, 0);
+                                            t.glide = lavmfx_core::drive::Curve::Smooth;
+                                        }
+                                        1 => {
+                                            for i in [0, 3, 4, 8, 11, 12, 14] {
+                                                t.set(i, 1.0);
+                                            }
+                                            t.gate = 0.5;
+                                        }
+                                        2 => {
+                                            t.count = 4;
+                                            t.fill(Fill::Random, steps, 7);
+                                        }
+                                        _ => t.fill(Fill::Ramp, steps, 0),
+                                    }
+                                }
+                            }
+                            app.selected_signal = Some(q);
+                            dock::open_signal_editor(&mut app.dock);
+                            if let Some(l) = app.comp.layers.first_mut() {
+                                l.master.inputs.get_or_insert_with(Default::default).bind(level);
+                            }
+                            // With `LAVMFX_SCREENSHOT_COMPFX=Colorize`: its colour follows Tint.
+                            if let (Some(v), Some(tint)) = (app.comp.video.as_mut(), c) {
+                                for e in &mut v.effects {
+                                    for p in e.params.values_mut() {
+                                        if let lavmfx_core::Param::Color(p) = p {
+                                            p.inputs.get_or_insert_with(Default::default).bind(tint);
+                                        }
+                                    }
+                                }
+                            }
+                            app.selected_layer = Some(0);
+                        }
+                        // `=looper`: two gesture loopers: one with a two-bar take (a drawn swell)
+                        // playing from the next bar, shown in the Signal Editor; one recording
+                        // layer 1's master, which follows it.
+                        Ok("looper") => {
+                            if let Some(p) = app.dock.find_tab(&dock::Tab::Clip) {
+                                app.dock[p.surface][p.node].append_tab(dock::Tab::Signals);
+                            }
+                            dock::focus_tab(&mut app.dock, dock::Tab::Signals);
+                            use lavmfx_core::signal::NodeKind;
+                            use lavmfx_core::signal::looper::{Looper, RES, Source};
+                            let ids = &mut app.comp.ids;
+                            let mut a = Looper::new(ids);
+                            let n = (8.0 * RES) as usize;
+                            a.data = (0..n)
+                                .map(|k| {
+                                    let x = k as f32 / n as f32;
+                                    (0.5 - 0.45 * (x * std::f32::consts::TAU).cos())
+                                        * (0.6 + 0.4 * (x * 9.0).sin().abs())
+                                })
+                                .collect();
+                            a.bars = 2;
+                            lavmfx_core::trigger::fire(a.play.id);
+                            let a = app.comp.signals.add(ids, NodeKind::Looper(Box::new(a)));
+                            let mut b = Looper::new(ids);
+                            let master = app.comp.layers.first().map(|l| l.master.id);
+                            if let Some(m) = master {
+                                b.source = Source::Param {
+                                    id: m,
+                                    label: "/composition/layers/1/master".into(),
+                                };
+                            }
+                            let b = app.comp.signals.add(ids, NodeKind::Looper(Box::new(b)));
+                            if let Some(l) = app.comp.layers.first_mut() {
+                                l.master.inputs.get_or_insert_with(Default::default).bind(b);
+                            }
+                            app.selected_signal = Some(a);
+                            dock::open_signal_editor(&mut app.dock);
+                            app.selected_layer = Some(0);
+                        }
+                        // `=surface` / `=surface-edit`: a control panel with every kind of control
+                        // below the grid; layer 1's master follows its slider. `-edit`: in edit
+                        // mode with the slider's settings open.
+                        Ok(v @ ("surface" | "surface-edit")) => app.surface_shot(v == "surface-edit"),
                         // `=cues`: the Parameter Cues panel next to the Clip panel, with a base look,
                         // a recorded cue (armed, values shown) and a slow recall running.
                         Ok("cues") => {
@@ -648,7 +1085,7 @@ impl LavmfxApp {
                         log::info!("{}", app.status);
                     }
                     // Debug: `LAVMFX_SCREENSHOT_PREFS=1` opens Preferences (Defaults page).
-                    // `LAVMFX_SCREENSHOT_PREFS=audio` / `video` / `dmx` / `appearance` / `schedule` opens that page.
+                    // `LAVMFX_SCREENSHOT_PREFS=audio` / `video` / `dmx` / `midi` / `appearance` / `schedule` opens that page.
                     if let Some(v) = std::env::var_os("LAVMFX_SCREENSHOT_PREFS") {
                         app.prefs_win.open = true;
                         app.prefs_win.page = if v == "audio" {
@@ -657,6 +1094,8 @@ impl LavmfxApp {
                             prefs::Page::Video
                         } else if v == "dmx" {
                             prefs::Page::Dmx
+                        } else if v == "midi" {
+                            prefs::Page::Midi
                         } else if v == "appearance" {
                             prefs::Page::Appearance
                         } else if v == "schedule" {
@@ -675,7 +1114,7 @@ impl LavmfxApp {
                         };
                     }
                     // Debug: `LAVMFX_SCREENSHOT_FFT=1` drives Layer 1 + comp Master by External FFT,
-                    // `=clip` by Layer / Composition FFT (clip audio).
+                    // `=clip` by Layer / Composition FFT (clip audio), `=tracks` / `=editor` below.
                     if let Some(v) = std::env::var_os("LAVMFX_SCREENSHOT_FFT") {
                         use lavmfx_core::drive::Source;
                         let (l, c) = if v == "clip" {
@@ -692,6 +1131,35 @@ impl LavmfxApp {
                             }
                         }
                         dock::focus_tab(&mut app.dock, dock::Tab::ExternalFft);
+                        // `=tracks`: Layer 1 on Low, Speed on a track of its own (Kick), Master on a band of its
+                        // own, with the Signals list; `=editor`: FFT Low in the Signal
+                        // Editor, the panel closed, the list's tracks folded.
+                        if v == "tracks" || v == "editor" {
+                            use lavmfx_core::{fft::TrackId, signal::fft_id};
+                            let low = fft_id(TrackId::Low);
+                            app.comp.layers[0].master.follow_signal(low);
+                            if let Some(kick) = app.comp.add_fft_track()
+                                && let Some(c) = app.comp.fft_tracks.as_mut().and_then(|t| t.custom.first_mut())
+                            {
+                                c.name = "Kick".into();
+                                (c.track.centre, c.track.gain, c.track.smooth) = (0.15, 1.2, 0.25);
+                                c.track.fall = 0.2;
+                                app.comp.speed.follow_signal(fft_id(kick));
+                            }
+                            if let Some(d) = app.comp.master.drive.as_mut() {
+                                d.fft.channel = 0;
+                                d.fft.threshold = 0.3;
+                                d.fft.set_band(0.4, 0.6);
+                            }
+                            if v == "editor" {
+                                dock::toggle_tab(&mut app.dock, dock::Tab::ExternalFft);
+                                let folded = ("Signals/\"fft-tracks\"".to_owned(), false);
+                                widgets::load_folds(&cc.egui_ctx, &[folded].into());
+                            }
+                            dock::toggle_tab(&mut app.dock, dock::Tab::Signals);
+                            app.selected_signal = Some(low);
+                            dock::open_signal_editor(&mut app.dock);
+                        }
                     }
                     // Debug: `LAVMFX_SCREENSHOT_BPM=1` makes clip 1 a BPM Sync clip.
                     if std::env::var_os("LAVMFX_SCREENSHOT_BPM").is_some() {
@@ -717,7 +1185,8 @@ impl LavmfxApp {
                         }
                         dock::focus_tab(&mut app.dock, dock::Tab::Smpte);
                     }
-                    // Debug: `LAVMFX_SCREENSHOT_FX="Kaleidoscope,Hue Rotate"` adds effects to clip 1.
+                    // Debug: `LAVMFX_SCREENSHOT_FX="Kaleidoscope,Hue Rotate"` adds effects to clip 1
+                    // (`Color LUT=/a/table.cube`: with its file).
                     if std::env::var_os("LAVMFX_SCREENSHOT_FX").is_some() {
                         // Layer Master: Timeline + triangle envelope (shows the editor).
                         let m = &mut app.comp.layers[0].master;
@@ -731,7 +1200,7 @@ impl LavmfxApp {
                     }
                     if let Ok(list) = std::env::var("LAVMFX_SCREENSHOT_FX") {
                         for name in list.split(',') {
-                            app.comp.add_effect(FxTarget::Clip(0, 0), name.trim(), None);
+                            debug_add_effect(&mut app.comp, FxTarget::Clip(0, 0), name);
                         }
                         // …and drives the clip's Transform › Scale by Timeline (shows the drive UI);
                         // `LAVMFX_SCREENSHOT_DRIVE="BPM Rate"` picks another source by its menu name.
@@ -759,7 +1228,12 @@ impl LavmfxApp {
                     && let Ok(list) = std::env::var("LAVMFX_SCREENSHOT_LAYERFX")
                 {
                     for name in list.split(',') {
-                        app.comp.add_effect(FxTarget::Layer(0), name.trim(), None);
+                        debug_add_effect(&mut app.comp, FxTarget::Layer(0), name);
+                    }
+                    // All but the last folded.
+                    if let Some(fx) = app.comp.effects_mut(FxTarget::Layer(0)) {
+                        let last = fx.len().saturating_sub(1);
+                        fx.iter_mut().take(last).for_each(|e| e.collapsed = true);
                     }
                 }
                 // Debug: `LAVMFX_SCREENSHOT_TOPFX="Radar"` adds effects to the top layer
@@ -803,6 +1277,8 @@ impl LavmfxApp {
                 }
             }
         }
+        // After the files: opening them selects their clip.
+        app.debug_bin_hook();
         // Debug: `LAVMFX_SCREENSHOT_CHASE=1` opens the Slice Chase window (embedded);
         // `=demo` also adds a rule and a hand-made sequence over the current slices.
         if std::env::var_os("LAVMFX_SCREENSHOT").is_some()
@@ -948,6 +1424,11 @@ impl LavmfxApp {
             cc.egui_ctx.set_embed_viewports(true);
             app.open_media_manager();
         }
+        // Old layout pins (positions) fit the composition the app starts
+        // with; one being opened takes them on its first frame.
+        if !app.restore_view {
+            app.take_layout_pins();
+        }
         Ok(app)
     }
 
@@ -970,11 +1451,31 @@ impl LavmfxApp {
         let layer = self.selected_layer.and_then(|l| c.layers.get(l)).map(|l| l.id);
         let group = self.selected_group.and_then(|g| c.layergroups.get(g)).map(|g| g.id);
         let timeline = (!c.timeline.is_empty()).then(|| self.tl_view.saved());
+        let pins = |p: &[Option<lavmfx_core::Id>]| {
+            let n = p.iter().rposition(Option::is_some).map_or(0, |i| i + 1);
+            p[..n].to_vec()
+        };
+        let (layer_pins, group_pins) = (pins(&self.layer_pins), pins(&self.group_pins));
         let v = &mut self.comp.view_state;
         v.selected_clip = clip;
         v.selected_layer = layer;
         v.selected_group = group;
         v.timeline = timeline;
+        v.layer_pins = layer_pins;
+        v.group_pins = group_pins;
+    }
+
+    /// Pins of a layout saved before they were kept with the composition
+    /// (positions) become pins of this composition (ids).
+    fn take_layout_pins(&mut self) {
+        for m in 0..dock::PANELS {
+            if let Some(l) = self.view.layer_pins[m].take() {
+                self.layer_pins[m] = self.comp.layers.get(l).map(|l| l.id);
+            }
+            if let Some(g) = self.view.group_pins[m].take() {
+                self.group_pins[m] = self.comp.layergroups.get(g).map(|g| g.id);
+            }
+        }
     }
 
     /// Show the view saved with the composition just opened: folded
@@ -982,6 +1483,7 @@ impl LavmfxApp {
     fn apply_view_state(&mut self, ctx: &egui::Context) {
         let v = self.comp.view_state.clone();
         widgets::load_folds(ctx, &v.folds);
+        widgets::load_orders(ctx, &v.orders);
         let slot = v.selected_clip.and_then(|id| {
             self.comp
                 .layers
@@ -1008,6 +1510,15 @@ impl LavmfxApp {
         if let Some(t) = &v.timeline {
             self.tl_view.restore(t);
         }
+        let pins = |saved: &[Option<lavmfx_core::Id>]| {
+            let mut p = [None; dock::PANELS];
+            for (to, from) in p.iter_mut().zip(saved) {
+                *to = *from;
+            }
+            p
+        };
+        self.layer_pins = pins(&v.layer_pins);
+        self.group_pins = pins(&v.group_pins);
     }
 
     /// Save to the current file (or a new one in the default folder); true on success.
@@ -1060,8 +1571,14 @@ impl LavmfxApp {
                 self.cue_state = Default::default();
                 self.finish_show_render(Some("another composition was opened".into()));
                 self.tl_run = Default::default();
+                self.bin_run.clear();
                 self.tl_view.selected = None;
                 self.comp = c;
+                // Saved before the tracks belonged to the composition.
+                self.comp
+                    .fft_tracks
+                    .get_or_insert_with(|| self.prefs.audio.fft_tracks.clone());
+                lavmfx_core::trigger::release_all();
                 self.restore_view = true;
                 self.history_job = None;
                 self.comp.sync_dmx(&self.outputs.setup.lumiverses);
@@ -1469,6 +1986,7 @@ impl LavmfxApp {
         self.stop_all();
         self.resume.clear();
         self.comp = Composition::new("New Composition", 3, 8);
+        lavmfx_core::trigger::release_all();
         self.restore_view = true;
         self.chase_loaded();
         self.history_job = None;
@@ -1559,9 +2077,14 @@ impl LavmfxApp {
     /// Trigger the clip at (layer, column) of the active deck, on its Beat
     /// Snap boundary (Composition / Clip › Beat Snap) or now.
     fn trigger(&mut self, li: usize, ci: usize) {
-        let Some(clip) = self.comp.layers.get(li).and_then(|l| l.clips.get(ci)).map(|c| c.id) else {
-            return;
-        };
+        if let Some(clip) = self.launch_clip(li, ci) {
+            self.arm_fades(&[(li, clip)]);
+        }
+    }
+
+    /// [`trigger`](Self::trigger) without the mixers' auto-fade; the clip's id.
+    fn launch_clip(&mut self, li: usize, ci: usize) -> Option<lavmfx_core::Id> {
+        let clip = self.comp.layers.get(li)?.clips.get(ci)?.id;
         if !self.queue_launch(live::Launch::Clip {
             layer: li,
             column: ci,
@@ -1569,6 +2092,7 @@ impl LavmfxApp {
         }) {
             self.trigger_now(li, ci);
         }
+        Some(clip)
     }
 
     /// Trigger the clip at (layer, column) of the active deck on its layer.
@@ -1597,8 +2121,10 @@ impl LavmfxApp {
         settings.speed *= self.comp.layer_speed(li);
         let path = PathBuf::from(path);
         self.ensure_layers();
+        // (A clip that was a stack when it started opens its file anew.)
         if let Some(pb) = &mut self.playing[li]
             && pb.slot == slot
+            && pb.folder.is_none()
         {
             pb.scrub_to(0.0);
             pb.played = 0.0;
@@ -1687,6 +2213,7 @@ impl LavmfxApp {
     }
 
     fn launch_column_now(&mut self, ci: usize) {
+        let mut launched = Vec::new();
         for li in 0..self.comp.layers.len() {
             let layer = &self.comp.layers[li];
             if layer.ignorecolumntrigger.value {
@@ -1694,10 +2221,12 @@ impl LavmfxApp {
             }
             match layer.clips.get(ci) {
                 Some(c) if c.ignorecolumntrigger.value == "On" => {}
-                Some(c) if !c.is_empty() => self.trigger(li, ci),
+                Some(c) if !c.is_empty() => launched.extend(self.launch_clip(li, ci).map(|id| (li, id))),
                 _ => self.stop_layer(li),
             }
         }
+        // As one launch: a column on both sides of a mixer moves nothing.
+        self.arm_fades(&launched);
         self.launched_column = Some((self.comp.active_deck(), ci));
     }
 
@@ -1748,6 +2277,17 @@ impl LavmfxApp {
         }
     }
 
+    /// Change the dock layout (open, show or focus a panel). While the dock
+    /// draws its panels it holds the layout and `dock` is a copy: the change
+    /// goes to the copy, so panels read it this frame, and again to the real
+    /// layout once drawing is done.
+    pub(super) fn edit_dock(&mut self, f: impl Fn(&mut egui_dock::DockState<dock::Tab>) + 'static) {
+        f(&mut self.dock);
+        if self.dock_drawing {
+            self.dock_later.push(Box::new(f));
+        }
+    }
+
     fn select_none(&mut self) {
         self.selected_clip = None;
         self.selection.clear();
@@ -1757,11 +2297,60 @@ impl LavmfxApp {
         self.selected_clip = Some(slot);
         self.selected_layer = Some(slot.0);
         self.selection = BTreeSet::from([slot]);
+        self.bin_keys = None;
+    }
+
+    /// Select layer `li` and, when it plays a clip (of the deck on view, or
+    /// from a Media Bin), that clip: the Clip panel shows it, and the grid
+    /// scrolls to it (a bin clip: to the same file in the layer's row, if
+    /// it's there; the bins never move). The selected group stays.
+    fn pick_layer(&mut self, li: usize) {
+        self.selected_layer = Some(li);
+        let deck = self.comp.active_deck();
+        let opening = self.opening.get(li).and_then(Option::as_ref).map(|o| o.slot);
+        let playing = self.playing.get(li).and_then(Option::as_ref).map(|p| p.slot);
+        if let Some(id) = self.bin_clip_on(li) {
+            self.selected_bin_clip = Some(id);
+            self.selected_clip = None;
+            self.selection.clear();
+            let row = self.comp.layers.get(li).map(|l| l.clips.as_slice()).unwrap_or_default();
+            let clip = self.comp.find_bin_clip(id).and_then(|(b, s)| self.comp.bins[b].clip(s));
+            if let Some(col) = clip.and_then(|c| lavmfx_core::bin::same_file_slot(row, c)) {
+                self.reveal = Some((li, col));
+            }
+        } else if let Some(s) = opening.or(playing).filter(|s| s.deck == deck) {
+            self.selected_clip = Some((li, s.col));
+            self.selection = BTreeSet::from([(li, s.col)]);
+            self.reveal = Some((li, s.col));
+        }
+    }
+
+    /// A new clip plays on the selected layer (autopilot, its arrows, a
+    /// column, MIDI…): it becomes the selected clip, the grid scrolls to it
+    /// (a Media Bin clip: the bin shows it) and the Clip panel shows it, as
+    /// when the layer is picked. Picking another layer does that itself; a
+    /// selection of several clips (Ctrl / Shift) stays.
+    fn follow_active_clip(&mut self) {
+        let li = self.selected_layer;
+        let active = li.and_then(|l| {
+            let opening = self.opening.get(l).and_then(Option::as_ref).map(|o| o.slot.clip);
+            opening.or_else(|| self.playing.get(l).and_then(Option::as_ref).map(|p| p.slot.clip))
+        });
+        let before = std::mem::replace(&mut self.followed, (li, active));
+        if let Some(l) = li
+            && before.0 == li
+            && active.is_some()
+            && before.1 != active
+            && self.selection.len() <= 1
+        {
+            self.pick_layer(l);
+        }
     }
 
     /// Name-strip click: plain = select one, Ctrl = toggle, Shift = range
     /// (rectangle) from the focused slot.
     fn click_select(&mut self, slot: (usize, usize), mods: egui::Modifiers) {
+        self.bin_keys = None;
         if mods.command {
             if !self.selection.remove(&slot) {
                 self.selection.insert(slot);
@@ -1918,14 +2507,10 @@ impl LavmfxApp {
             layer.clips[ci].load_folder(&mut self.comp.ids, &path.to_string_lossy());
             return true;
         }
-        if !lavmfx_media::is_media_file(path) && path.extension().is_some() {
-            self.status = format!("Not a video, image or audio file: {}", path.display());
-            return false;
-        }
-        let info = match lavmfx_media::probe(path) {
+        let info = match probe_media(path) {
             Ok(i) => i,
             Err(e) => {
-                self.status = format!("Can't open: {e}");
+                self.status = e;
                 return false;
             }
         };
@@ -1935,17 +2520,14 @@ impl LavmfxApp {
         let Some(layer) = self.comp.layers.get_mut(li) else {
             return false;
         };
-        let stem = path
-            .file_stem()
-            .map(|s| s.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        layer.clips[ci].load_video(&mut self.comp.ids, &stem, playback::file_info(&info));
-        // Preferences › Defaults (transport, play mode, direction).
-        self.prefs
-            .apply_clip_defaults(&mut layer.clips[ci], &mut self.comp.ids, self.clock.bpm);
-        if info.is_still {
-            layer.clips[ci].set_still_transport(&mut self.comp.ids, self.clock.bpm);
-        }
+        load_media(
+            &mut layer.clips[ci],
+            &mut self.comp.ids,
+            &self.prefs,
+            self.clock.bpm,
+            path,
+            &info,
+        );
         true
     }
 
@@ -2311,6 +2893,30 @@ impl LavmfxApp {
         }
     }
 
+    /// Which layer each staged clip (Media Bin / timeline launch) is on:
+    /// (index in `timeline.staged`, layer), playing, opening or fading out.
+    fn staged_layers(&self) -> Vec<(usize, usize)> {
+        let stage = lavmfx_core::timeline::STAGE_DECK;
+        let mut out = Vec::new();
+        for li in 0..self.comp.layers.len() {
+            let slots = [
+                self.playing.get(li).and_then(Option::as_ref).map(|p| p.slot),
+                self.opening.get(li).and_then(Option::as_ref).map(|o| o.slot),
+                self.outgoing
+                    .get(li)
+                    .and_then(Option::as_ref)
+                    .and_then(|o| o.pb.as_ref())
+                    .map(|p| p.slot),
+            ];
+            for s in slots.into_iter().flatten().filter(|s| s.deck == stage) {
+                if !out.iter().any(|&(k, _)| k == s.col) {
+                    out.push((s.col, li));
+                }
+            }
+        }
+        out
+    }
+
     /// Video opacity of the clip playing on layer `li` (1 when none).
     fn clip_opacity(&self, li: usize) -> f32 {
         let Some(s) = self.playing.get(li).and_then(Option::as_ref).map(|p| p.slot) else {
@@ -2383,9 +2989,39 @@ impl LavmfxApp {
         }
     }
 
+    /// A built-in layout, with the view switches and colours it comes with.
+    fn apply_preset(&mut self, name: &str) {
+        self.dock = dock::preset(name);
+        let (view, theme) = dock::preset_extras(name);
+        if let Some(v) = view {
+            self.view.set_switches(&v);
+            // The extra preview monitors the layout opens show what it says.
+            for n in 0..dock::MORE_PREVIEWS {
+                if dock::is_open(&self.dock, dock::Tab::PreviewMore(n)) {
+                    let i = usize::from(n) + 1;
+                    self.view.preview_sources[i] = v.preview_sources[i];
+                }
+            }
+        }
+        if let Some(t) = theme.and_then(|n| themes::builtin().into_iter().find(|t| t.name == n)) {
+            self.set_look(&t.look);
+        }
+    }
+
+    /// Switch to these colours (the UI scale stays) and save them.
+    fn set_look(&mut self, look: &theme::Appearance) {
+        if !self.prefs.appearance.same_colours(look) {
+            self.prefs.appearance.set_colours(look);
+            self.prefs_dirty = Some(std::time::Instant::now());
+        }
+    }
+
     fn apply_layout(&mut self, l: dock::LayoutFile) {
         self.dock = l.dock;
         self.view = l.view;
+        if let Some(look) = &l.look {
+            self.set_look(look);
+        }
         dock::add_preview(&mut self.dock);
         dock::add_group_tab(&mut self.dock);
         dock::add_effects_tab(&mut self.dock);
@@ -2609,14 +3245,73 @@ impl LavmfxApp {
                 dock::show_or_hide_tab(&mut self.dock, t);
             }
         }
-        ui.separator();
-        if ui.checkbox(&mut self.prefs.appearance.light, "Light theme").changed() {
-            let _ = self.prefs.save();
+        self.bins_view_menu(ui);
+        self.surface_view_menu(ui);
+        let more = (0..dock::MORE_PREVIEWS).flat_map(|n| {
+            [
+                dock::Tab::PreviewMore(n),
+                dock::Tab::LayerMore(n),
+                dock::Tab::GroupMore(n),
+                dock::Tab::Surface(n + 1),
+            ]
+        });
+        for t in more.collect::<Vec<_>>() {
+            if dock::is_open(&self.dock, t) {
+                let mut shown = true;
+                if ui.checkbox(&mut shown, t.title()).clicked() {
+                    dock::toggle_tab(&mut self.dock, t);
+                }
+            }
+        }
+        if ui
+            .button("New Preview Monitor")
+            .on_hover_text("Another monitor; pick what it shows at its top: the clip preview, a layer or a group")
+            .clicked()
+        {
+            if dock::open_new_preview(&mut self.dock).is_none() {
+                self.status = "All preview monitors are open".into();
+            }
+            ui.close();
+        }
+        if ui
+            .button("New Layer Panel")
+            .on_hover_text("Another Layer panel; its picker shows the selected layer or always one layer")
+            .clicked()
+        {
+            if dock::open_new_layer_panel(&mut self.dock).is_none() {
+                self.status = "All Layer panels are open".into();
+            }
+            ui.close();
+        }
+        if ui
+            .button("New Group Panel")
+            .on_hover_text("Another Group panel; its picker shows the selected group or always one group")
+            .clicked()
+        {
+            if dock::open_new_group_panel(&mut self.dock).is_none() {
+                self.status = "All Group panels are open".into();
+            }
+            ui.close();
+        }
+        if ui
+            .button("New Control Panel View")
+            .on_hover_text("Another Control Panel tab, to have two panels in view at once")
+            .clicked()
+        {
+            if dock::open_new_surface(&mut self.dock).is_none() {
+                self.status = "All Control Panel tabs are open".into();
+            }
+            ui.close();
         }
         ui.separator();
-        ui.checkbox(&mut self.view.toolbar, "Toolbar (BPM, FFT gain)");
+        ui.checkbox(&mut self.view.toolbar, "Toolbar (BPM, FFT gain)")
+            .on_hover_text("The Clock panel (Panels above) has the tempo controls too, bigger");
         ui.checkbox(&mut self.view.audio_controls, "Audio controls")
             .on_hover_text("Show audio controls: M / A faders in the layer headers and the Audio sections of the Composition, Group, Layer and Clip panels");
+        ui.checkbox(&mut self.view.dashboards, "Dashboards").on_hover_text(
+            "Show the Dashboard sections of the Composition, Group, Layer and Clip panels. \
+             Hidden, their knobs keep working",
+        );
         ui.checkbox(&mut self.view.layer_transport, "Layer transport");
         ui.checkbox(&mut self.view.layer_transition, "Layer transition");
         ui.checkbox(&mut self.view.crossfader, "Crossfader")
@@ -2624,8 +3319,20 @@ impl LavmfxApp {
         ui.separator();
         ui.menu_button("Layouts", |ui| {
             for name in dock::PRESETS {
-                if ui.button(*name).clicked() {
-                    self.dock = dock::preset(name);
+                let hover = match *name {
+                    "Clip Launcher" => "The clip grid first, toolbar on top; Dark colours",
+                    "Modular" => {
+                        "The Media Bin instead of the clip grid, the Composition, Layer and Clip panels side by side, \
+                         the Clock panel instead of the toolbar, signals; LightMustard colours"
+                    }
+                    "Hybrid" => {
+                        "The Media Bin in front of the grid and the timeline, two preview monitors, signals, \
+                         cues, toolbar on; DarkFocus colours"
+                    }
+                    _ => "Moves the panels only",
+                };
+                if ui.button(*name).on_hover_text(hover).clicked() {
+                    self.apply_preset(name);
                     ui.close();
                 }
             }
@@ -2638,12 +3345,16 @@ impl LavmfxApp {
                 ui.horizontal(|ui| {
                     if ui.button(&name).clicked() {
                         match dock::load_named(&name) {
-                            Ok(l) => self.apply_layout(l),
+                            Ok(l) => {
+                                self.apply_layout(l);
+                                self.take_layout_pins();
+                            }
                             Err(e) => self.status = format!("Layout {name}: {e}"),
                         }
                         ui.close();
                     }
-                    if ui.small_button("🗑").on_hover_text("Delete this layout").clicked()
+                    let x = widgets::icon_button(ui, widgets::Icon::Close, false, egui::vec2(18.0, 18.0), true);
+                    if x.on_hover_text("Delete this layout").clicked()
                         && let Err(e) = dock::delete_named(&name)
                     {
                         self.status = format!("Delete layout: {e}");
@@ -2674,6 +3385,8 @@ impl LavmfxApp {
             }
             let ok = !name.trim().is_empty();
             save = ok && edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            ui.checkbox(&mut self.layout_keeps_look, "Keep my colours with it")
+                .on_hover_text("Loading this layout then switches to the colours in use now");
             ui.horizontal(|ui| {
                 save |= ui.add_enabled(ok, egui::Button::new("Save")).clicked();
                 if ui.button("Cancel").clicked() {
@@ -2682,7 +3395,8 @@ impl LavmfxApp {
             });
         });
         if save {
-            let json = dock::to_json(&self.dock, self.view);
+            let look = self.layout_keeps_look.then_some(&self.prefs.appearance);
+            let json = dock::to_json_with(&self.dock, self.view, look);
             self.status = match dock::save_named(name, &json) {
                 Ok(n) => format!("Layout saved: {n}"),
                 Err(e) => format!("Save layout: {e}"),
@@ -2724,7 +3438,7 @@ impl LavmfxApp {
 
     /// External FFT as ISF `audioFFT` inputs see it (after the global threshold).
     fn isf_fft(&self) -> lavmfx_core::fft::Spectrum {
-        lavmfx_core::fft::gate_spectrum(&self.audio.external(), self.prefs.audio.fft_threshold)
+        lavmfx_core::fft::gate_spectrum(&self.fft_external, self.prefs.audio.fft_threshold)
     }
 
     /// Video Router clips list the current layers / groups as inputs.
@@ -2889,14 +3603,12 @@ impl LavmfxApp {
     pub(crate) fn panel_fx_target(&self, tab: dock::Tab) -> Option<FxTarget> {
         match tab {
             dock::Tab::Clip => self.selected_clip.map(|(li, ci)| FxTarget::Clip(li, ci)),
-            dock::Tab::Layer => self
-                .selected_layer
-                .filter(|&l| l < self.comp.layers.len())
-                .map(FxTarget::Layer),
-            dock::Tab::Group => self
-                .selected_group
-                .filter(|&g| g < self.comp.layergroups.len())
-                .map(FxTarget::Group),
+            dock::Tab::Layer | dock::Tab::LayerMore(_) => {
+                self.layer_of_panel(tab.layer_index().unwrap_or(0)).map(FxTarget::Layer)
+            }
+            dock::Tab::Group | dock::Tab::GroupMore(_) => {
+                self.group_of_panel(tab.group_index().unwrap_or(0)).map(FxTarget::Group)
+            }
             dock::Tab::Composition => Some(FxTarget::Composition),
             _ => None,
         }
@@ -2935,66 +3647,69 @@ impl LavmfxApp {
             &mut clip.name.value,
             thumb,
             wave.as_deref(),
-            &format!("Layer {} · Clip {}", li + 1, ci + 1),
+            &match &self.clip_panel_bin {
+                Some((label, _)) => label.clone(),
+                None => format!("Layer {} · Clip {}", li + 1, ci + 1),
+            },
         );
-        widgets::dashboard_section(ui, &mut clip.dashboard, &mut self.comp.ids, ("clip", clip_id), false);
-        section(ui, "Clip", |ui| {
-            choice_row(ui, "Beat Snap", ("beatsnap", clip_id), &mut clip.beatsnap, |_| true);
-        });
-        {
-            let ap = clip.autopilot_mut(&mut self.comp.ids);
-            let open = widgets::section_header(ui, ("clip-autopilot", clip_id), "Autopilot", false, false);
-            if open.open {
-                choice_row(ui, "Action", ("ap-action", clip_id), &mut ap.action, |_| true);
-                param_row(
-                    ui,
-                    "Loops",
-                    &mut ap.loops,
-                    RowOpts {
-                        hover: "How many times the clip plays before the layer's autopilot moves on \
-                                (a still image plays 4 beats each time). The change waits for the next bar.",
-                        ..Default::default()
-                    },
-                );
-            }
+        // Drag or right-click a section's band to put it elsewhere (saved with the composition).
+        let show_dash = widgets::dashboards_shown(ui.ctx());
+        let mut srt = widgets::Sorted::begin(ui, "Clip");
+        if show_dash {
+            srt.item(ui, "Dashboard", |ui| {
+                widgets::dashboard_section(ui, &mut clip.dashboard, &mut self.comp.ids, ("clip", clip_id), false)
+            });
         }
-
         // Live playback of this clip, else its preview (Preview Monitor).
-        let live = self
-            .playing
-            .get(li)
-            .and_then(Option::as_ref)
-            .is_some_and(|p| p.slot.clip == clip_id && p.slot.deck == deck);
-        let pb = if live {
-            self.playing[li].as_mut()
-        } else {
-            self.preview.as_mut().filter(|p| p.slot.clip == clip_id)
-        };
-        let opening = self
-            .opening
-            .get(li)
-            .and_then(Option::as_ref)
-            .is_some_and(|o| o.slot.clip == clip_id);
+        let has_video = clip.video.is_some();
+        // /2 and *2 on Speed, and no Duration of their own: only a still image
+        // or a generator needs one.
+        let timed_file = clipboard::timed_file(clip);
+        let live = self.playing.get(li).and_then(Option::as_ref).is_some_and(|p| {
+            // A bin clip plays as a staged copy under its own id.
+            p.slot.clip == clip_id && (p.slot.deck == deck || self.clip_panel_bin.is_some())
+        });
         let mut action = None;
-        let file_s = clip.file_seconds();
-        let bpm = self.clock.bpm;
-        if let Some(lavmfx_core::Transport::BpmSync(t)) = clip.transport.as_mut() {
-            t.controls.ensure_bpm(&mut self.comp.ids);
-        }
-        if let Some(t) = clip.transport.as_mut() {
-            t.ensure_crossfade(&mut self.comp.ids);
-        }
-        // Transport SMPTE 1 / 2: input, its timecode now, its frame rate.
-        let smpte_k = match clip.transporttype.index {
-            i @ (2 | 3) => Some(i as usize - 2),
-            _ => None,
-        };
-        let smpte_now = smpte_k.and_then(|k| self.smpte.now[k]);
-        let smpte_fps = smpte_now.map_or(self.prefs.audio.smpte_fps, |n| n.fps);
-        if let Some(t) = clip.transport.as_mut() {
+        // One section for the picture and how it plays.
+        let title = if has_video { "Video" } else { "Transport" };
+        srt.item_as(ui, "Video", title, |ui| {
+            let open = widgets::section_header(ui, "Video", title, true, false);
+            if open.open {
+                self.clip_video_rows(ui, (li, ci), live, thumb);
+            }
+            let clip = &mut self.comp.layers[li].clips[ci];
+            let grid_clip = self.clip_panel_bin.is_none();
+            let pb = if live {
+                self.playing[li].as_mut()
+            } else {
+                self.preview.as_mut().filter(|p| p.slot.clip == clip_id)
+            };
+            let opening = self
+                .opening
+                .get(li)
+                .and_then(Option::as_ref)
+                .is_some_and(|o| o.slot.clip == clip_id);
+            let file_s = clip.file_seconds();
+            let bpm = self.clock.bpm;
+            if let Some(lavmfx_core::Transport::BpmSync(t)) = clip.transport.as_mut() {
+                t.controls.ensure_bpm(&mut self.comp.ids);
+            }
+            if let Some(t) = clip.transport.as_mut() {
+                t.ensure_crossfade(&mut self.comp.ids);
+            }
+            // Transport SMPTE 1 / 2: input, its timecode now, its frame rate.
+            let smpte_k = match clip.transporttype.index {
+                i @ (2 | 3) => Some(i as usize - 2),
+                _ => None,
+            };
+            let smpte_now = smpte_k.and_then(|k| self.smpte.now[k]);
+            let smpte_fps = smpte_now.map_or(self.prefs.audio.smpte_fps, |n| n.fps);
+            if clip.transport.is_none() && open.open && grid_clip {
+                choice_row(ui, "Beat Snap", ("beatsnap", clip_id), &mut clip.beatsnap, |_| true);
+            }
+            let Some(t) = clip.transport.as_mut() else { return };
             let file_dur = file_s;
             let (dir, mode, away, speed, sync, smpte_offset, crossfade) = transport_controls_mut(t);
-            let open = widgets::section_header(ui, ("transport", clip_id), "Transport", true, false);
             let _ = open.open.then(|| {
                 // Time (top right), then the timeline.
                 let (pos, dur) = pb.as_ref().map_or((0.0, file_dur), |p| (p.offset(), p.duration()));
@@ -3051,19 +3766,28 @@ impl LavmfxApp {
                 if let (Some(_), Some(off)) = (smpte_k, smpte_offset) {
                     smpte_offset_row(ui, off, smpte_fps, smpte_now);
                 } else {
+                    let pass = match &sync {
+                        Length::Seconds(d) if timed_file && speed.value > 0.0 => {
+                            let d = if d.value > 0.0 { d.value } else { file_s };
+                            format!("{:.2} s", d / speed.value)
+                        }
+                        _ => String::new(),
+                    };
                     param_row(
                         ui,
                         "Speed",
                         speed,
                         RowOpts {
                             animate: true,
-                            hover: "Clip speed",
+                            hover: "Clip speed, and how long one pass takes (right-click: 1)",
+                            halves: timed_file,
+                            note: &pass,
                             ..Default::default()
                         },
                     );
                     match sync {
                         Length::Beats(sync) => beats_rows(ui, sync, file_s, bpm, clip_id),
-                        Length::Seconds(d) => duration_row(ui, file_s, d),
+                        Length::Seconds(d) => duration_row(ui, file_s, d, timed_file),
                     }
                 }
                 if let Some(xf) = crossfade.filter(|_| {
@@ -3081,8 +3805,11 @@ impl LavmfxApp {
                         },
                     );
                 }
+                if grid_clip {
+                    choice_row(ui, "Beat Snap", ("beatsnap", clip_id), &mut clip.beatsnap, |_| true);
+                }
                 ui.horizontal(|ui| {
-                    ui.add_space(LABEL_W + 3.0);
+                    ui.add_space(widgets::SUB_INDENT);
                     let has_pb = pb.is_some();
                     if ui
                         .add_enabled(has_pb, egui::Button::new("|<").small())
@@ -3138,7 +3865,97 @@ impl LavmfxApp {
             ) {
                 clip.set_transport_type(&mut self.comp.ids, choice.index.max(0) as usize, bpm);
             }
+        });
+        srt.item(ui, "Autopilot", |ui| {
+            let ap = self.comp.layers[li].clips[ci].autopilot_mut(&mut self.comp.ids);
+            let open = widgets::section_header(ui, ("clip-autopilot", clip_id), "Autopilot", false, false);
+            if open.open {
+                let hover = "How many times the clip plays before the layer's autopilot moves on \
+                             (a still image plays 4 beats each time). The change waits for the next bar.";
+                let loops = ("Loops", &mut ap.loops, hover);
+                widgets::choice_count_row(ui, "Action", ("ap-action", clip_id), &mut ap.action, loops);
+            }
+        });
+        // What a clip without a plain file plays: one section, titled by its kind.
+        let source_title = self.comp.layers[li].clips[ci].source().and_then(source_section_title);
+        if let Some(title) = source_title {
+            srt.item_as(ui, "Source", &title, |ui| self.clip_source_rows(ui, (li, ci), live));
         }
+        if self.comp.layers[li].clips[ci].video.is_some() {
+            srt.item(ui, "Transform", |ui| {
+                effects_ui::transform_block(ui, &mut self.comp, FxTarget::Clip(li, ci))
+            });
+            srt.item(ui, "Effects", |ui| {
+                effects_ui::effects_section(ui, &mut self.comp, FxTarget::Clip(li, ci))
+            });
+        }
+        if let Some(a) = self.comp.layers[li].clips[ci]
+            .audio
+            .as_mut()
+            .filter(|_| self.view.audio_controls)
+        {
+            let ids = &mut self.comp.ids;
+            srt.item(ui, "Audio", |ui| {
+                section(ui, "Audio", |ui| {
+                    widgets::audio_rows(ui, &mut a.track, true);
+                    audio_fx_ui::audio_fx_rows(ui, &mut a.track, ids, ("clip", li, ci));
+                })
+            });
+        }
+        srt.end(ui);
+
+        match action {
+            Some(ClipAction::Scrub(p, dragging)) => {
+                if let Some(pb) = self.clip_target(li, live) {
+                    pb.scrubbing = dragging;
+                    pb.scrub_to(p);
+                }
+            }
+            Some(ClipAction::Restart) => {
+                if let Some(pb) = self.clip_target(li, live) {
+                    pb.scrub_to(0.0);
+                    pb.played = 0.0;
+                }
+            }
+            Some(ClipAction::Step(n)) if live => self.step(li, n),
+            Some(ClipAction::Step(n)) => {
+                if let Some(t) = self.comp.layers[li].clips[ci].transport.as_mut() {
+                    transport_controls_mut(t).0.select(1); // pause
+                }
+                if let Some(pb) = self.preview.as_mut() {
+                    pb.settings.direction = lavmfx_core::transport::Direction::Pause;
+                    pb.step(n);
+                }
+            }
+            Some(ClipAction::Stop) if live => self.stop_layer(li),
+            Some(ClipAction::Stop) => self.stop_preview(),
+            Some(ClipAction::Trigger) if self.clip_panel_bin.is_some() => {
+                if let Some((_, t)) = &mut self.clip_panel_bin {
+                    *t = true;
+                }
+            }
+            Some(ClipAction::Trigger) => self.trigger(li, ci),
+            None => {
+                // Release after a timeline drag.
+                if let Some(pb) = self.clip_target(li, live)
+                    && pb.scrubbing
+                    && !ui.input(|i| i.pointer.primary_down())
+                {
+                    pb.scrubbing = false;
+                }
+            }
+        }
+    }
+
+    /// Clip panel › Video: file info, blend mode, picture size and opacity.
+    fn clip_video_rows(
+        &mut self,
+        ui: &mut egui::Ui,
+        (li, ci): (usize, usize),
+        live: bool,
+        thumb: Option<egui::TextureId>,
+    ) {
+        let clip_id = self.comp.layers[li].clips[ci].id;
         if let Some(pb) = self.clip_target(li, live).filter(|p| p.slot.clip == clip_id) {
             let preview = if live { "" } else { "preview · " };
             let text = match pb.info() {
@@ -3159,21 +3976,6 @@ impl LavmfxApp {
             };
             ui.label(RichText::new(text).small().weak());
         }
-        // A file clip becomes a stack holding its file; more files join by drop or Add files….
-        let file = {
-            let c = &self.comp.layers[li].clips[ci];
-            c.video_path()
-                .filter(|p| c.source().is_none() && !lavmfx_media::is_audio_file(Path::new(p)))
-                .map(str::to_owned)
-        };
-        if let Some(file) = file
-            && ui
-                .small_button("Make stack")
-                .on_hover_text("Turn this clip into a stack: several files played in turn in this slot")
-                .clicked()
-        {
-            self.comp.layers[li].clips[ci].load_stack(&mut self.comp.ids, vec![file]);
-        }
         let clip = &mut self.comp.layers[li].clips[ci];
         if let Some(b) = clip.blend_mode_mut(&mut self.comp.ids) {
             widgets::choice_row(ui, "Blend Mode", ("clipblend", clip_id), b, |m| {
@@ -3192,6 +3994,11 @@ impl LavmfxApp {
                 },
             );
         }
+    }
+
+    /// Clip panel › the source's own section (titled by [`source_section_title`]).
+    fn clip_source_rows(&mut self, ui: &mut egui::Ui, (li, ci): (usize, usize), live: bool) {
+        let clip_id = self.comp.layers[li].clips[ci].id;
         // Source (generator) clip: its params.
         let res = self.comp.resolution();
         let live_src = match self.comp.layers[li].clips[ci].source().cloned() {
@@ -3276,7 +4083,13 @@ impl LavmfxApp {
                 );
             }
         }
-        self.stack_section(ui, li, ci, live);
+        if self.stack_section(ui, li, ci, live) {
+            // The clip is on screen: its file takes over from the stack.
+            match &mut self.clip_panel_bin {
+                Some((_, trigger)) => *trigger = true,
+                None => self.trigger_now(li, ci),
+            }
+        }
         let clip = &mut self.comp.layers[li].clips[ci];
         if let Some(v) = clip.video.as_mut()
             && let Some(lavmfx_core::sources::ClipSource::Generator(name)) = v.source.clone()
@@ -3318,58 +4131,6 @@ impl LavmfxApp {
                 }
             }
         }
-        if self.comp.layers[li].clips[ci].video.is_some() {
-            effects_ui::transform_block(ui, &mut self.comp, FxTarget::Clip(li, ci));
-            effects_ui::effects_section(ui, &mut self.comp, FxTarget::Clip(li, ci));
-        }
-        if let Some(a) = self.comp.layers[li].clips[ci]
-            .audio
-            .as_mut()
-            .filter(|_| self.view.audio_controls)
-        {
-            let ids = &mut self.comp.ids;
-            section(ui, "Audio", |ui| {
-                widgets::audio_rows(ui, &mut a.track, true);
-                audio_fx_ui::audio_fx_rows(ui, &mut a.track, ids, ("clip", li, ci));
-            });
-        }
-
-        match action {
-            Some(ClipAction::Scrub(p, dragging)) => {
-                if let Some(pb) = self.clip_target(li, live) {
-                    pb.scrubbing = dragging;
-                    pb.scrub_to(p);
-                }
-            }
-            Some(ClipAction::Restart) => {
-                if let Some(pb) = self.clip_target(li, live) {
-                    pb.scrub_to(0.0);
-                    pb.played = 0.0;
-                }
-            }
-            Some(ClipAction::Step(n)) if live => self.step(li, n),
-            Some(ClipAction::Step(n)) => {
-                if let Some(t) = self.comp.layers[li].clips[ci].transport.as_mut() {
-                    transport_controls_mut(t).0.select(1); // pause
-                }
-                if let Some(pb) = self.preview.as_mut() {
-                    pb.settings.direction = lavmfx_core::transport::Direction::Pause;
-                    pb.step(n);
-                }
-            }
-            Some(ClipAction::Stop) if live => self.stop_layer(li),
-            Some(ClipAction::Stop) => self.stop_preview(),
-            Some(ClipAction::Trigger) => self.trigger(li, ci),
-            None => {
-                // Release after a timeline drag.
-                if let Some(pb) = self.clip_target(li, live)
-                    && pb.scrubbing
-                    && !ui.input(|i| i.pointer.primary_down())
-                {
-                    pb.scrubbing = false;
-                }
-            }
-        }
     }
 
     /// The playback the clip panel controls: the layer's live clip, or the preview.
@@ -3385,7 +4146,7 @@ impl LavmfxApp {
 
     fn menu_bar(&mut self, ui: &mut egui::Ui) {
         egui::MenuBar::new().ui(ui, |ui| {
-            ui.menu_button("LAVMFX", |ui| {
+            widgets::bar_menu(ui, "LAVMFX", |ui| {
                 ui.label(RichText::new("LAVMFX").strong());
                 ui.label(RichText::new("Live Audio Visual Mapping FX Mixer\nsay \u{201c}love-me-FX\u{201d}").weak());
                 ui.separator();
@@ -3402,7 +4163,7 @@ impl LavmfxApp {
                     ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
                 }
             });
-            ui.menu_button("Composition", |ui| {
+            widgets::bar_menu(ui, "Composition", |ui| {
                 if ui
                     .add_enabled(self.can_undo(), egui::Button::new("Undo    Ctrl+Z"))
                     .clicked()
@@ -3494,22 +4255,33 @@ impl LavmfxApp {
                     self.open_media_manager();
                     ui.close();
                 }
+                if ui
+                    .button("Reset All Clip Durations")
+                    .on_hover_text(format!(
+                        "Every clip on every deck and in every Media Bin. {}",
+                        clipboard::RESET_DURATION_HOVER
+                    ))
+                    .clicked()
+                {
+                    self.reset_durations(|_| true);
+                    ui.close();
+                }
             });
-            ui.menu_button("Layer", |ui| {
+            widgets::bar_menu(ui, "Layer", |ui| {
                 let li = self.selected_layer.filter(|&l| l < self.comp.layers.len());
                 let ctx = self.layer_menu_ctx(li);
                 if let Some(a) = structure::layer_menu(ui, li, &ctx) {
                     self.apply_grid(a);
                 }
             });
-            ui.menu_button("Column", |ui| {
+            widgets::bar_menu(ui, "Column", |ui| {
                 if let Some(a) = structure::column_menu(ui, self.focus_column(), self.comp.columns.len()) {
                     self.apply_grid(a);
                 }
             });
-            ui.menu_button("Clip", |ui| self.clip_menu(ui));
-            ui.menu_button("Output", |ui| self.output_menu(ui));
-            ui.menu_button("Shortcuts", |ui| {
+            widgets::bar_menu(ui, "Clip", |ui| self.clip_menu(ui));
+            widgets::bar_menu(ui, "Output", |ui| self.output_menu(ui));
+            widgets::bar_menu(ui, "Shortcuts", |ui| {
                 if ui.button("Edit Keyboard…    Ctrl+K").clicked() {
                     self.start_learn(shortcuts::LearnKind::Keyboard);
                     ui.close();
@@ -3527,8 +4299,8 @@ impl LavmfxApp {
                     ui.close();
                 }
             });
-            ui.menu_button("View", |ui| self.view_menu(ui));
-            ui.menu_button("Help", |ui| self.help_menu(ui));
+            widgets::bar_menu(ui, "View", |ui| self.view_menu(ui));
+            widgets::bar_menu(ui, "Help", |ui| self.help_menu(ui));
         });
     }
 
@@ -3615,16 +4387,14 @@ impl LavmfxApp {
         ui.horizontal(|ui| {
             for (i, deck) in self.comp.decks.iter().enumerate() {
                 let r = ui.selectable_label(i == active, &deck.name.value);
-                learn_target(
-                    ui,
-                    r.rect,
-                    LearnTarget::Address(format!("/composition/decks/{}/select", i + 1)),
-                );
+                let target = LearnTarget::Address(format!("/composition/decks/{}/select", i + 1));
+                learn_target(ui, r.rect, target.clone());
                 if r.clicked() {
                     switch_to = Some(i);
                 }
                 r.context_menu(|ui| {
                     ui.label(RichText::new(&deck.name.value).weak());
+                    signals_ui::unlink_items(ui, &target);
                     if ui.button("Rename…").clicked() {
                         rename_deck = Some(i);
                         ui.close();
@@ -3659,11 +4429,14 @@ impl LavmfxApp {
 
         self.ensure_layers();
         self.slot_rects.clear();
+        self.header_rects.clear();
+        let bins = self.bin_list();
         self.layer_rows.clear();
         self.group_bands.clear();
         let mods = ui.input(|i| i.modifiers);
         let mut select = None;
         let mut trigger = None;
+        let mut picked_layer = None;
         let mut launch = None;
         let mut clear = None;
         let mut eject = None;
@@ -3709,11 +4482,10 @@ impl LavmfxApp {
                         }
                         ui.spacing_mut().slider_width = (ui.available_width() - 22.0).max(20.0);
                         let mut v = cf.phase.value;
-                        let r = wheel_slider(ui, &mut v, -1.0..=1.0, Wheel::Linear, false)
+                        let r = widgets::balance_slider(ui, &mut v, -1.0..=1.0)
                             .on_hover_text("Crossfader (double-click: centre)");
-                        learn_target(ui, r.rect, LearnTarget::Param(cf.phase.id));
                         cf.phase.set(if r.double_clicked() { 0.0 } else { v });
-                        widgets::reset_on_right_click(&r, &mut cf.phase, Some(0.0));
+                        signals_ui::fader_target(ui, &r, &mut cf.phase, Some(0.0));
                         if ui.small_button("B").on_hover_text("Crossfader to B").clicked() {
                             cf.phase.set(1.0);
                         }
@@ -3733,16 +4505,14 @@ impl LavmfxApp {
                     let r = ui
                         .add_sized([CLIP_W, 18.0], b)
                         .on_hover_text("Launch column (right-click: column menu)");
-                    learn_target(
-                        ui,
-                        r.rect,
-                        LearnTarget::Address(format!("/composition/columns/{}/connect", ci + 1)),
-                    );
+                    let target = LearnTarget::Address(format!("/composition/columns/{}/connect", ci + 1));
+                    learn_target(ui, r.rect, target.clone());
                     if r.clicked() {
                         launch = Some(ci);
                     }
                     let n = self.comp.columns.len();
                     r.context_menu(|ui| {
+                        signals_ui::unlink_items(ui, &target);
                         if let Some(a) = structure::column_menu(ui, Some(ci), n) {
                             grid_action = Some(a);
                         }
@@ -3789,9 +4559,10 @@ impl LavmfxApp {
                     // The whole header (buttons, blend menu, faders, transition):
                     // a click anywhere on it selects the layer.
                     let cell = egui::Rect::from_min_size(ui.cursor().min + vec2(sx, 0.0), vec2(pin_w, CLIP_H));
-                    if widgets::pressed_in(ui, cell) {
-                        self.selected_layer = Some(li);
+                    if widgets::pressed_in(ui, cell) && !layer_selected {
+                        picked_layer = Some(li);
                     }
+                    self.header_rects.push((cell.intersect(ui.clip_rect()), li));
                     let ids = &mut self.comp.ids;
                     let layer = &mut self.comp.layers[li];
                     let h = pinned_cell(ui, vec2(pin_w, CLIP_H), sx, |ui| {
@@ -3807,19 +4578,8 @@ impl LavmfxApp {
                         self.layer_drag = Some(li);
                     }
                     if h.select {
-                        // The selected group stays. A playing clip on this layer (deck on
-                        // view) becomes the selected clip and is scrolled into view.
-                        self.selected_layer = Some(li);
                         self.focus_tab = Some(dock::Tab::Layer);
-                        if let Some(c) = self.playing[li]
-                            .as_ref()
-                            .filter(|p| p.slot.deck == active)
-                            .map(|p| p.slot.col)
-                        {
-                            self.selected_clip = Some((li, c));
-                            self.selection = BTreeSet::from([(li, c)]);
-                            self.reveal = Some((li, c));
-                        }
+                        picked_layer = Some(li);
                     }
                     if let Some(d) = h.direction {
                         direction = Some((li, d));
@@ -3856,11 +4616,9 @@ impl LavmfxApp {
                             opening: opening == Some(ci) || queued.contains(&ci),
                         };
                         let (pick, name) = clip_slot(ui, (li, ci), clip, thumb, wave.as_deref(), audio_only, state);
-                        learn_target(
-                            ui,
-                            pick.rect,
-                            LearnTarget::Address(format!("/composition/layers/{}/clips/{}/connect", li + 1, ci + 1)),
-                        );
+                        let target =
+                            LearnTarget::Address(format!("/composition/layers/{}/clips/{}/connect", li + 1, ci + 1));
+                        learn_target(ui, pick.rect, target.clone());
                         // Thumbnail: trigger (empty slot: select). Name strip: select.
                         // Thumbnail: select (+ preview on a plain click). Name strip: trigger live.
                         if pick.clicked() {
@@ -3883,8 +4641,11 @@ impl LavmfxApp {
                             }
                         }
                         let can_paste = !self.clipboard.is_empty();
-                        if let Some(a) = clipboard::slot_menu(&pick, !clip.is_empty(), can_paste)
-                            .or_else(|| name.as_ref().and_then(|n| clipboard::slot_menu(n, true, can_paste)))
+                        if let Some(a) =
+                            clipboard::slot_menu(&pick, Some(clip), can_paste, &bins, &target).or_else(|| {
+                                name.as_ref()
+                                    .and_then(|n| clipboard::slot_menu(n, Some(clip), can_paste, &bins, &target))
+                            })
                         {
                             menu = Some(((li, ci), a));
                         }
@@ -3939,6 +4700,9 @@ impl LavmfxApp {
                 ui.painter()
                     .rect_stroke(*rect, 3.0, egui::Stroke::new(2.0, accent), egui::StrokeKind::Inside);
             }
+        }
+        if let Some(li) = picked_layer {
+            self.pick_layer(li);
         }
         if let Some(slot) = select {
             self.click_select(slot, mods);
@@ -4036,6 +4800,7 @@ impl LavmfxApp {
             self.selected_layer = Some(l);
         }
         self.selection = sel;
+        self.bin_keys = None;
         let accent = theme::cur().accent;
         let painter = ui.ctx().layer_painter(egui::LayerId::new(
             egui::Order::Foreground,
@@ -4115,10 +4880,17 @@ impl LavmfxApp {
         // Over a timeline track (or its new-track row) the timeline takes the drop.
         let frame = ui.ctx().cumulative_frame_nr();
         let on_timeline = pos.and_then(|p| self.tl_view.drop_at(p, frame));
-        let at = pos.filter(|_| on_timeline.is_none()).and_then(|p| self.drop_at(p, gap));
+        let on_bin = pos.filter(|_| on_timeline.is_none()).and_then(|p| self.bin_drops.at(p));
+        let at = pos
+            .filter(|_| on_timeline.is_none() && on_bin.is_none())
+            .and_then(|p| self.drop_at(p, gap));
         if released {
             self.clip_drag = None;
-            if let Some((track, t)) = on_timeline {
+            if let Some(t) = on_bin {
+                // Dropped on a Media Bin: copies go there.
+                let sources = self.drag_sources(from);
+                self.grid_clips_to_bin(&sources, t);
+            } else if let Some((track, t)) = on_timeline {
                 // Dropped on a timeline track: the clip goes on the show there.
                 let sources = self.drag_sources(from);
                 self.timeline_add_grid_clips(track, t, &sources);
@@ -4175,6 +4947,7 @@ impl LavmfxApp {
                 .unwrap_or_default();
             let what = if n == 1 { name } else { format!("{n} clips") };
             let verb = match (copy, at) {
+                _ if on_bin.is_some() => "Copy to bin:",
                 (true, Some(DropAt::Between(..))) => "Insert copy of",
                 (false, Some(DropAt::Between(..))) => "Insert",
                 (true, _) => "Copy",
@@ -4206,62 +4979,103 @@ impl LavmfxApp {
             ui.label(RichText::new("Name").weak());
             ui.text_edit_singleline(&mut self.comp.name.value);
         });
-        widgets::dashboard_section(ui, &mut self.comp.dashboard, &mut self.comp.ids, "comp", true);
-        section(ui, "Composition", |ui| {
-            resolution_row(ui, &mut self.comp);
-            param_row(
-                ui,
-                "Master",
-                &mut self.comp.master,
-                RowOpts {
-                    animate: true,
-                    hover: "Composition master: dims the output",
-                    ..Default::default()
-                },
-            );
-            param_row(
-                ui,
-                "Speed",
-                &mut self.comp.speed,
-                RowOpts {
-                    animate: true,
-                    hover: "Playback speed of every clip",
-                    ..Default::default()
-                },
-            );
-            choice_row(
-                ui,
-                "Clip Beat Snap",
-                "clipbeatsnap",
-                &mut self.comp.clipbeatsnap,
-                |_| true,
-            );
-        });
-        if let Some(a) = self.comp.audio.as_mut().filter(|_| self.view.audio_controls) {
-            let ids = &mut self.comp.ids;
-            section(ui, "Audio", |ui| {
-                widgets::audio_rows(ui, a, false);
-                audio_fx_ui::audio_fx_rows(ui, a, ids, "comp");
+        let mut launch = None;
+        // Drag or right-click a section's band to put it elsewhere (saved with the composition).
+        let show_dash = widgets::dashboards_shown(ui.ctx());
+        let mut srt = widgets::Sorted::begin(ui, "Composition");
+        if show_dash {
+            srt.item(ui, "Dashboard", |ui| {
+                widgets::dashboard_section(ui, &mut self.comp.dashboard, &mut self.comp.ids, "comp", true)
             });
         }
-        if self.view.crossfader {
-            section(ui, "Crossfader", |ui| {
-                let cf = &mut self.comp.crossfader;
+        srt.item(ui, "Composition", |ui| {
+            section(ui, "Composition", |ui| {
+                resolution_row(ui, &mut self.comp);
                 param_row(
                     ui,
-                    "Phase",
-                    &mut cf.phase,
+                    "Master",
+                    &mut self.comp.master,
                     RowOpts {
                         animate: true,
-                        hover: "−1 = side A, +1 = side B",
+                        hover: "Composition master: dims the output",
                         ..Default::default()
                     },
                 );
-                choice_row(ui, "Curve", "cf-curve", &mut cf.curve, |_| true);
-                choice_row(ui, "Behaviour", "cf-behaviour", &mut cf.behaviour, |b| b == "Cut");
+                param_row(
+                    ui,
+                    "Speed",
+                    &mut self.comp.speed,
+                    RowOpts {
+                        animate: true,
+                        hover: "Playback speed of every clip",
+                        ..Default::default()
+                    },
+                );
+                widgets::choice_row_hover(
+                    ui,
+                    "Clip Beat Snap",
+                    "clipbeatsnap",
+                    &mut self.comp.clipbeatsnap,
+                    |_| true,
+                    "Clip Beat Snap: launched clips and columns wait for the music. With 1 Bar they start on the \
+                 next bar, with 4 Bars on the next line of 4 bars (up to 8 s at 120 BPM), with None at \
+                 once. Clips set to \"Composition Determined\" (the default) and \
+                 Media Bins on Trigger: Composition follow it.",
+                );
+                let deck = self.comp.active_deck();
+                let cells: Vec<_> = self.comp.columns[..lavmfx_core::control::column_slots(&self.comp)]
+                    .iter()
+                    .enumerate()
+                    .map(|(i, c)| widgets::SlotCell {
+                        name: &c.name.value,
+                        empty: false,
+                        on: self.launched_column == Some((deck, i)),
+                    })
+                    .collect();
+                launch = widgets::slot_strip(
+                    ui,
+                    "Columns",
+                    &cells,
+                    "Click: launch it. Drop a signal here, or map a fader (shortcut learn), to sweep over the columns",
+                    LearnTarget::Address("/composition/column".into()),
+                );
+            })
+        });
+        if let Some(a) = self.comp.audio.as_mut().filter(|_| self.view.audio_controls) {
+            let ids = &mut self.comp.ids;
+            srt.item(ui, "Audio", |ui| {
+                section(ui, "Audio", |ui| {
+                    widgets::audio_rows(ui, a, false);
+                    audio_fx_ui::audio_fx_rows(ui, a, ids, "comp");
+                })
             });
         }
-        effects_ui::effects_section(ui, &mut self.comp, FxTarget::Composition);
+        if self.view.crossfader {
+            srt.item(ui, "Crossfader", |ui| {
+                section(ui, "Crossfader", |ui| {
+                    let cf = &mut self.comp.crossfader;
+                    param_row(
+                        ui,
+                        "Phase",
+                        &mut cf.phase,
+                        RowOpts {
+                            animate: true,
+                            hover: "−1 = side A, +1 = side B",
+                            ..Default::default()
+                        },
+                    );
+                    choice_row(ui, "Curve", "cf-curve", &mut cf.curve, |_| true);
+                    choice_row(ui, "Behaviour", "cf-behaviour", &mut cf.behaviour, |b| b == "Cut");
+                })
+            });
+        }
+        srt.item(ui, "Effects", |ui| {
+            effects_ui::effects_section(ui, &mut self.comp, FxTarget::Composition)
+        });
+        srt.end(ui);
+        if let Some(ci) = launch {
+            self.launch_column(ci);
+        }
     }
 
     /// "Rename…" dialog for a layer, group or deck.
@@ -4305,12 +5119,90 @@ impl LavmfxApp {
         }
     }
 
-    /// Group panel: the selected layer group's name, blending, transition
+    /// The group Group panel `m` is pinned to, where it is now (None: not
+    /// pinned, or the group is gone).
+    fn group_pin(&self, m: usize) -> Option<usize> {
+        let id = self.group_pins.get(m).copied().flatten()?;
+        self.comp.layergroups.iter().position(|g| g.id == id)
+    }
+
+    /// The layer Layer panel `m` is pinned to, where it is now: a pin
+    /// follows its layer when layers move (None: not pinned, or it's gone).
+    fn layer_pin(&self, m: usize) -> Option<usize> {
+        let id = self.layer_pins.get(m).copied().flatten()?;
+        self.comp.layers.iter().position(|l| l.id == id)
+    }
+
+    /// The group Group panel `m` shows: its pin, else the selected group.
+    fn group_of_panel(&self, m: usize) -> Option<usize> {
+        self.group_pin(m)
+            .or(self.selected_group)
+            .filter(|&g| g < self.comp.layergroups.len())
+    }
+
+    /// The layer Layer panel `m` shows: its pin, else the selected layer.
+    fn layer_of_panel(&self, m: usize) -> Option<usize> {
+        self.layer_pin(m)
+            .or(self.selected_layer)
+            .filter(|&l| l < self.comp.layers.len())
+    }
+
+    /// The picker at the top of a Layer / Group panel: follow the
+    /// selection, or pin one layer / group.
+    fn panel_pin_picker(&mut self, ui: &mut egui::Ui, m: usize, group: bool) {
+        let (kind, count, cur) = if group {
+            ("Group", self.comp.layergroups.len(), self.group_pin(m))
+        } else {
+            ("Layer", self.comp.layers.len(), self.layer_pin(m))
+        };
+        let name = |i: usize| {
+            let n = if group {
+                self.comp.layergroups.get(i).map(|g| &g.name.value)
+            } else {
+                self.comp.layers.get(i).map(|l| &l.name.value)
+            };
+            preview::numbered(kind, i, n)
+        };
+        let follow = format!("Selected {}", kind.to_lowercase());
+        let mut pick = cur;
+        egui::ComboBox::from_id_salt(("panel-pin", group, m))
+            .width(ui.available_width().min(220.0))
+            .selected_text(cur.map_or(follow.clone(), name))
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut pick, None, &follow)
+                    .on_hover_text(format!("Show whichever {} is selected", kind.to_lowercase()));
+                for i in 0..count {
+                    ui.selectable_value(&mut pick, Some(i), name(i));
+                }
+            })
+            .response
+            .on_hover_text(format!(
+                "What this panel shows: the selected {}, or always the one picked here \
+                 (View › Panels › New {kind} Panel opens another)",
+                kind.to_lowercase()
+            ));
+        if pick == cur {
+            return;
+        }
+        let (pins, id) = if group {
+            let id = pick.and_then(|g| self.comp.layergroups.get(g)).map(|g| g.id);
+            (&mut self.group_pins, id)
+        } else {
+            let id = pick.and_then(|l| self.comp.layers.get(l)).map(|l| l.id);
+            (&mut self.layer_pins, id)
+        };
+        if let Some(p) = pins.get_mut(m) {
+            *p = id;
+        }
+    }
+
+    /// Group panel `m`: its layer group's name, blending, transition
     /// (applies to all its layers), transport (its playing clips) and layers.
-    fn group_tab(&mut self, ui: &mut egui::Ui) {
+    fn group_tab(&mut self, ui: &mut egui::Ui, m: usize) {
         let view_cf = self.view.crossfader;
         let view_audio = self.view.audio_controls;
-        let Some(gi) = self.selected_group.filter(|&g| g < self.comp.layergroups.len()) else {
+        self.panel_pin_picker(ui, m, true);
+        let Some(gi) = self.group_of_panel(m) else {
             ui.add(
                 egui::Label::new(
                     RichText::new(
@@ -4323,87 +5215,112 @@ impl LavmfxApp {
             return;
         };
         let members = self.comp.group_members(gi);
+        let mixers = self.mixer_notes(self.comp.layergroups[gi].id);
+        let mixer = &mut self.mixer;
         let ids = &mut self.comp.ids;
+        // Transition: shown from the first layer, written to all of them.
+        let mut transition = members.first().map(|&l| self.comp.layers[l].transition.clone());
         let g = &mut self.comp.layergroups[gi];
         ui.horizontal(|ui| {
             ui.label(RichText::new("Name").weak());
             ui.text_edit_singleline(&mut g.name.value);
         });
-        widgets::dashboard_section(ui, &mut g.dashboard, ids, ("group", g.id), true);
-        section(ui, "Group", |ui| {
-            param_row(
-                ui,
-                "Master",
-                &mut g.master,
-                RowOpts {
-                    animate: true,
-                    hover: "Group master",
-                    ..Default::default()
-                },
-            );
-            param_row(
-                ui,
-                "Speed",
-                g.speed_mut(ids),
-                RowOpts {
-                    hover: "Playback speed of the group's clips",
-                    ..Default::default()
-                },
-            );
-            if view_cf {
-                choice_row(ui, "Crossfader", ("group-cf", gi), &mut g.crossfadergroup, |_| true);
-            }
-            bool_row(ui, "Bypass", &mut g.bypassed.value, "Hide all layers of the group");
-            bool_row(ui, "Solo", &mut g.solo.value, "Show only soloed layers/groups");
-            bool_row(ui, "Folded", &mut g.folded, "Hide the group's layers in the grid");
-        });
-        section(ui, "Video", |ui| {
-            if let Some(v) = &mut g.video {
+        // Drag or right-click a section's band to put it elsewhere (saved with the composition).
+        let show_dash = widgets::dashboards_shown(ui.ctx());
+        let mut srt = widgets::Sorted::begin(ui, "Group");
+        if show_dash {
+            srt.item(ui, "Dashboard", |ui| {
+                widgets::dashboard_section(ui, &mut g.dashboard, ids, ("group", g.id), true)
+            });
+        }
+        srt.item(ui, "Group", |ui| {
+            // A copy, as the section's rows need the rest of it.
+            let mut blend = g.blend_mode_mut(ids).cloned();
+            let (mut bypassed, mut solo, mut folded) = (g.bypassed.value, g.solo.value, g.folded);
+            let mut states = [
+                (&mut bypassed, "B", "Bypass: hide all layers of the group"),
+                (&mut solo, "S", "Solo: show only soloed layers / groups"),
+                (&mut folded, "F", "Folded: hide the group's layers in the grid"),
+            ];
+            let combo = blend.as_mut().map(|b| widgets::RowCombo {
+                name: "Blend Mode",
+                id: egui::Id::unique(("group-blend", gi)),
+                param: b,
+                ready: blend_ready,
+            });
+            widgets::section_with_states(ui, "Group", combo, &mut states, |ui| {
                 param_row(
                     ui,
-                    "Opacity",
-                    &mut v.opacity,
+                    "Master",
+                    &mut g.master,
                     RowOpts {
                         animate: true,
+                        hover: "Group master",
                         ..Default::default()
                     },
                 );
-            }
-            if let Some(b) = g.blend_mode_mut(ids) {
-                choice_row(ui, "Blend Mode", ("group-blend", gi), b, |m| shader_blend(m).is_some());
+                mixer.notes(ui, &mixers);
+                param_row(
+                    ui,
+                    "Speed",
+                    g.speed_mut(ids),
+                    RowOpts {
+                        hover: "Playback speed of the group's clips",
+                        ..Default::default()
+                    },
+                );
+                // The group's own video opacity: Master does the same job, so it
+                // only shows when a saved or remote-set value would dim the
+                // group unseen.
+                if let Some(o) = g.video.as_mut().map(|v| &mut v.opacity)
+                    && (o.value < o.max || moved_by_itself(o))
+                {
+                    param_row(ui, "Opacity", o, leftover_opacity());
+                }
+                if view_cf {
+                    choice_row(ui, "Crossfader", ("group-cf", gi), &mut g.crossfadergroup, |_| true);
+                }
+                if let Some(t) = &mut transition {
+                    param_row(
+                        ui,
+                        "Transition",
+                        &mut t.duration,
+                        RowOpts {
+                            wheel: Some(Wheel::Log { smallest: 0.05 }),
+                            hover: "Transition time of every layer in the group",
+                            combo: Some(widgets::RowCombo {
+                                name: "Fade Mode",
+                                id: egui::Id::unique(("group-trans", gi)),
+                                param: &mut t.blend_mode,
+                                ready: blend_ready,
+                            }),
+                            ..Default::default()
+                        },
+                    );
+                }
+            });
+            (g.bypassed.value, g.solo.value, g.folded) = (bypassed, solo, folded);
+            if let (Some(b), Some(to)) = (blend, g.blend_mode_mut(ids))
+                && *to != b
+            {
+                *to = b;
             }
         });
         if let Some(a) = g.audio.as_mut().filter(|_| view_audio) {
-            section(ui, "Audio", |ui| {
-                widgets::audio_rows(ui, a, true);
-                audio_fx_ui::audio_fx_rows(ui, a, ids, ("group", gi));
+            srt.item(ui, "Audio", |ui| {
+                section(ui, "Audio", |ui| {
+                    widgets::audio_rows(ui, a, true);
+                    audio_fx_ui::audio_fx_rows(ui, a, ids, ("group", gi));
+                })
             });
         }
-        // Transition: shown from the first layer, written to all of them.
-        if let Some(&first) = members.first() {
-            let mut t = self.comp.layers[first].transition.clone();
-            let before = t.clone();
-            section(ui, "Transition", |ui| {
-                param_row(
-                    ui,
-                    "Duration",
-                    &mut t.duration,
-                    RowOpts {
-                        wheel: Some(Wheel::Log { smallest: 0.05 }),
-                        hover: "Transition time of every layer in the group",
-                        ..Default::default()
-                    },
-                );
-                choice_row(ui, "Mode", ("group-trans", gi), &mut t.blend_mode, |m| {
-                    shader_blend(m).is_some()
-                });
-            });
-            if t != before {
-                for &l in &members {
-                    let lt = &mut self.comp.layers[l].transition;
-                    lt.duration.set(t.duration.value);
-                    lt.blend_mode.select_value(&t.blend_mode.value);
-                }
+        if let (Some(t), Some(&first)) = (transition, members.first())
+            && t != self.comp.layers[first].transition
+        {
+            for &l in &members {
+                let lt = &mut self.comp.layers[l].transition;
+                lt.duration.set(t.duration.value);
+                lt.blend_mode.select_value(&t.blend_mode.value);
             }
         }
         // Transport: direction / stop for the group's playing clips.
@@ -4414,32 +5331,34 @@ impl LavmfxApp {
             .collect();
         let mut dir = None;
         let mut stop = false;
-        section(ui, "Transport", |ui| {
-            ui.horizontal(|ui| {
-                ui.add_space(LABEL_W + 3.0);
-                let live = !playing.is_empty();
-                for (i, (icon, hover)) in [
-                    (TransportIcon::Back, "Play all backward"),
-                    (TransportIcon::Pause, "Pause all"),
-                    (TransportIcon::Forward, "Play all forward"),
-                ]
-                .into_iter()
-                .enumerate()
-                {
-                    let on = live && playing.iter().all(|&l| self.playing_direction(l) == Some(i as i32));
-                    if transport_icon(ui, icon, on).on_hover_text(hover).clicked() && live {
-                        dir = Some(i);
+        srt.item(ui, "Transport", |ui| {
+            section(ui, "Transport", |ui| {
+                ui.horizontal(|ui| {
+                    ui.add_space(widgets::SUB_INDENT);
+                    let live = !playing.is_empty();
+                    for (i, (icon, hover)) in [
+                        (TransportIcon::Back, "Play all backward"),
+                        (TransportIcon::Pause, "Pause all"),
+                        (TransportIcon::Forward, "Play all forward"),
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    {
+                        let on = live && playing.iter().all(|&l| self.playing_direction(l) == Some(i as i32));
+                        if transport_icon(ui, icon, on).on_hover_text(hover).clicked() && live {
+                            dir = Some(i);
+                        }
                     }
-                }
-                if ui
-                    .add_enabled(live, egui::Button::new("Stop"))
-                    .on_hover_text("Clear every layer of the group")
-                    .clicked()
-                {
-                    stop = true;
-                }
-                ui.label(RichText::new(format!("{} playing", playing.len())).weak().small());
-            });
+                    if ui
+                        .add_enabled(live, egui::Button::new("Stop"))
+                        .on_hover_text("Clear every layer of the group")
+                        .clicked()
+                    {
+                        stop = true;
+                    }
+                    ui.label(RichText::new(format!("{} playing", playing.len())).weak().small());
+                });
+            })
         });
         if let Some(d) = dir {
             for &l in &playing {
@@ -4451,137 +5370,199 @@ impl LavmfxApp {
                 self.stop_layer(l);
             }
         }
-        section(ui, "Layers", |ui| {
-            for &l in members.iter().rev() {
-                let name = self.comp.layers[l].name.value.clone();
+        srt.item(ui, "Layers", |ui| {
+            section(ui, "Layers", |ui| {
+                for &l in members.iter().rev() {
+                    let name = self.comp.layers[l].name.value.clone();
+                    if ui
+                        .selectable_label(false, name)
+                        .on_hover_text("Show layer settings")
+                        .clicked()
+                    {
+                        self.pick_layer(l);
+                        self.focus_tab = Some(dock::Tab::Layer);
+                    }
+                }
+            });
+            ui.horizontal(|ui| {
+                if ui.button("Rename…").clicked() {
+                    self.apply_grid(structure::GridAction::Rename(structure::RenameTarget::Group(gi)));
+                }
                 if ui
-                    .selectable_label(false, name)
-                    .on_hover_text("Show layer settings")
+                    .button("Ungroup")
+                    .on_hover_text("Dissolve the group; its layers stay")
                     .clicked()
                 {
-                    self.selected_layer = Some(l);
-                    self.focus_tab = Some(dock::Tab::Layer);
+                    self.apply_grid(structure::GridAction::RemoveGroup(gi));
                 }
-            }
+            });
         });
-        ui.horizontal(|ui| {
-            if ui.button("Rename…").clicked() {
-                self.apply_grid(structure::GridAction::Rename(structure::RenameTarget::Group(gi)));
-            }
-            if ui
-                .button("Ungroup")
-                .on_hover_text("Dissolve the group; its layers stay")
-                .clicked()
-            {
-                self.apply_grid(structure::GridAction::RemoveGroup(gi));
-            }
+        srt.item(ui, "Effects", |ui| {
+            effects_ui::effects_section(ui, &mut self.comp, FxTarget::Group(gi))
         });
-        effects_ui::effects_section(ui, &mut self.comp, FxTarget::Group(gi));
+        srt.end(ui);
     }
 
-    /// Settings of the selected layer.
-    fn layer_panel(&mut self, ui: &mut egui::Ui) {
+    /// Layer panel `m`: settings of its layer (pinned, or the selected one).
+    fn layer_panel(&mut self, ui: &mut egui::Ui, m: usize) {
         let view_cf = self.view.crossfader;
         let view_audio = self.view.audio_controls;
-        let Some(li) = self.selected_layer.filter(|&l| l < self.comp.layers.len()) else {
+        self.panel_pin_picker(ui, m, false);
+        let Some(li) = self.layer_of_panel(m) else {
             ui.add(egui::Label::new(RichText::new("Click a layer name to see its settings.").weak()).wrap());
             return;
         };
+        let deck = self.comp.active_deck();
+        let playing = self
+            .playing
+            .get(li)
+            .and_then(Option::as_ref)
+            .filter(|p| p.slot.deck == deck)
+            .map(|p| p.slot.col);
+        let mut launch = None;
+        let mixers = self.mixer_notes(self.comp.layers[li].id);
+        let mixer = &mut self.mixer;
         let ids = &mut self.comp.ids;
         let layer = &mut self.comp.layers[li];
         ui.horizontal(|ui| {
             ui.label(RichText::new("Name").weak());
             ui.text_edit_singleline(&mut layer.name.value);
         });
-        widgets::dashboard_section(ui, &mut layer.dashboard, ids, ("layer", layer.id), true);
-        section(ui, "Layer", |ui| {
-            param_row(
-                ui,
-                "Master",
-                &mut layer.master,
-                RowOpts {
-                    animate: true,
-                    ..Default::default()
-                },
-            );
-            if view_cf {
-                choice_row(ui, "Crossfader", ("layer-cf", li), &mut layer.crossfadergroup, |_| true);
+        // Drag or right-click a section's band to put it elsewhere (saved with the composition).
+        let show_dash = widgets::dashboards_shown(ui.ctx());
+        let mut srt = widgets::Sorted::begin(ui, "Layer");
+        if show_dash {
+            srt.item(ui, "Dashboard", |ui| {
+                widgets::dashboard_section(ui, &mut layer.dashboard, ids, ("layer", layer.id), true)
+            });
+        }
+        srt.item(ui, "Layer", |ui| {
+            // A copy, as the section's rows need the rest of it.
+            let mut blend = layer.blend_mode_mut(ids).cloned();
+            let (mut video, mut audio) = (!layer.video_off, !layer.audio_off);
+            let (mut bypassed, mut solo) = (layer.bypassed.value, layer.solo.value);
+            let mut ignore_column = layer.ignorecolumntrigger.value;
+            // I A V S B (A only with View › Audio controls).
+            let mut states = vec![(
+                &mut ignore_column,
+                "I",
+                "Ignore column: column launches skip this layer",
+            )];
+            if view_audio {
+                states.push((&mut audio, "A", "Audio: play this layer's audio"));
             }
-            bool_row(ui, "Bypass", &mut layer.bypassed.value, "Hide this layer");
-            bool_row(ui, "Solo", &mut layer.solo.value, "Show only soloed layers");
-            let mut v = !layer.video_off;
-            if bool_row(ui, "Video", &mut v, "Show this layer's video (V)") {
-                layer.video_off = !v;
-            }
-            let mut a = !layer.audio_off;
-            if view_audio && bool_row(ui, "Audio", &mut a, "Play this layer's audio (A)") {
-                layer.audio_off = !a;
-            }
-            bool_row(
-                ui,
-                "Ignore column",
-                &mut layer.ignorecolumntrigger.value,
-                "Column launches skip this layer",
-            );
-        });
-        section(ui, "Video", |ui| {
-            if let Some(v) = &mut layer.video {
+            states.extend([
+                (&mut video, "V", "Video: show this layer's video"),
+                (&mut solo, "S", "Solo: show only soloed layers"),
+                (&mut bypassed, "B", "Bypass: hide this layer"),
+            ]);
+            let combo = blend.as_mut().map(|b| widgets::RowCombo {
+                name: "Blend Mode",
+                id: egui::Id::unique(("layer-blend", li)),
+                param: b,
+                ready: blend_ready,
+            });
+            widgets::section_with_states(ui, "Layer", combo, &mut states, |ui| {
                 param_row(
                     ui,
-                    "Opacity",
-                    &mut v.track.opacity,
+                    "Master",
+                    &mut layer.master,
                     RowOpts {
                         animate: true,
                         ..Default::default()
                     },
                 );
-            }
-            if let Some(b) = layer.blend_mode_mut(ids) {
-                choice_row(ui, "Blend Mode", ("layer-blend", li), b, |m| shader_blend(m).is_some());
+                mixer.notes(ui, &mixers);
+                let n = lavmfx_core::control::clip_slots(layer);
+                if n > 0 {
+                    let cells: Vec<_> = layer.clips[..n]
+                        .iter()
+                        .enumerate()
+                        .map(|(i, c)| widgets::SlotCell {
+                            name: &c.name.value,
+                            empty: c.is_empty(),
+                            on: playing == Some(i),
+                        })
+                        .collect();
+                    launch = widgets::slot_strip(
+                        ui,
+                        "Clips",
+                        &cells,
+                        "Click: play it. Drop a signal here, or map a fader (shortcut learn), to sweep over this \
+                         layer's clips",
+                        LearnTarget::Address(format!("/composition/layers/{}/clip", li + 1)),
+                    );
+                }
+                // Video opacity: the V fader in the grid.
+                if let Some(o) = layer.video.as_mut().map(|v| &mut v.track.opacity) {
+                    param_row(
+                        ui,
+                        "Opacity",
+                        o,
+                        RowOpts {
+                            animate: true,
+                            hover: "Video opacity, on top of Master: the V fader in the grid",
+                            ..Default::default()
+                        },
+                    );
+                }
+                if view_cf {
+                    choice_row(ui, "Crossfader", ("layer-cf", li), &mut layer.crossfadergroup, |_| true);
+                }
+                param_row(
+                    ui,
+                    "Transition",
+                    &mut layer.transition.duration,
+                    RowOpts {
+                        wheel: Some(Wheel::Log { smallest: 0.05 }),
+                        hover: "Fade time when a new clip starts or the layer is cleared (0 = cut)",
+                        combo: Some(widgets::RowCombo {
+                            name: "Fade Mode",
+                            id: egui::Id::unique(("layer-trans", li)),
+                            param: &mut layer.transition.blend_mode,
+                            ready: blend_ready,
+                        }),
+                        ..Default::default()
+                    },
+                );
+            });
+            (layer.video_off, layer.audio_off) = (!video, !audio);
+            (layer.bypassed.value, layer.solo.value) = (bypassed, solo);
+            layer.ignorecolumntrigger.value = ignore_column;
+            if let (Some(b), Some(to)) = (blend, layer.blend_mode_mut(ids))
+                && *to != b
+            {
+                *to = b;
             }
         });
         if let Some(a) = layer.audio.as_mut().filter(|_| view_audio) {
-            section(ui, "Audio", |ui| {
-                widgets::audio_rows(ui, a, true);
-                audio_fx_ui::audio_fx_rows(ui, a, ids, ("layer", li));
+            srt.item(ui, "Audio", |ui| {
+                section(ui, "Audio", |ui| {
+                    widgets::audio_rows(ui, a, true);
+                    audio_fx_ui::audio_fx_rows(ui, a, ids, ("layer", li));
+                })
             });
         }
-        section(ui, "Transition", |ui| {
-            param_row(
-                ui,
-                "Duration",
-                &mut layer.transition.duration,
-                RowOpts {
-                    wheel: Some(Wheel::Log { smallest: 0.05 }),
-                    hover: "Fade time when a new clip starts or the layer is cleared (0 = cut)",
-                    ..Default::default()
-                },
-            );
-            choice_row(ui, "Mode", ("layer-trans", li), &mut layer.transition.blend_mode, |m| {
-                shader_blend(m).is_some()
-            });
+        srt.item(ui, "Autopilot", |ui| {
+            section(ui, "Autopilot", |ui| {
+                widgets::autopilot_buttons(ui, layer, ids);
+                ui.label(
+                    RichText::new("Moves on when a clip has played its Loops (Clip panel › Autopilot).")
+                        .weak()
+                        .small(),
+                );
+            })
         });
-        section(ui, "Autopilot", |ui| {
-            widgets::autopilot_buttons(ui, layer, ids);
-            let mut on_beat = layer.autopilot_on_beat();
-            widgets::toggle(
-                ui,
-                &mut on_beat,
-                "On beat",
-                "Change on the next beat detected on the External FFT input instead of the next bar \
-                 (without a beat within a bar it changes anyway)",
-            );
-            if on_beat != layer.autopilot_on_beat() {
-                layer.set_autopilot_on_beat(ids, on_beat);
-            }
-            ui.label(
-                RichText::new("Moves on when a clip has played its Loops (Clip panel › Autopilot).")
-                    .weak()
-                    .small(),
-            );
+        srt.item(ui, "Transform", |ui| {
+            effects_ui::transform_block(ui, &mut self.comp, FxTarget::Layer(li))
         });
-        effects_ui::transform_block(ui, &mut self.comp, FxTarget::Layer(li));
-        effects_ui::effects_section(ui, &mut self.comp, FxTarget::Layer(li));
+        srt.item(ui, "Effects", |ui| {
+            effects_ui::effects_section(ui, &mut self.comp, FxTarget::Layer(li))
+        });
+        srt.end(ui);
+        if let Some(ci) = launch {
+            self.trigger(li, ci);
+        }
     }
 
     fn preview(&mut self, ui: &mut egui::Ui) {
@@ -4641,6 +5622,11 @@ impl LavmfxApp {
             return;
         }
         let (files, ..) = self.pending_drop.take().unwrap();
+        // Dropped on a Media Bin: the files join its page.
+        if moved && let Some(t) = pos.and_then(|p| self.bin_drops.at(p)) {
+            self.files_to_bin(&files, t);
+            return;
+        }
         // Dropped on a timeline track: the files go there one after another.
         let frame = ctx.cumulative_frame_nr();
         if moved && let Some((track, mut t)) = pos.and_then(|p| self.tl_view.drop_at(p, frame)) {
@@ -4698,11 +5684,7 @@ impl LavmfxApp {
         else {
             return false;
         };
-        let add: Vec<String> = files
-            .iter()
-            .filter(|f| lavmfx_media::is_media_file(f))
-            .map(|f| f.to_string_lossy().into_owned())
-            .collect();
+        let add = media_paths(files);
         self.status = format!("Added {} file(s) to the stack", add.len());
         list.extend(add);
         true
@@ -4737,19 +5719,39 @@ impl LavmfxApp {
     }
 
     /// Clip panel › Stack: the files in play order (move, remove, add more)
-    /// and the order / image length params.
-    fn stack_section(&mut self, ui: &mut egui::Ui, li: usize, ci: usize, live: bool) {
+    /// and the order / image length params. × in the band turns the stack back
+    /// into an ordinary clip; true when that clip is on screen.
+    fn stack_section(&mut self, ui: &mut egui::Ui, li: usize, ci: usize, live: bool) -> bool {
         let clip_id = self.comp.layers[li].clips[ci].id;
         let Some(files) = self.comp.layers[li].clips[ci].stack_files().map(<[String]>::to_vec) else {
-            return;
+            return false;
         };
         let playing = self
             .clip_target(li, live)
             .filter(|p| p.slot.clip == clip_id)
             .and_then(|pb| pb.folder_file());
         let sec = widgets::section_header(ui, ("stack-section", clip_id), "Stack", true, true);
+        {
+            let ui = &mut widgets::band_right(ui, sec.header, 30.0);
+            let cell = vec2(24.0, sec.header.height() - 2.0);
+            let keep = playing
+                .clone()
+                .filter(|p| files.iter().any(|f| p.as_os_str() == f.as_str()))
+                .or_else(|| files.first().map(PathBuf::from));
+            let hover = match &keep {
+                Some(p) => format!("Remove the stack: an ordinary clip again, playing {}", file_name(p)),
+                None => "Remove the stack: add a file first, or clear the clip".into(),
+            };
+            if widgets::icon_button(ui, widgets::Icon::Close, false, cell, keep.is_some())
+                .on_hover_text(hover)
+                .clicked()
+                && let Some(path) = keep
+            {
+                return self.unstack(li, ci, &path) && live;
+            }
+        }
         if !sec.open {
-            return;
+            return false;
         }
         if files.len() > 1 {
             ui.horizontal(|ui| {
@@ -4830,6 +5832,34 @@ impl LavmfxApp {
         if files.is_empty() {
             ui.label(RichText::new("Empty: add videos or images.").small().weak());
         }
+        false
+    }
+
+    /// Turn the stack at (li, ci) into an ordinary clip playing `path`; false
+    /// (and the stack stays) when the file can't be opened.
+    fn unstack(&mut self, li: usize, ci: usize, path: &Path) -> bool {
+        let info = match probe_media(path) {
+            Ok(i) => i,
+            Err(e) => {
+                self.status = e;
+                return false;
+            }
+        };
+        let stem = path
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let bpm = self.clock.bpm;
+        let (clip, ids) = (&mut self.comp.layers[li].clips[ci], &mut self.comp.ids);
+        if !clip.unstack(ids, &stem, playback::file_info(&info)) {
+            return false;
+        }
+        self.prefs.apply_clip_defaults(clip, ids, bpm);
+        if info.is_still {
+            clip.set_still_transport(ids, bpm);
+        }
+        self.status = format!("Stack removed: the clip plays {}", file_name(path));
+        true
     }
 
     /// The Add files… dialog of a stack answered: append to that clip.
@@ -4839,14 +5869,16 @@ impl LavmfxApp {
             Ok(files) => {
                 let id = *id;
                 self.stack_picker = None;
-                let at = self
-                    .comp
-                    .layers
-                    .iter()
-                    .enumerate()
-                    .find_map(|(li, l)| l.clips.iter().position(|c| c.id == id).map(|ci| (li, ci)));
-                if let Some((li, ci)) = at {
-                    self.add_to_stack(li, ci, &files);
+                // A grid clip, or a Media Bin's and the copy it plays as.
+                let add = media_paths(&files);
+                self.status = format!("Added {} file(s) to the stack", add.len());
+                let playing = self.comp.timeline.staged.iter_mut().find(|c| c.id == id);
+                if let Some(list) = playing.and_then(|c| c.stack_files_mut()) {
+                    list.extend(add.iter().cloned());
+                }
+                let clip = self.comp.all_clips_mut().find(|c| c.id == id);
+                if let Some(list) = clip.and_then(|c| c.stack_files_mut()) {
+                    list.extend(add);
                 }
             }
             Err(mpsc::TryRecvError::Empty) => {}
@@ -4957,7 +5989,15 @@ impl LavmfxApp {
         }
         self.clipboard_shortcuts(ctx);
         self.structure_shortcuts(ctx);
-        if !self.selection.is_empty() && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Delete)) {
+        // Arrows, Enter and Alt+Enter move in / play / preview a Media Bin's
+        // clips when clips were selected there last.
+        self.bin_key_nav(ctx);
+        // Delete acts where clips were selected last: a Media Bin, else the grid.
+        if let Some((bin, ids)) = self.bin_keys.clone() {
+            if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Delete)) {
+                self.remove_bin_clips(bin, &ids);
+            }
+        } else if !self.selection.is_empty() && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Delete)) {
             self.eject_selection();
         }
         let redo = ctx.input_mut(|i| {
@@ -5028,15 +6068,21 @@ impl eframe::App for LavmfxApp {
             && self.selected_layer.is_none()
         {
             self.selected_layer = Some(l);
+            self.focus_tab = Some(dock::Tab::Layer);
         }
         prof::frame();
         // The composition's saved view: shown once after opening, then kept current.
         if std::mem::take(&mut self.restore_view) {
             self.apply_view_state(&ctx);
+            self.take_layout_pins();
         } else {
             let folds = widgets::saved_folds(&ctx);
             if folds != self.comp.view_state.folds {
                 self.comp.view_state.folds = folds;
+            }
+            let orders = widgets::saved_orders(&ctx);
+            if orders != self.comp.view_state.orders {
+                self.comp.view_state.orders = orders;
             }
         }
         widgets::guard_wheel(&ctx);
@@ -5062,7 +6108,12 @@ impl eframe::App for LavmfxApp {
         if self.prefs_win.open {
             self.prefs_win.audio.status = self.audio.status();
             self.prefs_win.audio.out_status = self.audio.out_status();
-            self.prefs_win.audio.spectrum = self.audio.external();
+            self.prefs_win.audio.spectrum = self.fft_external;
+            let n = self.audio.external_channels().min(self.fft_channels.len());
+            self.prefs_win.audio.channels = self.fft_channels[..if n > 1 { n } else { 0 }].to_vec();
+            if std::mem::take(&mut self.prefs_win.audio.tune) {
+                self.show_external_fft();
+            }
         }
         if prefs::ffgl_rescan_wanted(false) {
             let _ = self.ffgl.reload(&self.prefs.folders.ffgl_plugins);
@@ -5119,13 +6170,21 @@ impl eframe::App for LavmfxApp {
         if !self.show_rendering() {
             self.tick_link();
         }
-        prof::mark("link");
         self.tick_smpte();
         prof::mark("midi/link/smpte");
         self.tick_timeline();
+        self.tick_timecode_out();
+        self.tick_midi_clock();
+        if !self.prefs.ableton_link && !self.follows_midi_clock() {
+            // Our own beat again: nudges against another clock are forgotten.
+            self.clock.unfollow();
+        }
+        prof::mark("timecode out/midi clock");
         prof::mark("timeline");
         self.tick_launches();
+        self.tick_bins();
         self.poll_openings();
+        self.tick_mixers();
         prof::mark("launches/openings");
         self.sync_resolution();
         // Parameter drive (P menu) before playback, so animated speeds apply this frame.
@@ -5140,25 +6199,63 @@ impl eframe::App for LavmfxApp {
         if std::mem::take(&mut self.prefs_win.audio.retry) {
             self.audio.retry();
         }
-        // Global FFT threshold first; each drive's own Thresh comes after.
+        // Global FFT threshold first; each drive's own comes after.
         let thr = self.prefs.audio.fft_threshold;
+        self.fft_external = self.audio.external();
+        self.fft_channels = std::array::from_fn(|ch| self.audio.external_channel(ch));
+        let fft_composition = self.audio.composition();
+        let fft_layers = self.audio.layers(self.comp.layers.len());
         widgets::set_fft_channels(self.audio.external_channels());
         self.tick_beat();
         let gate = |s: &lavmfx_core::fft::Spectrum| lavmfx_core::fft::gate_spectrum(s, thr);
+        // Signals first: parameters read this frame's outputs.
+        self.fired = lavmfx_core::trigger::take();
+        if std::mem::take(&mut self.resync_signals) {
+            self.comp.signals.restart_all(self.clock.beats());
+        }
+        self.sync_layer_toggles();
+        let external = gate(&self.fft_external);
+        let tracks = self.comp.fft_tracks.get_or_insert_default();
+        self.fft_levels.step(tracks, &external, self.last_wall_dt);
+        self.comp.signals.set_fft(tracks, &self.fft_levels);
+        self.signal_frame = self.comp.signals.step(&lavmfx_core::signal::SignalCtx {
+            dt: self.last_dt,
+            wall_dt: Some(self.last_wall_dt),
+            beats: self.clock.beats(),
+            tempo: self.comp.tempo_controller.tempo.value,
+            fired: &self.fired,
+            held: &lavmfx_core::trigger::held(),
+            params: &self.tapped,
+        });
+        self.tick_signal_links();
+        let mut wanted = self.comp.signals.param_sources();
+        wanted.extend(self.sent_params());
+        let taps = lavmfx_core::signal::Taps::new(wanted);
+        let followers = lavmfx_core::fft::Followers::default();
         self.comp.drive(&lavmfx_core::drive::DriveFrame {
             dt: self.last_dt,
+            wall_dt: Some(self.last_wall_dt),
             beats: self.clock.beats(),
             transitions,
-            external: gate(&self.audio.external()),
-            external_channels: std::array::from_fn(|ch| gate(&self.audio.external_channel(ch))),
-            composition: gate(&self.audio.composition()),
-            layers: self.audio.layers(self.comp.layers.len()).iter().map(gate).collect(),
+            external,
+            external_channels: self.fft_channels.map(|s| gate(&s)),
+            fft_followers: Some(&followers),
+            composition: gate(&fft_composition),
+            layers: fft_layers.iter().map(gate).collect(),
             beat: self.beat_now,
+            signals: Some(&self.signal_frame),
+            taps: Some(&taps),
+            staged_layers: self.staged_layers(),
         });
+        self.fft_followers = followers.into_list();
+        self.tapped = taps.into_values();
         prof::mark("drive");
+        self.tick_senders();
+        prof::mark("senders");
         self.tick_playback();
         self.tick_cue_seek();
         self.tick_autopilot();
+        self.follow_active_clip();
         prof::mark("playback");
         self.tick_audio();
         self.tick_preview(self.last_dt);
@@ -5185,6 +6282,8 @@ impl eframe::App for LavmfxApp {
         {
             extra.push(r);
         }
+        // Preview monitors showing a layer or a group.
+        extra.extend(self.preview_routes());
         self.compositor.set_extra_routes(extra);
         prof::mark("routes");
         let mut fx = self.fx_frame();
@@ -5231,6 +6330,7 @@ impl eframe::App for LavmfxApp {
         );
 
         prof::mark("render");
+        widgets::show_dashboards(ui.ctx(), self.view.dashboards);
         Panel::top("menu").show(ui, |ui| self.menu_bar(ui));
         if self.view.toolbar {
             Panel::top("toolbar").show(ui, |ui| self.toolbar(ui));
@@ -5245,7 +6345,20 @@ impl eframe::App for LavmfxApp {
         self.grid_view = egui::Rect::NOTHING; // set again if the grid is drawn
         self.preview_fx_keep = false;
         prof::mark("menu/toolbar/status");
+        self.math_request(&ctx);
+        self.publish_signals(&ctx);
+        self.publish_takeover(&ctx);
+        self.bin_drops.new_frame();
+        self.tick_surfaces(ui.ctx());
+        self.tick_osc_query();
         egui::CentralPanel::no_frame().show(ui, |ui| dock::show(self, ui));
+        self.apply_nudge();
+        self.signal_drop(&ctx);
+        self.loop_parameter_request(&ctx);
+        self.calc_request(&ctx);
+        self.send_request(&ctx);
+        self.signal_link_edits(&ctx);
+        self.colour_seq_request(&ctx);
         prof::mark("dock panels");
         // A click anywhere but the auditioned browser item / the FX toggle
         // switches the Preview Monitor effect off.
@@ -5253,6 +6366,7 @@ impl eframe::App for LavmfxApp {
             self.preview_fx_on = false;
         }
         self.effect_drop_on_grid(&ctx);
+        self.bin_drag_release(&ctx);
         self.layout_dialog(&ctx);
         self.rename_dialog(&ctx);
         self.import_report_dialog(&ctx);
@@ -5430,14 +6544,16 @@ fn group_band(
                         ui.close();
                     }
                 });
-                toggle(ui, &mut g.bypassed.value, "B", "Bypass group");
-                toggle(ui, &mut g.solo.value, "S", "Solo group");
+                for (p, label, hover) in [(&mut g.bypassed, "B", "Bypass group"), (&mut g.solo, "S", "Solo group")] {
+                    let r = widgets::toggle_box(ui, &mut p.value, label, hover, vec2(0.0, 0.0));
+                    signals_ui::button_target(ui, &r, LearnTarget::Param(p.id));
+                }
                 ui.spacing_mut().slider_width = ui.available_width() - 4.0;
                 let mut v = g.master.value;
                 let r = wheel_slider(ui, &mut v, 0.0..=1.0, Wheel::Linear, false)
                     .on_hover_text("Group master (double-click: 100 %)");
                 g.master.set(if r.double_clicked() { 1.0 } else { v });
-                widgets::reset_on_right_click(&r, &mut g.master, Some(1.0));
+                signals_ui::fader_target(ui, &r, &mut g.master, Some(1.0));
             });
         })
         .response
@@ -5492,20 +6608,17 @@ fn layer_header(
                 ui.spacing_mut().item_spacing = vec2(2.0, 2.0);
                 let x = widgets::icon_button(ui, widgets::Icon::Close, false, vec2(30.0, 44.0), playing)
                     .on_hover_text("Clear layer (stop its clip)");
-                learn_target(
-                    ui,
-                    x.rect,
-                    LearnTarget::Address(format!("/composition/layers/{}/clear", li + 1)),
-                );
+                let target = LearnTarget::Address(format!("/composition/layers/{}/clear", li + 1));
+                signals_ui::button_target(ui, &x, target);
                 out.clear = x.clicked();
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing = vec2(2.0, 2.0);
                     ui.horizontal(|ui| {
                         let sq = vec2(34.0, 22.0);
                         let b = widgets::toggle_box(ui, &mut layer.bypassed.value, "B", "Bypass layer", sq);
-                        learn_target(ui, b.rect, LearnTarget::Param(layer.bypassed.id));
+                        signals_ui::button_target(ui, &b, LearnTarget::Param(layer.bypassed.id));
                         let s = widgets::toggle_box(ui, &mut layer.solo.value, "S", "Solo layer", sq);
-                        learn_target(ui, s.rect, LearnTarget::Param(layer.solo.id));
+                        signals_ui::button_target(ui, &s, LearnTarget::Param(layer.solo.id));
                         if !view.crossfader {
                             // Hidden (View › Crossfader): keep its space so B / S don't grow.
                             ui.allocate_space(vec2(ui.available_width(), 22.0));
@@ -5515,13 +6628,14 @@ fn layer_header(
                         let mut ab = g.index > 0;
                         let label = ["A/B", "A", "B"].get(g.index as usize).copied().unwrap_or("A/B");
                         let before = ab;
-                        widgets::toggle_box(
+                        let r = widgets::toggle_box(
                             ui,
                             &mut ab,
                             label,
                             "Crossfader side (click: none → A → B)",
                             vec2(ui.available_width(), 22.0),
                         );
+                        signals_ui::button_target(ui, &r, LearnTarget::Param(g.id));
                         if ab != before {
                             // Any click cycles none → A → B.
                             g.select((g.index as usize + 1) % 3);
@@ -5530,9 +6644,12 @@ fn layer_header(
                     ui.spacing_mut().interact_size.y = 20.0;
                     ui.spacing_mut().combo_width = ui.available_width();
                     if let Some(b) = layer.blend_mode_mut(ids) {
-                        choice_combo_with(ui, ("hdr-blend", li), "Layer blend mode", b, |m| {
-                            shader_blend(m).is_some()
+                        let r = ui.scope(|ui| {
+                            choice_combo_with(ui, ("hdr-blend", li), "Layer blend mode", b, |m| {
+                                shader_blend(m).is_some()
+                            });
                         });
+                        learn_target(ui, r.response.rect, LearnTarget::Param(b.id));
                     }
                 });
             });
@@ -5555,14 +6672,14 @@ fn layer_header(
                         }
                     }
                     ui.add_space(4.0);
-                    for (fwd, icon, hover) in [
-                        (false, widgets::Icon::PrevClip, "Previous clip (←)"),
-                        (true, widgets::Icon::NextClip, "Next clip (→)"),
+                    for (fwd, icon, hover, a) in [
+                        (false, widgets::Icon::PrevClip, "Previous clip (←)", "connectprevclip"),
+                        (true, widgets::Icon::NextClip, "Next clip (→)", "connectnextclip"),
                     ] {
-                        if widgets::icon_button(ui, icon, false, vec2(18.0, 16.0), true)
-                            .on_hover_text(hover)
-                            .clicked()
-                        {
+                        let r = widgets::icon_button(ui, icon, false, vec2(18.0, 16.0), true).on_hover_text(hover);
+                        let target = LearnTarget::Address(format!("/composition/layers/{}/{a}", li + 1));
+                        signals_ui::button_target(ui, &r, target);
+                        if widgets::pressed(ui, &r) {
                             out.skip = Some(fwd);
                         }
                     }
@@ -5581,14 +6698,12 @@ fn layer_header(
                 .add_sized([LAYER_HEADER_W, NAME_H], name)
                 .on_hover_text("Click: layer settings · drag: reorder · right-click: layer menu");
             let r = r.interact(egui::Sense::drag());
-            learn_target(
-                ui,
-                r.rect,
-                LearnTarget::Address(format!("/composition/layers/{}/select", li + 1)),
-            );
+            let target = LearnTarget::Address(format!("/composition/layers/{}/select", li + 1));
+            learn_target(ui, r.rect, target.clone());
             out.select = r.clicked() || r.secondary_clicked();
             out.drag = r.drag_started();
             r.context_menu(|ui| {
+                signals_ui::unlink_items(ui, &target);
                 out.menu = structure::layer_menu(ui, Some(li), menu_ctx);
             });
         },
@@ -5615,7 +6730,7 @@ fn layer_header(
             if r.changed() {
                 d.set(secs);
             }
-            widgets::reset_on_right_click(&r, d, None);
+            signals_ui::fader_target(ui, &r, d, None);
             let t = if d.value <= 0.0 {
                 "cut".to_owned()
             } else {
@@ -5649,9 +6764,10 @@ fn layer_header(
 
 /// Fader column: with View › Audio controls three faders
 /// **M** (master), **A** (volume, pink) and **V** (opacity, green), the letter
-/// on each knob; a click on the A / V knob switches the layer's audio / video
-/// off (grey knob) and on. Without audio controls: one **V** (video opacity)
-/// fader as wide as the column (it used to be the master: imported layers
+/// at each rail's foot; a click opens the value box, like every slider (the
+/// layer's Video / Audio switches are in the Layer panel; off draws the fader
+/// grey). Without audio controls: one **V** (video opacity)
+/// fader as wide as the column, next to **M** while something moves the master (it used to be the master: imported layers
 /// with opacity 0 couldn't be brought up from the header).
 fn layer_faders(ui: &mut egui::Ui, layer: &mut lavmfx_core::Layer, audio_controls: bool) {
     let pal = theme::cur();
@@ -5665,40 +6781,46 @@ fn layer_faders(ui: &mut egui::Ui, layer: &mut lavmfx_core::Layer, audio_control
             let fader_w = FADER_W;
             let master = |ui: &mut egui::Ui, layer: &mut lavmfx_core::Layer, w: f32, label: &str, color| {
                 let mut v = layer.master.value;
-                let id = layer.master.id;
                 let r = widgets::cap_fader(ui, &mut v, 0.0..=1.0, vec2(w, h), label, color).on_hover_text(format!(
                     "Layer master {:.0} % (double-click: 100 %)",
                     layer.master.value * 100.0
                 ));
                 layer.master.set(if r.double_clicked() { 1.0 } else { v });
-                widgets::reset_on_right_click(&r, &mut layer.master, Some(1.0));
-                learn_target(ui, r.rect, LearnTarget::Param(id));
+                signals_ui::fader_target(ui, &r, &mut layer.master, Some(1.0));
+                takeover::mark(ui, r.rect, layer.master.id, true, |t| t);
             };
-            let opacity = |ui: &mut egui::Ui, layer: &mut lavmfx_core::Layer, w: f32| {
-                let v_col = if layer.video_off { pal.button } else { pal.accent };
-                let Some(o) = layer.video.as_mut().map(|v| &mut v.track.opacity) else {
-                    ui.add_space(w);
-                    return;
-                };
-                let mut v = o.value;
-                let r = widgets::cap_fader(ui, &mut v, o.min..=o.max, vec2(w, h), "V", v_col).on_hover_text(format!(
-                    "Layer opacity {:.0} % · click: video on/off · double-click: 100 % · right-click: 50 %",
-                    o.value * 100.0
+            let opacity =
+                |ui: &mut egui::Ui, layer: &mut lavmfx_core::Layer, w: f32| {
+                    let v_col = if layer.video_off { pal.button } else { pal.accent };
+                    let Some(o) = layer.video.as_mut().map(|v| &mut v.track.opacity) else {
+                        ui.add_space(w);
+                        return;
+                    };
+                    let mut v = o.value;
+                    let r = widgets::cap_fader(ui, &mut v, o.min..=o.max, vec2(w, h), "V", v_col).on_hover_text(format!(
+                    "Layer video opacity {:.0} %{} · click: type a value · double-click: 100 % · right-click: 50 %",
+                    o.value * 100.0,
+                    if layer.video_off { " · video off (Layer panel › V)" } else { "" }
                 ));
-                o.set(if r.double_clicked() { o.max } else { v });
-                // Right-click: half way, a quick blend level (double-click is full).
-                let half = o.min + (o.max - o.min) * 0.5;
-                widgets::reset_on_right_click(&r, o, Some(half));
-                learn_target(ui, r.rect, LearnTarget::Param(o.id));
-                if r.clicked() {
-                    layer.video_off = !layer.video_off;
-                }
-            };
+                    o.set(if r.double_clicked() { o.max } else { v });
+                    // Right-click: half way, a quick blend level (double-click is full).
+                    let half = o.min + (o.max - o.min) * 0.5;
+                    signals_ui::fader_target(ui, &r, o, Some(half));
+                    takeover::mark(ui, r.rect, o.id, true, |t| t);
+                };
             if !audio_controls {
-                opacity(ui, layer, AV_W);
+                if moved_by_itself(&layer.master) {
+                    // A signal or an animation moves the master: show it, or
+                    // the layer would dim with nothing in the grid saying why.
+                    let w = (AV_W - 2.0) * 0.5;
+                    master(ui, layer, w, "M", pal.text);
+                    opacity(ui, layer, w);
+                } else {
+                    opacity(ui, layer, AV_W);
+                }
                 return;
             }
-            master(ui, layer, fader_w, "M", pal.button);
+            master(ui, layer, fader_w, "M", pal.text);
             // A: volume (dB); knob position = √(amplitude / max), 0 dB a bit below the middle.
             let a_col = if layer.audio_off { pal.button } else { pal.audio };
             if let Some(a) = layer.audio.as_mut() {
@@ -5710,10 +6832,23 @@ fn layer_faders(ui: &mut egui::Ui, layer: &mut lavmfx_core::Layer, audio_control
                     (10f64.powf(vol.value / 20.0) / amp_max).sqrt()
                 };
                 let r = widgets::cap_fader(ui, &mut t, 0.0..=1.0, vec2(fader_w, h), "A", a_col).on_hover_text(format!(
-                    "Layer volume {:.1} dB · click: audio on/off · double-click: 0 dB",
-                    vol.value
+                    "Layer volume {:.1} dB{} · click: type a value · double-click: 0 dB",
+                    vol.value,
+                    if layer.audio_off {
+                        " · audio off (Layer panel › A)"
+                    } else {
+                        ""
+                    }
                 ));
-                widgets::reset_on_right_click(&r, vol, Some(0.0));
+                signals_ui::fader_target(ui, &r, vol, Some(0.0));
+                takeover::mark(ui, r.rect, vol.id, true, |t| {
+                    let db = vol.min + t * (vol.max - vol.min);
+                    if t <= 0.0 {
+                        0.0
+                    } else {
+                        (10f64.powf(db / 20.0) / amp_max).sqrt()
+                    }
+                });
                 if r.double_clicked() {
                     vol.set(0.0);
                 } else if r.changed() {
@@ -5724,10 +6859,6 @@ fn layer_faders(ui: &mut egui::Ui, layer: &mut lavmfx_core::Layer, audio_control
                     };
                     vol.set(db.clamp(vol.min, vol.max));
                 }
-                if r.clicked() {
-                    layer.audio_off = !layer.audio_off;
-                }
-                learn_target(ui, r.rect, LearnTarget::Param(vol.id));
             } else {
                 ui.add_space(fader_w);
             }
@@ -5861,6 +6992,7 @@ fn clip_banner(ui: &mut egui::Ui, name: &mut String, thumb: Option<egui::Texture
     child.add(
         egui::TextEdit::singleline(name)
             .desired_width((w * 0.45).min(220.0))
+            .text_color(theme::cur().overlay_text)
             .background_color(theme::cur().overlay),
     );
     child.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -6129,14 +7261,9 @@ fn smpte_offset_row(
     use lavmfx_core::timecode::Timecode;
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 3.0;
-        ui.allocate_ui_with_layout(
-            vec2(LABEL_W, 18.0),
-            egui::Layout::right_to_left(egui::Align::Center),
-            |ui| {
-                ui.set_width(LABEL_W);
-                ui.add(egui::Label::new("Offset").selectable(false));
-            },
-        );
+        widgets::label_cell(ui, |ui| {
+            ui.add(egui::Label::new("Offset").selectable(false));
+        });
         let mut v = off.value;
         let r = ui
             .add_sized(
@@ -6175,26 +7302,27 @@ fn smpte_offset_row(
     });
 }
 
-fn duration_row(ui: &mut egui::Ui, file_dur: f64, duration: &mut lavmfx_core::RangeParam) {
+/// How long one pass takes at speed 1. A video or sound has its file's
+/// length and is timed with Speed: the row only shows when it was given
+/// another one (older saves, REST), with a button back.
+fn duration_row(ui: &mut egui::Ui, file_dur: f64, duration: &mut lavmfx_core::RangeParam, timed_file: bool) {
     if file_dur <= 0.0 {
         return;
     }
     if duration.value <= 0.0 {
         duration.set(file_dur);
     }
+    if timed_file && (duration.value - file_dur).abs() < 1e-3 {
+        return;
+    }
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 3.0;
-        ui.allocate_ui_with_layout(
-            vec2(LABEL_W, 18.0),
-            egui::Layout::right_to_left(egui::Align::Center),
-            |ui| {
-                ui.set_width(LABEL_W);
-                ui.add(egui::Label::new("Duration").selectable(false))
-                    .on_hover_text("Time one pass takes at speed 1 (double-click: the file's length)")
-                    .double_clicked()
-                    .then(|| duration.set(file_dur));
-            },
-        );
+        widgets::label_cell(ui, |ui| {
+            ui.add(egui::Label::new("Duration").selectable(false))
+                .on_hover_text("Time one pass takes at speed 1 (double-click: the file's length)")
+                .double_clicked()
+                .then(|| duration.set(file_dur));
+        });
         let cur = duration.value;
         let mut d = cur;
         ui.add_sized(
@@ -6224,6 +7352,14 @@ fn duration_row(ui: &mut egui::Ui, file_dur: f64, duration: &mut lavmfx_core::Ra
         }
         if btn(ui, "*2", "Double the duration (plays half as fast)") {
             d = cur * 2.0;
+        }
+        if timed_file
+            && ui
+                .add(egui::Button::new(RichText::new("File length").small()))
+                .on_hover_text("Back to the file's own length")
+                .clicked()
+        {
+            d = file_dur;
         }
         if (d - cur).abs() > 1e-9 && d > 0.0 {
             duration.set(d.max(0.001));
@@ -6312,15 +7448,7 @@ fn clip_slot(
         && let Some(src) = clip.source()
     {
         // Source / effect clip: a badge instead of a thumbnail.
-        let label = match src {
-            lavmfx_core::sources::ClipSource::Effect => "FX",
-            lavmfx_core::sources::ClipSource::Generator(_) => "SOURCE",
-            lavmfx_core::sources::ClipSource::Ndi(_) => "NDI",
-            lavmfx_core::sources::ClipSource::Share(_) => lavmfx_media::share::backend(),
-            lavmfx_core::sources::ClipSource::Capture(_) => "CAMERA",
-            lavmfx_core::sources::ClipSource::Folder(_) => "FOLDER",
-            lavmfx_core::sources::ClipSource::Stack(_) => "STACK",
-        };
+        let label = bin_ui::source_badge(src);
         p.text(
             pick_rect.center(),
             egui::Align2::CENTER_CENTER,
@@ -6503,14 +7631,9 @@ fn beats_rows(ui: &mut egui::Ui, f: SyncFields<'_>, file_s: f64, bpm: f64, clip_
     } else {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 3.0;
-            ui.allocate_ui_with_layout(
-                vec2(LABEL_W, 18.0),
-                egui::Layout::right_to_left(egui::Align::Center),
-                |ui| {
-                    ui.set_width(LABEL_W);
-                    ui.add(egui::Label::new("Beats").selectable(false));
-                },
-            );
+            widgets::label_cell(ui, |ui| {
+                ui.add(egui::Label::new("Beats").selectable(false));
+            });
             let b = &mut *f.beats;
             let mut v = b.value;
             ui.add_sized(
@@ -6553,7 +7676,7 @@ fn beats_rows(ui: &mut egui::Ui, f: SyncFields<'_>, file_s: f64, bpm: f64, clip_
         1.0
     };
     ui.horizontal(|ui| {
-        ui.add_space(LABEL_W + 3.0);
+        ui.add_space(widgets::SUB_INDENT);
         let loop_s = if rate > 0.0 { file_s / rate } else { 0.0 };
         ui.label(
             RichText::new(format!("loop {loop_s:.2} s · {rate:.2}× at {bpm:.1} BPM"))
@@ -6628,6 +7751,43 @@ fn file_name(p: &Path) -> String {
         .unwrap_or_default()
 }
 
+/// Title of the Clip panel section a source gets (`None`: it has none).
+fn source_section_title(s: &lavmfx_core::sources::ClipSource) -> Option<String> {
+    use lavmfx_core::sources::ClipSource;
+    Some(match s {
+        ClipSource::Ndi(_) => "NDI".into(),
+        ClipSource::Share(_) => lavmfx_media::share::backend().into(),
+        ClipSource::Capture(_) => "Capture Device".into(),
+        ClipSource::Folder(_) => "Folder".into(),
+        ClipSource::Stack(_) => "Stack".into(),
+        ClipSource::Generator(name) => name
+            .strip_prefix(lavmfx_core::isf::PREFIX)
+            .or_else(|| name.strip_prefix(lavmfx_core::ffgl::PREFIX))
+            .unwrap_or(name)
+            .into(),
+        ClipSource::Effect => return None,
+    })
+}
+
+/// Blend modes that render as themselves (the others as Alpha).
+fn blend_ready(m: &str) -> bool {
+    shader_blend(m).is_some()
+}
+
+/// An animation or a signal sets this parameter.
+fn moved_by_itself(p: &lavmfx_core::RangeParam) -> bool {
+    p.is_driven() || p.has_inputs()
+}
+
+/// The video opacity row Layer / Group panels show only when it matters.
+fn leftover_opacity() -> RowOpts<'static> {
+    RowOpts {
+        animate: true,
+        hover: "Video opacity, on top of Master. Hidden while nothing uses it",
+        ..Default::default()
+    }
+}
+
 /// Composition size presets (name, width, height).
 const RESOLUTIONS: &[(&str, u32, u32)] = &[
     ("HD 720p", 1280, 720),
@@ -6644,14 +7804,9 @@ fn resolution_row(ui: &mut egui::Ui, comp: &mut Composition) {
     let (mut w, mut h) = comp.resolution();
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 3.0;
-        ui.allocate_ui_with_layout(
-            vec2(LABEL_W, 18.0),
-            egui::Layout::right_to_left(egui::Align::Center),
-            |ui| {
-                ui.set_width(LABEL_W);
-                ui.label("Resolution");
-            },
-        );
+        widgets::label_cell(ui, |ui| {
+            ui.label("Resolution");
+        });
         let mut changed = ui
             .add_sized([56.0, 18.0], egui::DragValue::new(&mut w).range(16..=8192).speed(4.0))
             .on_hover_text("Composition width (px)")
@@ -6704,6 +7859,44 @@ fn debug_screenshot(ctx: &egui::Context, started: Instant) {
                 }
             },
         )));
+    }
+}
+
+/// File info of a media file, or why it can't be a clip (status text).
+fn probe_media(path: &Path) -> Result<lavmfx_media::MediaInfo, String> {
+    if !lavmfx_media::is_media_file(path) && path.extension().is_some() {
+        return Err(format!("Not a video, image or audio file: {}", path.display()));
+    }
+    lavmfx_media::probe(path).map_err(|e| format!("Can't open: {e}"))
+}
+
+/// The media files among `files`, as a stack lists them.
+fn media_paths(files: &[PathBuf]) -> Vec<String> {
+    files
+        .iter()
+        .filter(|f| lavmfx_media::is_media_file(f))
+        .map(|f| f.to_string_lossy().into_owned())
+        .collect()
+}
+
+/// Put a probed media file into `clip` (keeps its id), with Preferences ›
+/// Defaults (transport, play mode, direction) applied.
+fn load_media(
+    clip: &mut lavmfx_core::Clip,
+    ids: &mut lavmfx_core::IdGen,
+    prefs: &prefs::Preferences,
+    bpm: f64,
+    path: &Path,
+    info: &lavmfx_media::MediaInfo,
+) {
+    let stem = path
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    clip.load_video(ids, &stem, playback::file_info(info));
+    prefs.apply_clip_defaults(clip, ids, bpm);
+    if info.is_still {
+        clip.set_still_transport(ids, bpm);
     }
 }
 

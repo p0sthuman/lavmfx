@@ -20,7 +20,9 @@ pub mod helios;
 pub mod link;
 pub mod mdns;
 pub mod midi;
+pub mod midisync;
 pub mod osc;
+pub mod oscq;
 pub mod web;
 
 #[derive(Debug, thiserror::Error)]

@@ -13,7 +13,7 @@ use std::time::Instant;
 
 use ab_glyph::{Font, FontVec, PxScale, ScaleFont};
 use lavmfx_core::{Param, VideoEffect};
-use lavmfx_render::{FxFrame, FxImage};
+use lavmfx_render::{FxFormat, FxFrame, FxImage};
 
 /// A loaded font (None: not found on this system).
 type FontSlot = Option<Arc<FontVec>>;
@@ -62,6 +62,7 @@ pub fn image_key(e: &VideoEffect) -> u64 {
         "TextBlock" => false,
         "TextEffect" => true,
         "Mask" => return mask_key(e),
+        lavmfx_core::effects::COLOR_LUT => return lut_key(e),
         _ => return 0,
     };
     let (w, h, time) = FRAME.with(Cell::get);
@@ -85,7 +86,7 @@ pub fn image_key(e: &VideoEffect) -> u64 {
 /// Mask effect: its image file, decoded once (FFmpeg, up to 4096 px) and
 /// kept in the image cache; 0 = no file / unreadable (no masking).
 fn mask_key(e: &VideoEffect) -> u64 {
-    let Some(Param::Text(t)) = e.params.get(lavmfx_core::effects::MASK_FILE_KEY) else {
+    let Some(Param::Text(t)) = e.params.get(lavmfx_core::effects::FILE_KEY) else {
         return 0;
     };
     if t.value.is_empty() {
@@ -108,7 +109,7 @@ fn mask_key(e: &VideoEffect) -> u64 {
                     width: img.width,
                     height: img.height,
                     data: img.rgba,
-                    rgba: true,
+                    format: FxFormat::Rgba8,
                 };
                 c.borrow_mut().insert(key, (Arc::new(img), Instant::now()));
             }),
@@ -120,6 +121,88 @@ fn mask_key(e: &VideoEffect) -> u64 {
         }
     }
     key
+}
+
+/// `.cube` tables kept for the session (about 2 MB each at most), so a clip
+/// with a LUT starts without reading its file again.
+const MAX_LUTS: usize = 32;
+
+/// A read `.cube` file, or why it can't be used.
+struct Lut {
+    image: Result<Arc<FxImage>, String>,
+    key: u64,
+    used: Instant,
+}
+
+thread_local! {
+    static LUTS: RefCell<HashMap<String, Lut>> = RefCell::new(HashMap::new());
+}
+
+/// Color LUT effect: its table, read once; 0 = no file / unreadable (no change).
+fn lut_key(e: &VideoEffect) -> u64 {
+    let Some(Param::Text(t)) = e.params.get(lavmfx_core::effects::FILE_KEY) else {
+        return 0;
+    };
+    if t.value.is_empty() {
+        return 0;
+    }
+    let found = LUTS.with(|l| {
+        let mut l = l.borrow_mut();
+        if !l.contains_key(&t.value) {
+            if l.len() >= MAX_LUTS
+                && let Some(old) = l.iter().min_by_key(|(_, l)| l.used).map(|(k, _)| k.clone())
+            {
+                l.remove(&old);
+            }
+            l.insert(t.value.clone(), read_lut(&t.value));
+        }
+        let lut = l.get_mut(&t.value)?;
+        lut.used = Instant::now();
+        Some((lut.key, lut.image.as_ref().ok()?.clone()))
+    });
+    let Some((key, image)) = found else { return 0 };
+    CACHE.with(|c| {
+        c.borrow_mut().entry(key).or_insert_with(|| (image, Instant::now()));
+    });
+    key
+}
+
+fn read_lut(path: &str) -> Lut {
+    // Never the same twice: a file loaded again goes to the GPU again.
+    thread_local! {
+        static LOADS: Cell<u64> = const { Cell::new(0) };
+    }
+    let n = LOADS.with(|n| {
+        n.set(n.get() + 1);
+        n.get()
+    });
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    ("lut", path, n).hash(&mut hasher);
+    let image = std::fs::read(path)
+        .map_err(|e| e.to_string())
+        .and_then(|b| lavmfx_core::lut::CubeLut::parse(&String::from_utf8_lossy(&b)))
+        .map(|l| {
+            let i = l.image();
+            Arc::new(FxImage::from_rgb(i.width, i.height, &i.data))
+        });
+    if let Err(e) = &image {
+        log::warn!("LUT {path}: {e}");
+    }
+    Lut {
+        image,
+        key: hasher.finish() | 1,
+        used: Instant::now(),
+    }
+}
+
+/// Read the `.cube` file at `path` again next time (it was picked anew).
+pub fn reload_lut(path: &str) {
+    LUTS.with(|l| l.borrow_mut().remove(path));
+}
+
+/// Why the `.cube` file at `path` can't be used, if it was tried.
+pub fn lut_error(path: &str) -> Option<String> {
+    LUTS.with(|l| l.borrow().get(path)?.image.as_ref().err().cloned())
 }
 
 // ------------------------------------------------------------------ spec
@@ -270,7 +353,7 @@ struct Placed {
 
 fn render(spec: &Spec, w: u32, h: u32, anim_t: Option<f32>) -> FxImage {
     let mut img = FxImage {
-        rgba: false,
+        format: FxFormat::R8,
         width: w,
         height: h,
         data: vec![0; (w * h) as usize],
@@ -501,6 +584,35 @@ mod tests {
         // Key is stable and non-zero; a different text changes it.
         let k = image_key(&e);
         assert!(k != 0 && k == image_key(&e));
+    }
+
+    #[test]
+    fn lut_files() {
+        let mut ids = lavmfx_core::IdGen::new();
+        let mut e = VideoEffect::from_catalog(&mut ids, "Color LUT").unwrap();
+        assert_eq!(image_key(&e), 0, "no file yet");
+        let file = std::env::temp_dir().join(format!("lavmfx-lut-{}.cube", std::process::id()));
+        let path = file.to_string_lossy().to_string();
+        let mut set = |p: &str| {
+            if let Some(Param::Text(t)) = e.params.get_mut(lavmfx_core::effects::FILE_KEY) {
+                t.value = p.into();
+            }
+            image_key(&e)
+        };
+        std::fs::write(&file, "LUT_1D_SIZE 2\n1 1 1\n0 0 0\n").unwrap();
+        let k = set(&path);
+        assert!(k != 0 && k == set(&path), "read once");
+        assert_eq!(CACHE.with(|c| c.borrow()[&k].0.width), 2);
+        // Exported again: read when it's picked again, and the reason shown if it broke.
+        std::fs::write(&file, "LUT_1D_SIZE 3\n1 1 1\n").unwrap();
+        assert_eq!(set(&path), k);
+        reload_lut(&path);
+        assert_eq!(set(&path), 0);
+        assert!(lut_error(&path).unwrap().contains("3 colours expected"));
+        std::fs::write(&file, "LUT_1D_SIZE 2\n1 1 1\n0 0 0\n").unwrap();
+        reload_lut(&path);
+        assert!(set(&path) != k && lut_error(&path).is_none());
+        let _ = std::fs::remove_file(&file);
     }
 
     #[test]

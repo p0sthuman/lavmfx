@@ -5,7 +5,10 @@
 //! textures, selection) is indexed by layer, so inserting or removing a
 //! layer shifts it; column edits shift slot columns in the active deck.
 
+use super::clipboard::{BinDest, BinList, to_bin_menu};
 use eframe::egui;
+use lavmfx_core::autopilot::Step;
+use lavmfx_core::bin::BinAutoPilot;
 
 use super::LavmfxApp;
 
@@ -15,6 +18,10 @@ pub(super) enum GridAction {
     InsertLayer(usize),
     RemoveLayer(usize),
     ClearLayer(usize),
+    /// Set the layer's clips' Duration back to their files' length.
+    ResetDurations(usize),
+    /// Copy the layer's clips to a Media Bin.
+    ToBin(usize, BinDest),
     /// Insert an empty column at this index.
     InsertColumn(usize),
     RemoveColumn(usize),
@@ -31,6 +38,10 @@ pub(super) enum GridAction {
     RemoveGroup(usize),
     /// Open the rename dialog.
     Rename(RenameTarget),
+    /// Set this layer's autopilot (`None`: off).
+    Autopilot(usize, Option<Step>),
+    /// Its autopilot changes on a detected beat instead of the next bar.
+    AutopilotOnBeat(usize, bool),
 }
 
 /// What the rename dialog renames.
@@ -49,6 +60,10 @@ pub(super) struct LayerMenuCtx {
     pub group: Option<(usize, String)>,
     /// Groups of the layers right above/below (that it could join).
     pub neighbours: Vec<(usize, String)>,
+    pub autopilot: Option<Step>,
+    pub autopilot_on_beat: bool,
+    /// Media Bins the layer's clips can be copied to.
+    pub bins: BinList,
 }
 
 /// Items of the Layer menu for layer `li` (`None`: no layer selected).
@@ -91,7 +106,31 @@ pub(super) fn layer_menu(ui: &mut egui::Ui, li: Option<usize>, ctx: &LayerMenuCt
             }
         });
     });
+    // The same setting as in the Layer panel and the Media Bin's bar.
+    let now = BinAutoPilot::of_step(ctx.autopilot);
+    ui.add_enabled_ui(li.is_some(), |ui| {
+        ui.menu_button(format!("Autopilot: {}", now.name()), |ui| {
+            for a in BinAutoPilot::ALL {
+                if ui.radio(a == now, a.name()).clicked() {
+                    group_hit = Some(GridAction::Autopilot(l, a.step()));
+                    ui.close();
+                }
+            }
+            ui.separator();
+            let mut on = ctx.autopilot_on_beat;
+            if ui.checkbox(&mut on, "On beat").clicked() {
+                group_hit = Some(GridAction::AutopilotOnBeat(l, on));
+                ui.close();
+            }
+        });
+    });
     ui.separator();
+    ui.add_enabled_ui(li.is_some(), |ui| {
+        if let Some(to) = to_bin_menu(ui, "Copy Clips to Media Bin", &ctx.bins) {
+            group_hit = Some(GridAction::ToBin(l, to));
+        }
+    });
+    item(ui, li.is_some(), "Reset Clip Durations", GridAction::ResetDurations(l));
     item(ui, li.is_some(), "Clear Clips", GridAction::ClearLayer(l));
     item(ui, li.is_some() && layers > 1, "Remove", GridAction::RemoveLayer(l));
     hit.or(group_hit)
@@ -170,7 +209,32 @@ impl LavmfxApp {
     pub(super) fn apply_grid(&mut self, a: GridAction) {
         match a {
             GridAction::InsertLayer(at) => self.insert_layer(at),
+            GridAction::Autopilot(li, step) => {
+                if let Some(l) = self.comp.layers.get_mut(li) {
+                    l.set_autopilot(&mut self.comp.ids, step);
+                }
+            }
+            GridAction::AutopilotOnBeat(li, on) => {
+                if let Some(l) = self.comp.layers.get_mut(li) {
+                    l.set_autopilot_on_beat(&mut self.comp.ids, on);
+                }
+            }
             GridAction::RemoveLayer(li) => self.remove_layer(li),
+            GridAction::ToBin(li, to) => {
+                let Some(l) = self.comp.layers.get(li) else { return };
+                let slots: Vec<_> = (0..l.clips.len()).map(|c| (li, c)).collect();
+                let name = l.name.value.clone();
+                self.copy_to_bin(&slots, to, &name);
+            }
+            GridAction::ResetDurations(li) => {
+                let ids: std::collections::HashSet<_> = self
+                    .comp
+                    .layers
+                    .get(li)
+                    .map(|l| l.clips.iter().map(|c| c.id).collect())
+                    .unwrap_or_default();
+                self.reset_durations(|c| ids.contains(&c.id));
+            }
             GridAction::ClearLayer(li) => {
                 self.stop_layer_now(li);
                 self.comp.clear_layer_clips(li);
@@ -189,6 +253,7 @@ impl LavmfxApp {
                 self.selection.retain(|s| s.1 != ci);
             }
             GridAction::SelectAllClips => {
+                self.bin_keys = None;
                 self.selection = (0..self.comp.layers.len())
                     .flat_map(|l| (0..self.comp.columns.len()).map(move |c| (l, c)))
                     .filter(|&(l, c)| !self.comp.layers[l].clips[c].is_empty())
@@ -409,6 +474,9 @@ impl LavmfxApp {
             layers: c.layers.len(),
             group: own.map(named),
             neighbours,
+            autopilot: c.layers[li].autopilot_step(),
+            autopilot_on_beat: c.layers[li].autopilot_on_beat(),
+            bins: self.bin_list(),
         }
     }
 
@@ -443,6 +511,28 @@ impl LavmfxApp {
             ui.close();
         }
         ui.separator();
+        let slot = self.selected_clip.filter(|&(l, c)| {
+            let clip = self.comp.layers.get(l).and_then(|x| x.clips.get(c));
+            clip.is_some_and(|c| super::clipboard::stackable(c).is_some())
+        });
+        if ui
+            .add_enabled(slot.is_some(), egui::Button::new("Make Stack"))
+            .on_hover_text(super::clipboard::MAKE_STACK_HOVER)
+            .clicked()
+        {
+            if let Some(slot) = slot {
+                self.slot_menu_action(slot, super::clipboard::SlotAction::MakeStack, ui.ctx());
+            }
+            ui.close();
+        }
+        if ui
+            .add_enabled(any, egui::Button::new("Reset Duration"))
+            .on_hover_text(super::clipboard::RESET_DURATION_HOVER)
+            .clicked()
+        {
+            self.reset_selected_durations();
+            ui.close();
+        }
         if ui
             .add_enabled(self.selected_clip.is_some(), egui::Button::new("Render to File"))
             .on_hover_text(

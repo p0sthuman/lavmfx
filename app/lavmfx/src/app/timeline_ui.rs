@@ -251,9 +251,18 @@ impl LavmfxApp {
                 TlSource::File(p) => stem(p),
                 TlSource::Generator(n) => n.clone(),
                 TlSource::Grid(id) => match timeline::find_grid_clip(&self.comp, *id) {
-                    Some(g) if !g.name.value.is_empty() => format!("grid: {}", g.name.value),
-                    Some(_) => "grid clip".into(),
-                    None => "grid clip (gone)".into(),
+                    Some(g) => {
+                        let place = if self.comp.find_bin_clip(*id).is_some() {
+                            "bin"
+                        } else {
+                            "grid"
+                        };
+                        match g.name.value.as_str() {
+                            "" => format!("{place} clip"),
+                            name => format!("{place}: {name}"),
+                        }
+                    }
+                    None => "clip (gone)".into(),
                 },
             }
         };
@@ -324,20 +333,43 @@ impl LavmfxApp {
     /// Put grid clip (layer, column) of the active deck on track `track` at
     /// `at`; the track it went on and the clip's end.
     fn timeline_add_grid(&mut self, track: usize, at: f64, (li, ci): (usize, usize)) -> Option<(usize, f64)> {
-        let g = self.comp.layers.get(li).and_then(|l| l.clips.get(ci))?;
+        let id = self.comp.layers.get(li).and_then(|l| l.clips.get(ci))?.id;
+        self.timeline_add_clip_by_id(track, at, id)
+    }
+
+    /// Put Media Bin clips `ids` on track `track`, one after another from
+    /// `at` (as grid clips go; the new-track row makes one track for all).
+    pub(super) fn timeline_add_bin_clips(&mut self, mut track: usize, mut at: f64, ids: &[lavmfx_core::Id]) {
+        let mut added = 0;
+        for &id in ids {
+            if let Some((ti, end)) = self.timeline_add_clip_by_id(track, at, id) {
+                (track, at) = (ti, end);
+                added += 1;
+            }
+        }
+        self.status = match added {
+            0 => "Empty slots can't go on the timeline".into(),
+            1 => "Media Bin clip added to the timeline".into(),
+            n => format!("{n} Media Bin clips added to the timeline"),
+        };
+    }
+
+    /// Put the grid or bin clip `id` on track `track` at `at`; the track it
+    /// went on and the clip's end.
+    fn timeline_add_clip_by_id(&mut self, track: usize, at: f64, id: lavmfx_core::Id) -> Option<(usize, f64)> {
+        let g = timeline::find_grid_clip(&self.comp, id)?;
         if g.video_path().is_none() && g.source().is_none() {
             return None;
         }
-        let track = self.timeline_track_for_drop(track)?;
-        let g = self.comp.layers.get(li).and_then(|l| l.clips.get(ci))?;
         let secs = g.file_seconds();
         let length = if g.source().is_some() || secs <= 0.0 {
             10.0
         } else {
             secs
         };
+        let track = self.timeline_track_for_drop(track)?;
         let clip = TlClip {
-            source: TlSource::Grid(g.id),
+            source: TlSource::Grid(id),
             start: at,
             length,
             ..TlClip::default()
@@ -387,7 +419,7 @@ impl LavmfxApp {
     }
 
     fn timeline_bar(&mut self, ui: &mut egui::Ui) {
-        use super::shortcuts::{LearnTarget, learn_target};
+        use super::shortcuts::LearnTarget;
         ui.horizontal_wrapped(|ui| {
             let size = vec2(22.0, 20.0);
             let playing = self.tl_run.playing();
@@ -407,21 +439,13 @@ impl LavmfxApp {
             } else {
                 "Play the timeline"
             });
-            learn_target(
-                ui,
-                play.rect,
-                LearnTarget::Address("/composition/timeline/toggle".into()),
-            );
+            super::signals_ui::button_target(ui, &play, LearnTarget::Address("/composition/timeline/toggle".into()));
             if play.clicked() {
                 self.timeline_cmd(lavmfx_core::control::TimelineCmd::Toggle);
             }
             let back = widgets::icon_button(ui, widgets::Icon::PrevClip, false, size, true)
                 .on_hover_text("Back to the start (of the loop region while looping)");
-            learn_target(
-                ui,
-                back.rect,
-                LearnTarget::Address("/composition/timeline/restart".into()),
-            );
+            super::signals_ui::button_target(ui, &back, LearnTarget::Address("/composition/timeline/restart".into()));
             if back.clicked() {
                 self.timeline_cmd(lavmfx_core::control::TimelineCmd::Restart);
             }
@@ -435,7 +459,7 @@ impl LavmfxApp {
                 "Loop the region set on the ruler (drag on the ruler to set it)",
                 vec2(44.0, 20.0),
             );
-            learn_target(ui, r.rect, LearnTarget::Address("/composition/timeline/loop".into()));
+            super::signals_ui::button_target(ui, &r, LearnTarget::Address("/composition/timeline/loop".into()));
             if r.clicked() {
                 self.comp.timeline.looping = looping;
             }
@@ -640,7 +664,9 @@ impl LavmfxApp {
         }
         // The new-track row: a drop there makes a track.
         let after = rows_top + TRACK_H * ntracks as f32;
-        let dragging = self.clip_drag.is_some() || ui.input(|i| !i.raw.hovered_files.is_empty());
+        let clip_dragged =
+            self.clip_drag.is_some() || egui::DragAndDrop::has_payload_of_type::<super::bin_ui::BinClipDrag>(ui.ctx());
+        let dragging = clip_dragged || ui.input(|i| !i.raw.hovered_files.is_empty());
         if after < outer.max.y {
             let new_row = Rect::from_min_max(
                 pos2(content.min.x, after),
@@ -652,7 +678,7 @@ impl LavmfxApp {
             let hint = if dragging {
                 "Drop here for a new track"
             } else if ntracks == 0 {
-                "+ Track adds a track; drop files or grid clips on it, or here"
+                "+ Track adds a track; drop files, grid clips or Media Bin clips on it, or here"
             } else {
                 ""
             };
@@ -706,8 +732,8 @@ impl LavmfxApp {
         // Dragging.
         self.timeline_drag(ui, grid, tol);
 
-        // Grid clip being dragged over a track: where it would land.
-        if self.clip_drag.is_some()
+        // Grid or bin clip being dragged over a track: where it would land.
+        if clip_dragged
             && let Some(p) = ui.input(|i| i.pointer.latest_pos())
             && let Some((ti, t)) = self.tl_view.drop_at(p, ui.ctx().cumulative_frame_nr())
         {
@@ -1023,6 +1049,10 @@ impl LavmfxApp {
                 .max_rect(head.shrink(3.0))
                 .layout(egui::Layout::top_down(egui::Align::Min)),
         );
+        // Two rows have to fit the header.
+        let gap = 2.0;
+        child.spacing_mut().item_spacing.y = gap;
+        child.spacing_mut().interact_size.y = (TRACK_H - 6.0 - gap) / 2.0;
         let tr = &mut self.comp.timeline.tracks[ti];
         child.horizontal(|ui| {
             ui.add(
@@ -1069,18 +1099,22 @@ impl LavmfxApp {
     }
 
     /// Select a timeline clip; one that plays a grid clip of the active deck
-    /// selects that grid clip too, so the Clip panel shows it.
+    /// or a Media Bin clip selects that clip too, so the Clip panel shows it.
     fn timeline_select(&mut self, c: &TlClip) {
         self.tl_view.selected = Some(c.id);
-        if let TlSource::Grid(id) = c.source
-            && let Some(slot) = self
-                .comp
-                .layers
-                .iter()
-                .enumerate()
-                .find_map(|(li, l)| l.clips.iter().position(|g| g.id == id).map(|ci| (li, ci)))
-        {
+        let TlSource::Grid(id) = c.source else { return };
+        let slot = self
+            .comp
+            .layers
+            .iter()
+            .enumerate()
+            .find_map(|(li, l)| l.clips.iter().position(|g| g.id == id).map(|ci| (li, ci)));
+        if let Some(slot) = slot {
             self.select_only(slot);
+        } else if self.comp.find_bin_clip(id).is_some() {
+            self.selected_bin_clip = Some(id);
+            self.selected_clip = None;
+            self.selection.clear();
         }
     }
 
@@ -1597,6 +1631,7 @@ impl LavmfxApp {
                     .max_rect(Rect::from_min_max(pos2(head.min.x + 3.0, head.min.y + 16.0), head.max))
                     .layout(egui::Layout::left_to_right(egui::Align::Center)),
             );
+            child.spacing_mut().interact_size.y = 16.0;
             let mut mute = lane.mute;
             widgets::toggle_box(
                 &mut child,

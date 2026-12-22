@@ -23,7 +23,8 @@ pub struct MediaFile {
 }
 
 impl Composition {
-    /// Every clip of every deck (the active deck's and the stashed ones).
+    /// Every clip of every deck (the active deck's and the stashed ones)
+    /// and of every Media Bin.
     pub fn all_clips_mut(&mut self) -> impl Iterator<Item = &mut Clip> {
         let active = self.layers.iter_mut().flat_map(|l| l.clips.iter_mut());
         let stashed = self
@@ -31,7 +32,11 @@ impl Composition {
             .iter_mut()
             .filter_map(|d| d.stash.as_mut())
             .flat_map(|s| s.clips.iter_mut().flatten());
-        active.chain(stashed)
+        let bins = self
+            .bins
+            .iter_mut()
+            .flat_map(|b| b.pages.iter_mut().flat_map(|p| p.clips.iter_mut()));
+        active.chain(stashed).chain(bins)
     }
 
     pub fn all_clips(&self) -> impl Iterator<Item = &Clip> {
@@ -41,7 +46,26 @@ impl Composition {
             .iter()
             .filter_map(|d| d.stash.as_ref())
             .flat_map(|s| s.clips.iter().flatten());
-        active.chain(stashed)
+        let bins = self
+            .bins
+            .iter()
+            .flat_map(|b| b.pages.iter().flat_map(|p| p.clips.iter()));
+        active.chain(stashed).chain(bins)
+    }
+
+    /// [`Clip::reset_duration`] on every clip `pick` takes (all decks and
+    /// Media Bins, and the copies Media Bin clips play as); how many changed.
+    pub fn reset_durations(&mut self, pick: impl Fn(&Clip) -> bool) -> usize {
+        let n = self
+            .all_clips_mut()
+            .filter(|c| pick(c))
+            .map(Clip::reset_duration)
+            .filter(|&changed| changed)
+            .count();
+        for c in self.timeline.staged.iter_mut().filter(|c| pick(c)) {
+            c.reset_duration();
+        }
+        n
     }
 
     /// The files clips play, by path (sorted), with their use count.
@@ -237,6 +261,48 @@ mod tests {
             c.layers[i % 2].clips[i / 2].load_video(ids, "x", info(p, *e));
         }
         c
+    }
+
+    #[test]
+    fn durations_reset_on_every_deck_and_bin_but_only_where_they_should() {
+        use crate::model::Transport;
+        fn duration(c: &mut Clip) -> &mut crate::RangeParam {
+            match c.transport.as_mut() {
+                Some(Transport::Timeline(t)) => &mut t.controls.duration,
+                _ => panic!("no timeline"),
+            }
+        }
+        let mut c = comp_with(&[("a.mov", true), ("b.mov", true), ("c.mov", true), ("d.mov", true)]);
+        for l in &mut c.layers {
+            duration(&mut l.clips[0]).set(2.0);
+        }
+        // Speed stays; a BPM Sync clip is left alone.
+        if let Some(Transport::Timeline(t)) = c.layers[0].clips[0].transport.as_mut() {
+            t.controls.speed.set(0.5);
+        }
+        c.layers[0].clips[1].set_transport_type(&mut c.ids, 1, 120.0);
+        let synced = c.layers[0].clips[1].clone();
+        let copy = c.layers[1].clips[0].clone();
+        let bin = c.add_bin("Bin");
+        c.insert_bin_copy(bin, 0, 0, &copy).unwrap();
+        let in_bin = c.bins[0].pages[0].clips[0].id;
+        crate::bin::stage(&mut c, in_bin).unwrap();
+        c.add_deck("B");
+        c.select_deck(1);
+
+        let one = copy.id;
+        assert_eq!(c.reset_durations(|k| k.id == one), 1, "only the picked clip");
+        assert_eq!(c.reset_durations(|_| true), 2, "the other deck's and the bin's");
+        assert_eq!(c.reset_durations(|_| true), 0);
+        assert_eq!(duration(&mut c.bins[0].pages[0].clips[0]).value, 10.0);
+        assert_eq!(duration(&mut c.timeline.staged[0]).value, 10.0, "the playing copy");
+        c.select_deck(0);
+        assert_eq!(duration(&mut c.layers[0].clips[0]).value, 10.0);
+        match &c.layers[0].clips[0].transport {
+            Some(Transport::Timeline(t)) => assert_eq!(t.controls.speed.value, 0.5),
+            _ => panic!(),
+        }
+        assert_eq!(c.layers[0].clips[1], synced);
     }
 
     #[test]

@@ -41,10 +41,13 @@ pub fn catalog() -> &'static [EffectSpec] {
     CATALOG.get_or_init(|| {
         let mut raw: Vec<serde_json::Value> =
             serde_json::from_str(include_str!("../data/lavmfx-effect-params.json")).expect("effect catalogue");
-        // Effects with their own catalogue file: Slice Chase.
+        // Effects with their own catalogue file: Slice Chase, Color LUT.
         let own: Vec<serde_json::Value> =
             serde_json::from_str(include_str!("../data/lavmfx-slice-chase.json")).expect("slice chase catalogue");
         raw.extend(own);
+        let lut: Vec<serde_json::Value> =
+            serde_json::from_str(include_str!("../data/lavmfx-color-lut.json")).expect("color lut catalogue");
+        raw.extend(lut);
         let mut v: Vec<EffectSpec> = raw
             .into_iter()
             .filter_map(|e| {
@@ -93,9 +96,9 @@ impl EffectSpec {
                 params.insert(k.clone(), p);
             }
         }
-        if self.name == "Mask" && !params.contains_key(MASK_FILE_KEY) {
+        if FILE_EFFECTS.contains(&self.name.as_str()) && !params.contains_key(FILE_KEY) {
             params.insert(
-                MASK_FILE_KEY.into(),
+                FILE_KEY.into(),
                 Param::Text(crate::param::TextParam {
                     id: ids.alloc(),
                     valuetype: "ParamText".into(),
@@ -1093,11 +1096,17 @@ pub const SHADER_EFFECTS: &[(&str, &[&str])] = &[
         &["Sample Point", "Sample As", "Mix", "Unlit", "Outside"],
     ),
     ("SliceChaseDelay", &["Delay", "Reverse", "Unlit", "Outside"]),
+    // The table arrives as the effect's image (`lut`).
+    (COLOR_LUT, &[]),
 ];
 
-/// Mask effect: the image file (our own param; a file chooser has no
-/// REST value).
-pub const MASK_FILE_KEY: &str = "File";
+/// Internal name of the Color LUT effect (a `.cube` file).
+pub const COLOR_LUT: &str = "ColorLut";
+/// The file of an effect that reads one (our own param; a file chooser has
+/// no REST value).
+pub const FILE_KEY: &str = "File";
+/// Effects with a [`FILE_KEY`] param: an image, a `.cube` table.
+const FILE_EFFECTS: &[&str] = &["Mask", COLOR_LUT];
 
 /// Frames Slice Delay keeps (30 ≈ 250 MB at 1080p).
 pub const SLICE_DELAY_FRAMES: u32 = 30;
@@ -1141,6 +1150,12 @@ pub fn parse_color(s: &str) -> [f32; 4] {
         3 => [nib(0), nib(1), nib(2), 1.0],
         _ => [1.0; 4],
     }
+}
+
+/// Whether [`parse_color`] can read `s` (it makes white of anything else).
+pub fn is_color(s: &str) -> bool {
+    let h = s.strip_prefix('#').unwrap_or(s);
+    matches!(h.len(), 3 | 4 | 6 | 8) && h.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 /// Floats → `#rrggbbaa`.
@@ -1259,12 +1274,13 @@ mod tests {
 
     #[test]
     fn catalogue_has_all_effects() {
-        assert_eq!(catalog().len(), 109);
-        assert_eq!(SHADER_EFFECTS.len(), 109, "render test loops over every kind");
+        assert_eq!(catalog().len(), 110);
+        assert_eq!(SHADER_EFFECTS.len(), 110, "render test loops over every kind");
         // Effect kinds stay below the generators'.
         assert!((SHADER_EFFECTS.len() as u32) <= crate::sources::GENERATOR_KIND_BASE);
         assert_eq!(shader_kind("SliceChaseSequencer"), Some(103), "effects.wgsl case 103");
         assert_eq!(shader_kind("SliceChaseDelay"), Some(108), "effects.wgsl case 108");
+        assert_eq!(shader_kind(COLOR_LUT), Some(109), "effects.wgsl case 109");
         for (name, params) in SHADER_EFFECTS {
             let s = spec(name).unwrap_or_else(|| panic!("{name} not in catalogue"));
             for p in *params {
@@ -1290,7 +1306,7 @@ mod tests {
         // Every param of every effect parses.
         for s in catalog() {
             let fx = s.instantiate(&mut ids);
-            let extra = usize::from(s.name == "Mask"); // + File
+            let extra = usize::from(FILE_EFFECTS.contains(&s.name.as_str())); // + File
             assert_eq!(fx.params.len(), s.params.len() + extra, "{}", s.name);
         }
     }

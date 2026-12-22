@@ -9,7 +9,7 @@
 //! | GET  | `effects` | | effect names (built-in, ISF, FFGL) |
 //! | GET  | `sources` | | source names (built-in, ISF) |
 //! | POST | `read` | `{"addresses": […]}` | each param's JSON in its own units, or null |
-//! | POST | `control` | `{"address", "value"?, "normalized"?}` | `{"outcome"}` |
+//! | POST | `control` | `{"address", "value"?, "normalized"?}` | `{"outcome"}`: `changed`, `action`, or `ignored` (it had that value already; a button's release); 400 for a value it can't use, 404 for a cue, layer or column that isn't there |
 //! | POST | `effects/add` | `{"target", "effect", "position"?}` | `{"index", "address"}` |
 //! | POST | `effects/remove` | `{"target", "index"}` | 204 |
 //! | POST | `clips/load` | `{"layer", "column", "file" \| "source", "play"?}` | 204 |
@@ -30,6 +30,14 @@
 //! | POST | `timeline/seek` | `{"time"}` | 204 |
 //! | POST | `timeline/render` | | `{"rendering": true}`; progress in `GET timeline` › `rendering` |
 //! | POST | `timeline/<edit>` | see `lavmfx_core::timeline_api` | `{"track"}`, `{"id"}`, … |
+//! | GET  | `signals` | | the signal bus: name, type, value / formula, output, error, address |
+//! | POST | `signals/<edit>` | see `lavmfx_core::signal::api` (add, remove, set, bind, unbind, export, import, send, set_sender, unsend) | `{"name"}`, `{"inputs"}`, `{"sender"}` |
+//! | GET  | `senders` | | what's sent out: signal or parameter, destination, range |
+//! | GET  | `bins` | | the Media Bins: settings, pages, clips per slot (`null` = an empty slot), playing |
+//! | POST | `bins/add_files` | `{"bin", "page"?, "files"}` | `{"page", "slots", "skipped"}`; files that can't be read are skipped |
+//! | POST | `bins/<edit>` | see `lavmfx_core::bin_api` (new, remove, set, add_page, remove_page, copy_clip, remove_clips, close_gaps) | `{"bin"}`, `{"page"}`, … |
+//! | GET  | `mixers` | | the two-channel mixers: sides, fader, levels, curves, time |
+//! | POST | `mixers/<edit>` | see `lavmfx_core::mixer` (add, set, remove) | `{"mixer"}` |
 //!
 //! Layers, columns and effect indices are 1-based, as in control addresses.
 //! Every change to the composition goes through the undo history like a
@@ -133,9 +141,16 @@ impl LavmfxApp {
                 let Some(v) = control_value(body.get("value"), normalized) else {
                     return bad(r, "value must be a number, string, boolean or null");
                 };
+                if let Value::Str(s) = &v {
+                    let sel = self.control_selection();
+                    if let Some(why) = control::refusal(&mut self.comp, &sel, addr, s) {
+                        return bad(r, why);
+                    }
+                }
                 let out = self.control(addr, v);
                 match out {
                     Outcome::Unknown => not_found(r, format!("unknown address {addr}")),
+                    Outcome::Action(a) if let Some(why) = self.action_refusal(&a) => not_found(r, why),
                     o => r.json(&json!({ "outcome": outcome_name(&o) })),
                 }
             }
@@ -311,8 +326,82 @@ impl LavmfxApp {
                     Err((code, msg)) => r.respond(code, "text/plain", msg.into_bytes()),
                 }
             }
+            ("GET", "signals") => r.json(&lavmfx_core::signal::api::view(&self.comp.signals)),
+            ("GET", "senders") => r.json(&lavmfx_core::signal::api::senders_view(&self.comp)),
+            ("POST", p) if p.starts_with("signals/") => {
+                let sel = self.control_selection();
+                match lavmfx_core::signal::api::edit(&mut self.comp, &sel, &p["signals/".len()..], &body) {
+                    Ok(v) => {
+                        self.changed();
+                        r.json(&v)
+                    }
+                    Err((code, msg)) => r.respond(code, "text/plain", msg.into_bytes()),
+                }
+            }
+            ("GET", "bins") => {
+                let playing = self.bin_clips_playing();
+                r.json(&lavmfx_core::bin_api::view(
+                    &self.comp,
+                    self.bin_selected_layer(),
+                    &playing,
+                ))
+            }
+            ("POST", "bins/add_files") => self.api_bin_files(r, &body),
+            ("POST", p) if p.starts_with("bins/") => {
+                let selected = self.bin_selected_layer();
+                match lavmfx_core::bin_api::edit(&mut self.comp, selected, &p["bins/".len()..], &body) {
+                    Ok(v) => {
+                        self.changed();
+                        r.json(&v)
+                    }
+                    Err((code, msg)) => r.respond(code, "text/plain", msg.into_bytes()),
+                }
+            }
+            ("GET", "mixers") => r.json(&lavmfx_core::mixer::view(&self.comp)),
+            ("POST", p) if p.starts_with("mixers/") => {
+                match lavmfx_core::mixer::edit(&mut self.comp, &p["mixers/".len()..], &body) {
+                    Ok(v) => {
+                        self.changed();
+                        r.json(&v)
+                    }
+                    Err((code, msg)) => r.respond(code, "text/plain", msg.into_bytes()),
+                }
+            }
             _ => not_found(r, "unknown lavmfx endpoint"),
         }
+    }
+
+    /// `bins/add_files`: media files added at the end of a bin page.
+    fn api_bin_files(&mut self, r: HttpRequest, body: &J) {
+        use lavmfx_core::bin_api;
+        let (bi, page) = match bin_api::bin_index(&self.comp, body)
+            .and_then(|bi| Ok((bi, bin_api::page_index(&self.comp.bins[bi], body)?)))
+        {
+            Ok(x) => x,
+            Err((code, msg)) => return r.respond(code, "text/plain", msg.into_bytes()),
+        };
+        let Some(files) = body
+            .get("files")
+            .and_then(J::as_array)
+            .and_then(|f| f.iter().map(J::as_str).collect::<Option<Vec<_>>>())
+        else {
+            return bad(r, "'files' (a list of media file paths) is needed");
+        };
+        let bin_id = self.comp.bins[bi].id;
+        let mut slots = Vec::new();
+        let mut skipped = Vec::new();
+        for f in files {
+            let p = Path::new(f);
+            let added = p.is_file().then(|| self.add_file_to_bin(bin_id, page, p)).flatten();
+            match added.and_then(|id| self.comp.bins[bi].find(id)) {
+                Some((_, slot)) => slots.push(slot + 1),
+                None => skipped.push(f),
+            }
+        }
+        if !slots.is_empty() {
+            self.changed();
+        }
+        r.json(&json!({ "page": page + 1, "slots": slots, "skipped": skipped }))
     }
 
     /// Record an undo step for a change made here.
@@ -427,7 +516,13 @@ impl LavmfxApp {
             }
             self.put_file(p, (li, ci))
         } else if let Some(s) = body.get("source").and_then(J::as_str) {
-            self.comp.layers[li].clips[ci].load_source(&mut self.comp.ids, s)
+            if !self.comp.layers[li].clips[ci].load_source(&mut self.comp.ids, s) {
+                return bad(
+                    r,
+                    format!("no source named {s} (GET /api/v1/lavmfx/sources lists them)"),
+                );
+            }
+            true
         } else {
             return bad(
                 r,

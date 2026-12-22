@@ -16,14 +16,11 @@ When a check needs sound, start at a low volume.
 
 ## Hardware we don't have
 
-- **Game controllers:** use Shortcuts › Edit Gamepad… (Ctrl+G).
-  - The pad is listed and "Last: …" follows your presses.
-  - A learnt button launches a column.
-  - A trigger moves a fader.
-  - A stick nudges a value while held, and stops at rest. Stick drift should
-    be ignored.
-  - Mapping a button to a layer's Bypass flips it on each press.
-  - Mappings survive a restart.
+- **Game controllers:**
+  - Mappings are kept with the app, not the composition: open another
+    composition and they still work there.
+  - Scroll the clip grid down, then use the buttons in the Edit Gamepad
+    window: they react, also where grid slots lie under the window.
   - Please try different pads, on Linux and Windows.
 - **MIDI controllers:**
   - Learn on clip slots, column headers, cue buttons and the Parameter Cues
@@ -106,14 +103,9 @@ When a check needs sound, start at a low volume.
   - Try it on a real object with a projector: line the picture up with the
     Object and Projector rows, then calibrate it with Pick on canvas (6 or
     more points spread over the object) and report the error it shows.
-- **Reopening a saved composition:** fold and open sections in the
-  Composition, Layer, Group and Clip panels and in effects (also Transform's
-  Scale / Rotation / Anchor), select a clip, zoom the timeline, save, close
-  the app and open the file again: everything looks as it was. Folding alone
-  doesn't mark the composition as unsaved, and Undo doesn't unfold anything.
-- **Wheel on horizontal scroll bars:** with the pointer on the bottom scroll
-  bar of the clip grid or a panel, the wheel scrolls sideways. Also with a
-  touchpad.
+- **Wheel on horizontal scroll bars:** the wheel on the bottom scroll bar of
+  the clip grid or a panel scrolls sideways, now twice as far per notch. Is
+  the speed right?
 - **Slice Chase › Cycle:** save three or more sequences, turn Cycle on
   in a chase effect and drive Cycle Pos (P menu ›
   Timeline over 16 beats, or BPM / Beat / FFT): the effect steps through
@@ -174,16 +166,7 @@ When a check needs sound, start at a low volume.
   - Behaviour across a daylight-saving change.
   - `.ics` import from your calendar app, with weekly repeats, UNTIL and
     COUNT.
-- **SVG import:** drawings from different editors become slices, masks and
-  input masks. Curves should look round, and compound paths should split
-  into parts.
-- **Bezier masks:**
-  - Add, cut and feather.
-  - Edit anchors and handles on the canvas.
-  - Check the result on a real projector.
-- **Bezier warp handles:**
-  - Bending grid lines on a curved surface.
-  - Changing the grid density with handles on.
+- **Bezier masks:** check the result on a real projector.
 - **Image formats:** EXR and HDR photos should look the way they do in an
   image viewer. Also try TGA, PSD, DDS and QOI files from different tools.
 - **Audio effects:** each of the six, on clip, layer, group and composition
@@ -200,6 +183,87 @@ When a check needs sound, start at a low volume.
     wall.
   - Stepping on FFT hits, on the beat and by MIDI.
 
+- **Signals** (View › Panels › Signals):
+  - Add a Value and a Formula that reads it (e.g. `fader * 0.5`); the
+    meters follow the slider.
+  - Drag a signal by its ≡ handle onto a parameter row: the parameter
+    follows it. Try two signals on one parameter with each Combine mode,
+    and the … transform (invert, range, steps, smoothing).
+  - Limit a signal: Min and Max on its row (in the parameter's units), or
+    the two handles on top of the slider (drag, or click to type).
+  - Give a value its own Min and Max in the Signal Editor: its slider, a
+    MIDI fader and OSC then move between those two.
+  - A broken formula shows its error and keeps the last good one running.
+  - `/composition/signals/<name>` over OSC and REST, and MIDI / key learn
+    on a value's slider.
+  - Save, reopen, undo / redo.
+- **Step sequencer** (Signals › + Add › Sequencer):
+  - Draw number bars, switch bool steps, step through index choices, pick
+    colours; each track drives a parameter it's dropped on, on the beat.
+  - Click step numbers to skip steps; try every direction, Seconds,
+    Position (bind a signal to it) and Manual with a learned MIDI pad on
+    Next.
+  - Right-click an effect's colour (e.g. Colorize) › Follow a colour track:
+    the colour changes with the steps; picking a colour by hand wins until
+    the next step.
+  - Save, reopen, undo / redo.
+- **Gesture looper** (Signals › + Add › Gesture Looper, or a parameter's
+  cogwheel › Loop this parameter):
+  - Learn a MIDI fader onto the looper's Input, press Rec, move the fader
+    for a bar or two, press Rec again: the loop plays from the bar line and
+    a parameter bound to the looper follows it.
+  - Loop this parameter on a layer's Master or an effect parameter: record
+    a move by hand, then it plays back by itself; during Overdub, grab the
+    parameter and change one part of the loop.
+  - Replace, Once, Stop; Bars 1 / 2 / 4 (recording ends by itself) and
+    Quantise Beat / Off; learn MIDI pads onto Rec / Play / Overdub / Stop.
+  - Save, reopen (the take is kept), undo / redo a take.
+- **Control panels** (View › Panels › Control Panel):
+  - Build a panel with every kind of control; move, resize, duplicate and
+    remove them; bind them to parameters; save, reopen, undo / redo.
+  - Export a panel and import it into another composition.
+  - Multi Toggle and Multi Select: change the count and the labels. In a
+    multi select only one stays on, also when a pad or OSC turns it on.
+  - Multi Select › Select layers: a press selects the layer; selecting a
+    layer in the grid lights its button, and a mapped pad's LED.
+  - Hold a button with a MIDI pad, a DMX channel, a gamepad button and a key:
+    on while held, off on release.
+  - The web page on a real phone and tablet (iOS and Android): two fingers at
+    once, turning the device, locking the screen while a button is held.
+  - An OSC Query app lists the controls under `/composition/signals/<panel>`.
+- **Mixer** (View › Panels › Mixer): fades between two layers and between two
+  groups, picture and sound; each curve; Cut, Fade and Auto-fade while clips
+  launch.
+- **MIDI clock** (Preferences › MIDI) with real gear or a DAW: following its
+  tempo and Start, and running it from LAVMFX for a few minutes without
+  drifting apart.
+- **Timecode out** (SMPTE panel): MTC and LTC into another app or a lighting
+  desk, also while the show timeline stops, jumps and loops.
+- **Soft takeover:** with a MIDI fader away from the value, try Pickup and
+  Fade; nothing should jump.
+- **Senders:** a slider and an LFO as OSC, a MIDI CC and a DMX channel to a
+  real receiver.
+- **Low / Mid / High tracks** (External FFT panel): drag them while music
+  plays; parameters set to L, M or H follow. Compare Smooth with Fall.
+- **Color LUT effect:** `.cube` files exported by different grading apps; the
+  picture should match a still graded with the same table in that app.
+- **OSC Query panel** (View › Panels › OSC Query) with real apps: they show up
+  under Apps, the tree is complete, made controls move the parameter over its
+  whole range, buttons, switches and colours too.
+- **Drop a signal on any control:** faders and buttons in the grid, clips,
+  columns, decks, toolbar, cue list, timeline and effect switches; right-click
+  to unlink; save, reopen, undo / redo.
+- **Media Bin** (View › Panels › Media Bin; passed on Linux 2026-12-20):
+  - On Windows and macOS: right-click a clip › Show in file manager selects
+    the file; dropping files and folders from the file manager.
+  - A MIDI pad controller: learn pads to bin slots (Ctrl+M, click a clip),
+    to < > ? and to page tabs. The pad LEDs light while their clip plays and
+    follow when the page changes; a removed clip's pad goes dark.
+  - A MIDI fader learnt to the free space of the clip wall
+    (`/composition/bins/1/clip`): sweeping plays each slot once; one learnt
+    to the free space of the page tabs row flips pages.
+  - An OSC app (TouchOSC or similar) reading the OSC Query tree: the bin
+    commands are listed under `/composition/bins/1`.
 - **NDI HX sources** (phone camera apps, HX cameras, Screen Capture HX):
   received like any NDI source; check the colours and that 4K HX keeps up.
 
@@ -210,8 +274,10 @@ When a check needs sound, start at a low volume.
   - The build now links the system libudev for game controllers, so check
     that it starts.
 - **Windows 10 / 11:**
-  - The portable zip on different GPUs: Vulkan and DirectX 12, fullscreen on
-    a second display, sound (WASAPI), MIDI and the log file.
+  - The portable zip on AMD and Intel GPUs: Vulkan and DirectX 12, fullscreen
+    on a second display, sound (WASAPI), MIDI and the log file. On an NVIDIA
+    laptop (Windows 11, 2026-12-21) `tools/mcp-check.py` passes with both;
+    DirectX 12 took 78 to 107 s to start.
 - **macOS:**
   - Building from source on Intel and Apple silicon, and reporting what
     fails.

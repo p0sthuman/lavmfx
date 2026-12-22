@@ -138,6 +138,7 @@ impl LavmfxApp {
             let sent = lavmfx_core::dmx::with_levels(lumis, &self.comp.dmx);
             let d = self.live_out.dmx.get_or_insert_with(crate::dmx::DmxOut::new);
             d.configure(&sent, self.prefs.dmx.adapter_ip(), &self.prefs.dmx.node_name);
+            d.set_extra(std::mem::take(&mut self.senders.merged));
         } else {
             self.live_out.dmx = None;
         }

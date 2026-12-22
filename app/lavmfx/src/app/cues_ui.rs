@@ -82,8 +82,10 @@ impl LavmfxApp {
             self.cue_state.look_job = None;
             let sel = self.control_selection();
             let look = showcues::capture(&mut self.comp, &sel, &addresses);
+            let chains = showcues::base_look_chains(&self.comp, &sel);
             let i = self.comp.cuelist.add(look);
             self.comp.cuelist.cues[i].name = "Base look".into();
+            self.comp.cuelist.cues[i].chains = chains;
             self.status = format!("Base look stored ({} values)", self.comp.cuelist.cues[i].values.len());
         }
     }
@@ -167,9 +169,18 @@ impl LavmfxApp {
             if !addrs.is_empty() {
                 let sel = self.control_selection();
                 let got = showcues::capture(&mut self.comp, &sel, &addrs);
+                // Effects touched (a value, or added / removed / moved): the
+                // cue keeps that owner's whole chain as it is now.
+                let owners = showcues::chain_owners(&addrs);
+                let chains = showcues::capture_chains(&self.comp, &sel, &owners);
                 let cue = &mut self.comp.cuelist.cues[ci];
                 for e in got {
                     cue.set(&e.address, e.value);
+                }
+                for c in chains {
+                    let owner = c.owner.clone();
+                    cue.set_chain(c);
+                    cue.prune_effect_values(&owner, |a| values.contains_key(a));
                 }
             }
         }
@@ -250,18 +261,18 @@ impl LavmfxApp {
         let pal = super::theme::pal(ui);
         // Wraps in a narrow panel rather than running under its neighbours.
         ui.horizontal_wrapped(|ui| {
-            use super::shortcuts::{LearnTarget, learn_target};
+            use super::shortcuts::LearnTarget;
             let back = ui
                 .button("Back")
                 .on_hover_text("Recall the cue before the last one recalled");
-            learn_target(ui, back.rect, LearnTarget::Address("/composition/cuelist/back".into()));
+            super::signals_ui::button_target(ui, &back, LearnTarget::Address("/composition/cuelist/back".into()));
             if back.clicked() {
                 self.step_cue(lavmfx_core::control::CueTarget::Prev);
             }
             let go = ui
                 .button("Next")
                 .on_hover_text("Recall the next cue (the first when none was recalled yet)");
-            learn_target(ui, go.rect, LearnTarget::Address("/composition/cuelist/go".into()));
+            super::signals_ui::button_target(ui, &go, LearnTarget::Address("/composition/cuelist/go".into()));
             if go.clicked() {
                 self.step_cue(lavmfx_core::control::CueTarget::Next);
             }
@@ -273,7 +284,7 @@ impl LavmfxApp {
                 "Recall the cues by themselves, one every few bars (in order, reverse or at random)",
                 egui::vec2(44.0, 20.0),
             );
-            learn_target(ui, r.rect, LearnTarget::Address("/composition/cuelist/auto".into()));
+            super::signals_ui::button_target(ui, &r, LearnTarget::Address("/composition/cuelist/auto".into()));
             if r.clicked() {
                 self.set_cue_auto(auto);
             }
@@ -383,9 +394,9 @@ impl LavmfxApp {
                             pal.button
                         });
                         let r = ui.add(go_b).on_hover_text("Recall this cue");
-                        super::shortcuts::learn_target(
+                        super::signals_ui::button_target(
                             ui,
-                            r.rect,
+                            &r,
                             super::shortcuts::LearnTarget::Address(format!("/composition/cuelist/{}/go", i + 1)),
                         );
                         if r.clicked() {

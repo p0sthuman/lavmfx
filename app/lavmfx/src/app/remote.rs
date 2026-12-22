@@ -42,6 +42,8 @@ pub struct Remote {
     last_full: Option<Instant>,
     /// Feedback ticks (selects the slice of values resent this tick).
     tick: u64,
+    /// Buttons held on the web page, and when it last said so.
+    web_held: HashMap<lavmfx_core::Id, Instant>,
     pub osc_status: String,
     pub web_status: String,
     /// Tablet grid window offset (layer, column).
@@ -55,6 +57,18 @@ pub struct Remote {
     /// composition's chase effects, see `tablet::chase_effects`); `None` =
     /// the first one that isn't bypassed.
     pub chase_pick: Option<usize>,
+}
+
+impl Remote {
+    /// Our own OSC Query announcement, while it's on.
+    pub fn announced(&self) -> Option<&lavmfx_io::mdns::Announce> {
+        self.announce.as_ref()
+    }
+
+    /// The OSC output of Preferences › OSC, while it's on.
+    pub fn osc_output(&mut self) -> Option<&mut OscOutput> {
+        self.osc_out.as_mut()
+    }
 }
 
 /// `%20` and the like in a URL path turned back into characters.
@@ -97,6 +111,10 @@ const SLOT_BUDGET: usize = 200;
 /// Unchanged values are resent once every this many feedback ticks (~1 s).
 const REFRESH_TICKS: u64 = 30;
 
+/// The page repeats a held button every 0.5 s; after this long without a
+/// word it's let go.
+const WEB_HOLD_S: f32 = 2.0;
+
 /// Clip `connected` states.
 const EMPTY: i64 = 0;
 const DISCONNECTED: i64 = 1;
@@ -106,8 +124,15 @@ impl LavmfxApp {
     /// Once per frame: apply preference changes, handle input, send feedback.
     pub(super) fn tick_remote(&mut self) {
         self.sync_remote();
+        self.drop_web_holds();
         let msgs = self.remote.osc_in.as_ref().map(OscInput::poll).unwrap_or_default();
         for m in msgs {
+            let what = if m.query {
+                "(query)".to_owned()
+            } else {
+                super::control_monitor::value_text(&m.value)
+            };
+            self.ctl_mon.note("OSC", format!("{} {what}", m.address));
             if m.address.starts_with("/lavmfx/") {
                 self.tablet_osc(&m);
                 continue;
@@ -359,13 +384,21 @@ impl LavmfxApp {
         let Some(out) = r.osc_out.as_mut() else { return };
         let slice = (r.tick % REFRESH_TICKS) as usize;
         for (i, (a, v)) in vals.into_iter().enumerate() {
-            if r.sent.get(&a) != Some(&v) || i % REFRESH_TICKS as usize == slice {
+            let changed = r.sent.get(&a) != Some(&v);
+            if changed || i % REFRESH_TICKS as usize == slice {
                 out.send(&a, &v);
+                // The Control Monitor shows changes, not the slow resend of every value.
+                if changed {
+                    self.ctl_mon
+                        .note_out("OSC", format!("{a} {}", super::control_monitor::value_text(&v)));
+                }
                 r.sent.insert(a, v);
             }
         }
         for (a, v) in slot_vals {
             out.send(&a, &v);
+            self.ctl_mon
+                .note_out("OSC", format!("{a} {}", super::control_monitor::value_text(&v)));
         }
         out.flush();
         super::prof::mark("osc: send");
@@ -376,6 +409,10 @@ impl LavmfxApp {
     fn rest(&mut self, r: HttpRequest) {
         if r.method == "GET" && (r.path == "/" || r.path.starts_with("/composition")) {
             self.osc_query(r);
+            return;
+        }
+        if r.path == "/panels" || r.path.starts_with("/panels/") {
+            self.web_panels(r);
             return;
         }
         let Some(path) = r.path.strip_prefix("/api/v1").map(str::to_owned) else {
@@ -441,6 +478,72 @@ impl LavmfxApp {
             }
             _ => r.respond(405, "text/plain", b"method not allowed".to_vec()),
         }
+    }
+
+    /// The control panels as a web page (`/panels`): the page, the panels'
+    /// state it polls, and what fingers on it did.
+    fn web_panels(&mut self, r: HttpRequest) {
+        use lavmfx_core::signal::web;
+        match (r.method.as_str(), r.path.trim_end_matches('/')) {
+            ("GET", "/panels") => r.respond(200, "text/html; charset=utf-8", include_bytes!("panels.html").to_vec()),
+            ("GET", "/panels/state") => {
+                let hex = |c: eframe::egui::Color32| format!("#{:02x}{:02x}{:02x}", c.r(), c.g(), c.b());
+                let t = super::theme::cur();
+                r.json(&serde_json::json!({
+                    "panels": web::state(&self.comp.signals, &lavmfx_core::trigger::held()),
+                    "theme": {
+                        "ground": hex(t.ground), "field": hex(t.field), "button": hex(t.button),
+                        "text": hex(t.text), "weak": hex(t.text_weak), "accent": hex(t.accent),
+                        "dim": hex(t.accent_dim), "on": hex(t.on_accent), "bad": hex(t.danger),
+                    },
+                }));
+            }
+            // `[[value id, value], …]`, in the order they happened.
+            ("POST", "/panels/set") => {
+                let Ok(list) = serde_json::from_str::<Vec<(lavmfx_core::Id, serde_json::Value)>>(&r.body) else {
+                    r.respond(400, "text/plain", b"body must be [[id, value], ...]".to_vec());
+                    return;
+                };
+                for (id, v) in &list {
+                    match web::touch(&mut self.comp.signals, *id, v) {
+                        Some(web::Touch::Hold(id, on)) => self.web_hold(id, on),
+                        Some(web::Touch::Set) => self.history_poke = Some(Instant::now()),
+                        // A control that's gone: the page redraws with its next poll.
+                        None => {}
+                    }
+                }
+                r.respond(204, "text/plain", Vec::new());
+            }
+            ("GET" | "POST", _) => r.respond(404, "text/plain", b"not found".to_vec()),
+            _ => r.respond(405, "text/plain", b"method not allowed".to_vec()),
+        }
+    }
+
+    /// A button on the web page went down (or is still held) or up.
+    fn web_hold(&mut self, id: lavmfx_core::Id, on: bool) {
+        lavmfx_core::trigger::hold(id, on);
+        if on {
+            self.remote.web_held.insert(id, Instant::now());
+        } else {
+            self.remote.web_held.remove(&id);
+        }
+    }
+
+    /// Let go of web page buttons whose page went away (closed, asleep, out
+    /// of reach) without a release.
+    fn drop_web_holds(&mut self) {
+        self.remote.web_held.retain(|id, at| {
+            let there = at.elapsed().as_secs_f32() < WEB_HOLD_S;
+            if !there {
+                lavmfx_core::trigger::hold(*id, false);
+            }
+            there
+        });
+    }
+
+    /// Port of the running webserver.
+    pub(super) fn web_port(&self) -> Option<u16> {
+        self.remote.web.as_ref().map(|w| w.port)
     }
 
     /// After a REST PUT: tempo follows, an undo step can be recorded.

@@ -76,7 +76,15 @@ pub enum Action {
         layer: usize,
         column: usize,
     },
+    /// A fader or signal over the layer's clips stands on this one: launch
+    /// it, unless it launched it last.
+    SweepClip {
+        layer: usize,
+        column: usize,
+    },
     ConnectColumn(usize),
+    /// [`SweepClip`](Self::SweepClip) for columns.
+    SweepColumn(usize),
     ConnectPrevColumn,
     ConnectNextColumn,
     ConnectPrevClip(usize),
@@ -89,6 +97,10 @@ pub enum Action {
     SelectNextDeck,
     TempoTap,
     Resync,
+    /// The toolbar's other tempo buttons (`/composition/tempocontroller/…`).
+    Tempo(TempoCmd),
+    /// Start / stop recording the composition (`/composition/record`).
+    ToggleRecord,
     /// Jump to a cue of a clip (`column` None = the layer's playing clip).
     JumpCue {
         layer: usize,
@@ -102,12 +114,414 @@ pub enum Action {
     ToggleCueAuto,
     /// Timeline transport (`/composition/timeline/…`).
     Timeline(TimelineCmd),
+    /// The timecode we send (`/composition/timecode/…`).
+    Timecode(TimecodeCmd),
     /// Set cue `cue` at the playhead (None, or past the last: a new one).
     SetCue {
         layer: usize,
         column: Option<usize>,
         cue: Option<usize>,
     },
+    /// A Media Bin command (`/composition/bins/<b>/…`), for the bin with this id.
+    Bin {
+        bin: crate::Id,
+        cmd: BinCmd,
+    },
+}
+
+/// Media Bin commands. Slots and pages are 0-based; a slot keeps its number
+/// while clips around it are removed (they leave gaps).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BinCmd {
+    /// Launch the clip in `slot` of `page` (None: the page the bin shows).
+    /// `fresh`: not when it's the clip the bin launched last (a fader
+    /// sweeping over the slots launches each once).
+    Connect {
+        page: Option<usize>,
+        slot: usize,
+        fresh: bool,
+    },
+    /// The next (1) / previous (-1) clip of the shown page.
+    Step(isize),
+    /// A random clip of the shown page.
+    Random,
+    /// Stop the bin's clips on their layers (and drop its waiting launches).
+    Clear,
+    /// Show page n.
+    Page(usize),
+    /// The next (1) / previous (-1) page.
+    StepPage(isize),
+    /// Settings of the bin's bar (`voice`, `trigger`, `layer`, `layers/<n>`,
+    /// `autoeject`, `preload`, `clickpreview`, `autopilot`), resolved against
+    /// the bin as it is.
+    Voice(crate::bin::Voice),
+    /// A [`CLIP_BEAT_SNAP`](crate::defaults::CLIP_BEAT_SNAP) option.
+    Trigger(&'static str),
+    /// Play on these layers only (by id); none = the selected layer.
+    Targets(TargetSet),
+    /// Tick (or untick) one layer.
+    Target {
+        layer: crate::Id,
+        on: bool,
+    },
+    AutoEject(bool),
+    Preload(bool),
+    /// A click previews instead of playing.
+    ClickPreviews(bool),
+    AutoPilot(crate::bin::BinAutoPilot),
+}
+
+/// The bin's layers when one address sets them all: none (the selected
+/// layer) or one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TargetSet {
+    Selected,
+    Only(crate::Id),
+}
+
+/// One of `n` options picked by a value: a number from 1, a float 0..1 over
+/// them, a step or a press (the next / previous after `cur`, wrapping), or a
+/// name (`by_name`) or number as text.
+fn pick_option(n: usize, cur: usize, v: &Value, by_name: impl Fn(&str) -> Option<usize>) -> Option<usize> {
+    if n == 0 {
+        return None;
+    }
+    match v {
+        Value::Int(i) if *i >= 1 => Some((*i as usize - 1).min(n - 1)),
+        Value::Float(f) => Some(((f.clamp(0.0, 1.0) * n as f64) as usize).min(n - 1)),
+        Value::Step(d) if *d < 0.0 => Some((cur + n - 1) % n),
+        Value::Step(d) if *d > 0.0 => Some((cur + 1) % n),
+        Value::Trigger => Some((cur + 1) % n),
+        Value::Str(s) => match s.trim().parse::<usize>() {
+            Ok(i) => i.checked_sub(1).filter(|&i| i < n),
+            Err(_) => by_name(s),
+        },
+        _ => None,
+    }
+}
+
+/// What a value sent to a row of slots (`…/clip`, `…/column`) picks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SlotPick {
+    /// This slot (0-based).
+    At(usize),
+    /// The slot a fader stands on: launched once, however often it moves there.
+    Sweep(usize),
+    /// The next (1) / previous (-1) one.
+    Step(isize),
+}
+
+/// An int is a slot number (from 1), a float 0..1 sweeps over the `n` slots,
+/// a step moves to the next / previous (a bare press: the next); text is a
+/// slot number or a name (`by_name`).
+fn pick_slot(n: usize, v: &Value, by_name: impl Fn(&str) -> Option<usize>) -> Option<SlotPick> {
+    match v {
+        Value::Int(i) if *i >= 1 => Some(SlotPick::At(*i as usize - 1)),
+        Value::Float(f) if n > 0 => Some(SlotPick::Sweep(((f.clamp(0.0, 1.0) * n as f64) as usize).min(n - 1))),
+        Value::Step(d) if *d != 0.0 => Some(SlotPick::Step(d.signum() as isize)),
+        Value::Trigger => Some(SlotPick::Step(1)),
+        Value::Str(s) => match s.trim().parse::<usize>() {
+            Ok(i) => i.checked_sub(1),
+            Err(_) => by_name(s),
+        }
+        .map(SlotPick::At),
+        _ => None,
+    }
+}
+
+/// How many slots of layer `l` a fader sweeps over: up to its last clip.
+pub fn clip_slots(l: &crate::model::Layer) -> usize {
+    l.clips.iter().rposition(|c| !c.is_empty()).map_or(0, |i| i + 1)
+}
+
+/// How many columns a fader sweeps over: not the spare one on the right.
+pub fn column_slots(comp: &Composition) -> usize {
+    comp.columns.len().saturating_sub(1).max(1).min(comp.columns.len())
+}
+
+/// `/composition/layers/<l>/clip` and `/composition/column`: a grid clip or
+/// a column picked by value ([`pick_slot`]). `None`: another address.
+fn pick_action(comp: &Composition, segs: &[&str], v: &Value) -> Option<Outcome> {
+    let out = |a| Some(Outcome::Action(a));
+    match segs {
+        ["layers", l, "clip"] => {
+            let layer = index(l)?;
+            let x = comp.layers.get(layer)?;
+            let by_name = |s: &str| {
+                x.clips
+                    .iter()
+                    .position(|c| !c.is_empty() && norm(&c.name.value) == norm(s))
+            };
+            match pick_slot(clip_slots(x), v, by_name) {
+                Some(SlotPick::At(column)) => out(Action::ConnectClip {
+                    layer,
+                    column,
+                    on: true,
+                }),
+                Some(SlotPick::Sweep(column)) => out(Action::SweepClip { layer, column }),
+                Some(SlotPick::Step(1)) => out(Action::ConnectNextClip(layer)),
+                Some(SlotPick::Step(_)) => out(Action::ConnectPrevClip(layer)),
+                None => Some(Outcome::Ignored),
+            }
+        }
+        ["column"] => {
+            let by_name = |s: &str| comp.columns.iter().position(|c| norm(&c.name.value) == norm(s));
+            match pick_slot(column_slots(comp), v, by_name) {
+                Some(SlotPick::At(c)) => out(Action::ConnectColumn(c)),
+                Some(SlotPick::Sweep(c)) => out(Action::SweepColumn(c)),
+                Some(SlotPick::Step(1)) => out(Action::ConnectNextColumn),
+                Some(SlotPick::Step(_)) => out(Action::ConnectPrevColumn),
+                None => Some(Outcome::Ignored),
+            }
+        }
+        _ => None,
+    }
+}
+
+/// A switch set by a value: on / off as given (a float from 0.5 is on), a
+/// press or step flips `cur`.
+fn switch_value(cur: bool, v: &Value) -> Option<bool> {
+    match v {
+        Value::Bool(b) => Some(*b),
+        Value::Int(i) => Some(*i != 0),
+        Value::Float(f) => Some(*f >= 0.5),
+        Value::Trigger | Value::Step(_) => Some(!cur),
+        Value::Str(s) => match norm(s).as_str() {
+            "on" | "true" | "1" => Some(true),
+            "off" | "false" | "0" => Some(false),
+            _ => None,
+        },
+    }
+}
+
+/// What a bin address lights on a controller (see [`bin_lamp`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BinLamp {
+    /// Lit while this bin clip plays.
+    Clip(crate::Id),
+    /// Lit while the bin shows this page.
+    Page { bin: crate::Id, page: usize },
+    /// A slot with nothing in it (a gap, past the end): dark.
+    Off,
+}
+
+/// The bin a segment names: its number (1-based) or its name (compared as
+/// [`norm`] makes it).
+fn find_bin<'a>(comp: &'a Composition, seg: &str) -> Option<&'a crate::bin::MediaBin> {
+    match seg.parse::<usize>() {
+        Ok(n) => comp.bins.get(n.checked_sub(1)?),
+        Err(_) => comp.bins.iter().find(|b| norm(&b.name) == seg),
+    }
+}
+
+/// `/composition/bins/<b>/…` (segments after `bins`) with value `v`.
+/// `None`: no such bin or address.
+fn bin_action(comp: &Composition, sel: &Selection, segs: &[&str], v: &Value) -> Option<Outcome> {
+    use BinCmd::*;
+    let (b, rest) = segs.split_first()?;
+    let bin = find_bin(comp, b)?;
+    let out = |cmd| Outcome::Action(Action::Bin { bin: bin.id, cmd });
+    let press = |cmd| Some(if v.pressed() { out(cmd) } else { Outcome::Ignored });
+    match rest {
+        ["clips", i, "connect"] => press(Connect {
+            page: None,
+            slot: index(i)?,
+            fresh: false,
+        }),
+        ["pages", p, "clips", i, "connect"] => press(Connect {
+            page: Some(index(p)?),
+            slot: index(i)?,
+            fresh: false,
+        }),
+        ["pages", p, "select"] => press(Page(index(p)?)),
+        ["connectnextclip" | "next"] => press(Step(1)),
+        ["connectprevclip" | "prev" | "previous"] => press(Step(-1)),
+        ["connectrandomclip" | "random"] => press(Random),
+        ["clear" | "disconnect"] => press(Clear),
+        ["selectnextpage" | "nextpage"] => press(StepPage(1)),
+        ["selectprevpage" | "prevpage" | "previouspage"] => press(StepPage(-1)),
+        // By value: an int is a slot number (1-based), a float 0..1 sweeps
+        // over the shown page's slots, a step moves to the next / previous
+        // (a bare press: the next); text (REST) is a slot number or a clip name.
+        ["clip"] => {
+            let page = bin.current()?;
+            let by_name = |s: &str| {
+                page.clips
+                    .iter()
+                    .position(|c| !c.is_empty() && norm(&c.name.value) == norm(s))
+            };
+            let at = |slot, fresh| {
+                out(Connect {
+                    page: None,
+                    slot,
+                    fresh,
+                })
+            };
+            Some(match pick_slot(page.clips.len(), v, by_name) {
+                Some(SlotPick::At(slot)) => at(slot, false),
+                Some(SlotPick::Sweep(slot)) => at(slot, true),
+                Some(SlotPick::Step(d)) => out(Step(d)),
+                None => Outcome::Ignored,
+            })
+        }
+        ["voice"] => {
+            use crate::bin::Voice as V;
+            let cur = V::ALL.iter().position(|x| *x == bin.voice).unwrap_or(0);
+            let i = pick_option(V::ALL.len(), cur, v, |s| {
+                V::from_name(s).and_then(|x| V::ALL.iter().position(|y| *y == x))
+            });
+            Some(i.map_or(Outcome::Ignored, |i| out(BinCmd::Voice(V::ALL[i]))))
+        }
+        ["autopilot"] => {
+            use crate::bin::BinAutoPilot as A;
+            // The autopilot of the layer the bin plays on.
+            let selected = sel.layer.and_then(|l| comp.layers.get(l)).map(|l| l.id);
+            let now = comp.bin_autopilot(bin, selected);
+            let cur = A::ALL.iter().position(|x| *x == now).unwrap_or(0);
+            let i = pick_option(A::ALL.len(), cur, v, |s| {
+                A::from_name(s).and_then(|x| A::ALL.iter().position(|y| *y == x))
+            });
+            Some(i.map_or(Outcome::Ignored, |i| out(BinCmd::AutoPilot(A::ALL[i]))))
+        }
+        ["trigger" | "quantise"] => {
+            use crate::defaults::CLIP_BEAT_SNAP as OPTS;
+            let cur = OPTS.iter().position(|o| *o == bin.quantise).unwrap_or(0);
+            let i = pick_option(OPTS.len(), cur, v, |s| {
+                let s = match norm(s).as_str() {
+                    "immediately" => "none".to_owned(),
+                    "composition" => norm(OPTS[0]),
+                    n => n.to_owned(),
+                };
+                OPTS.iter().position(|o| norm(o) == s)
+            });
+            Some(i.map_or(Outcome::Ignored, |i| out(BinCmd::Trigger(OPTS[i]))))
+        }
+        // One layer to play on (0 / "selected": the selected layer), or a
+        // float over "selected" and each layer, a press: the next of those.
+        ["layer"] => {
+            let ids: Vec<crate::Id> = comp.layers.iter().map(|l| l.id).collect();
+            let cur = match bin.targets.as_slice() {
+                [one] => ids.iter().position(|i| i == one).map_or(0, |k| k + 1),
+                _ => 0,
+            };
+            let pick = match v {
+                Value::Int(0) => Some(0),
+                Value::Int(i) if *i >= 1 => Some((*i as usize).min(ids.len())),
+                Value::Str(s) if norm(s) == "selected" => Some(0),
+                Value::Str(s) => match s.trim().parse::<usize>() {
+                    Ok(i) => Some(i.min(ids.len())),
+                    Err(_) => comp
+                        .layers
+                        .iter()
+                        .position(|l| norm(&l.name.value) == norm(s))
+                        .map(|k| k + 1),
+                },
+                _ => pick_option(ids.len() + 1, cur, v, |_| None),
+            };
+            Some(match pick {
+                Some(0) => out(Targets(TargetSet::Selected)),
+                Some(k) => out(Targets(TargetSet::Only(ids[k - 1]))),
+                None => Outcome::Ignored,
+            })
+        }
+        ["layers", n] => {
+            let layer = comp.layers.get(index(n)?)?.id;
+            let cur = bin.targets.contains(&layer);
+            Some(switch_value(cur, v).map_or(Outcome::Ignored, |on| out(Target { layer, on })))
+        }
+        ["autoeject"] => Some(switch_value(bin.auto_eject, v).map_or(Outcome::Ignored, |on| out(AutoEject(on)))),
+        ["preload"] => Some(switch_value(bin.preload, v).map_or(Outcome::Ignored, |on| out(Preload(on)))),
+        ["clickpreview"] => {
+            Some(switch_value(bin.click_previews, v).map_or(Outcome::Ignored, |on| out(ClickPreviews(on))))
+        }
+        ["page"] => Some(match *v {
+            Value::Str(ref s) => {
+                let page = match s.trim().parse::<usize>() {
+                    Ok(n) => n.checked_sub(1),
+                    Err(_) => bin.pages.iter().position(|p| norm(&p.name) == norm(s)),
+                };
+                page.map_or(Outcome::Ignored, |p| out(Page(p)))
+            }
+            Value::Int(n) if n >= 1 => out(Page(n as usize - 1)),
+            Value::Float(f) => {
+                let n = bin.pages.len().max(1);
+                out(Page(((f.clamp(0.0, 1.0) * n as f64) as usize).min(n - 1)))
+            }
+            Value::Step(d) if d != 0.0 => out(StepPage(d.signum() as isize)),
+            Value::Trigger => out(StepPage(1)),
+            _ => Outcome::Ignored,
+        }),
+        _ => None,
+    }
+}
+
+/// The bin clip or page a control address lights (MIDI feedback): a slot's
+/// `connect` (the clip in it now) or a page's `select`.
+pub fn bin_lamp(comp: &Composition, address: &str) -> Option<BinLamp> {
+    let segs = segments(address, &Selection::default())?;
+    let refs: Vec<&str> = segs.iter().map(String::as_str).collect();
+    let ["bins", b, rest @ ..] = refs.as_slice() else {
+        return None;
+    };
+    let bin = find_bin(comp, b)?;
+    let (page, slot) = match rest {
+        ["clips", i, "connect"] => (bin.page, index(i)?),
+        ["pages", p, "clips", i, "connect"] => (index(p)?, index(i)?),
+        ["pages", p, "select"] => {
+            return Some(BinLamp::Page {
+                bin: bin.id,
+                page: index(p)?,
+            });
+        }
+        _ => return None,
+    };
+    Some(
+        bin.clip((page, slot))
+            .filter(|c| !c.is_empty())
+            .map_or(BinLamp::Off, |c| BinLamp::Clip(c.id)),
+    )
+}
+
+/// Commands to the free-running timecode generator.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TimecodeCmd {
+    Start,
+    Stop,
+    Toggle,
+    /// Back to the start timecode (running or not stays as it is).
+    Restart,
+}
+
+/// Tempo commands: the toolbar's buttons next to BPM.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TempoCmd {
+    /// −1 BPM (`tempominus`).
+    Minus,
+    /// +1 BPM (`tempoplus`).
+    Plus,
+    /// Half the tempo (`tempohalve`).
+    Halve,
+    /// Double the tempo (`tempodouble`).
+    Double,
+    /// Nudge slower while `true` (held: `tempopull`).
+    Pull(bool),
+    /// Nudge faster while `true` (held: `tempopush`).
+    Push(bool),
+    /// Follow the tempo detected on the External FFT input, on / off (`autotempo`).
+    ToggleAuto,
+    /// Stop / run the beat clock (`pause`).
+    TogglePause,
+    /// Ableton Link on / off (`link`).
+    ToggleLink,
+}
+
+/// Addresses held from press to release: the press is `true`, the release
+/// `false` (tempo nudge).
+pub fn is_held(address: &str) -> bool {
+    matches!(
+        address.rsplit('/').next().map(norm).as_deref(),
+        Some("tempopull" | "tempopush")
+    )
 }
 
 /// Timeline transport commands.
@@ -210,6 +624,10 @@ fn segments(address: &str, sel: &Selection) -> Option<Vec<String>> {
             _ => out.push(s),
         }
     }
+    // `/composition/signals/<name>` is short for the value node's `…/value`.
+    if out.len() == 2 && out[0] == "signals" {
+        out.push("value".into());
+    }
     Some(out)
 }
 
@@ -227,10 +645,24 @@ fn action(segs: &[&str]) -> Option<Action> {
         ["selectnextdeck"] => SelectNextDeck,
         ["tempocontroller", "tempotap"] => TempoTap,
         ["tempocontroller", "resync"] => Resync,
+        ["tempocontroller", "tempominus"] => Tempo(TempoCmd::Minus),
+        ["tempocontroller", "tempoplus"] => Tempo(TempoCmd::Plus),
+        ["tempocontroller", "tempohalve"] => Tempo(TempoCmd::Halve),
+        ["tempocontroller", "tempodouble"] => Tempo(TempoCmd::Double),
+        ["tempocontroller", "tempopull"] => Tempo(TempoCmd::Pull(true)),
+        ["tempocontroller", "tempopush"] => Tempo(TempoCmd::Push(true)),
+        ["tempocontroller", "autotempo"] => Tempo(TempoCmd::ToggleAuto),
+        ["tempocontroller", "pause"] => Tempo(TempoCmd::TogglePause),
+        ["tempocontroller", "link"] => Tempo(TempoCmd::ToggleLink),
+        ["record"] => ToggleRecord,
         ["cuelist", "go"] => RecallCue(CueTarget::Next),
         ["cuelist", "back"] => RecallCue(CueTarget::Prev),
         ["cuelist", "auto"] => ToggleCueAuto,
         ["cuelist", n, "go"] => RecallCue(CueTarget::Index(index(n)?)),
+        ["timecode", "start"] => Timecode(TimecodeCmd::Start),
+        ["timecode", "stop"] => Timecode(TimecodeCmd::Stop),
+        ["timecode", "toggle"] => Timecode(TimecodeCmd::Toggle),
+        ["timecode", "restart"] => Timecode(TimecodeCmd::Restart),
         ["timeline", "play"] => Timeline(TimelineCmd::Play),
         ["timeline", "stop"] => Timeline(TimelineCmd::Stop),
         ["timeline", "toggle"] => Timeline(TimelineCmd::Toggle),
@@ -267,13 +699,36 @@ pub fn apply(comp: &mut Composition, sel: &Selection, address: &str, v: &Value) 
         return Outcome::Unknown;
     };
     let refs: Vec<&str> = segs.iter().map(String::as_str).collect();
+    if let ["bins", rest @ ..] = refs.as_slice() {
+        return bin_action(comp, sel, rest, v).unwrap_or(Outcome::Unknown);
+    }
+    if let Some(out) = pick_action(comp, &refs, v) {
+        return out;
+    }
+    if let ["mixers", m, cmd] = refs.as_slice()
+        && crate::mixer::COMMANDS.iter().any(|(c, _)| c == cmd)
+    {
+        let Some(i) = crate::mixer::find(&comp.mixers, m) else {
+            return Outcome::Unknown;
+        };
+        if !v.pressed() {
+            return Outcome::Ignored;
+        }
+        crate::mixer::command(&mut comp.mixers[i], cmd);
+        return Outcome::Changed;
+    }
     if let Some(mut a) = action(&refs) {
         let pressed = v.pressed();
-        if let Action::ConnectClip { on, .. } = &mut a {
+        if let Action::ConnectClip { on, .. } | Action::Tempo(TempoCmd::Pull(on) | TempoCmd::Push(on)) = &mut a {
             *on = pressed;
             return Outcome::Action(a);
         }
         return if pressed { Outcome::Action(a) } else { Outcome::Ignored };
+    }
+    if let Some((path, mark)) = mark_path(&refs)
+        && let Some(found) = with_mark(comp, &path, mark, v.pressed())
+    {
+        return if found { Outcome::Changed } else { Outcome::Ignored };
     }
     let r = with_param(comp, &refs, true, |p| write(p, v));
     match r {
@@ -283,12 +738,144 @@ pub fn apply(comp: &mut Composition, sel: &Selection, address: &str, v: &Value) 
     }
 }
 
+/// `f` on the range parameter at `address` as a [`crate::RangeParam`]
+/// (drive, inputs and all), written back when `f` says it changed. `None`
+/// when there's no range parameter there.
+pub fn with_range<R>(
+    comp: &mut Composition,
+    sel: &Selection,
+    address: &str,
+    f: impl FnOnce(&mut crate::RangeParam) -> (R, bool),
+) -> Option<R> {
+    let segs = segments(address, sel)?;
+    let refs: Vec<&str> = segs.iter().map(String::as_str).collect();
+    with_param(comp, &refs, true, |m| {
+        if m.get("valuetype").and_then(J::as_str) != Some("ParamRange") {
+            return (None, false);
+        }
+        let Ok(mut p) = serde_json::from_value::<crate::RangeParam>(J::Object(m.clone())) else {
+            return (None, false);
+        };
+        let (r, changed) = f(&mut p);
+        if changed {
+            ROUND_TRIP.with(|r| r.set(true));
+            let back = serde_json::to_value(&p);
+            ROUND_TRIP.with(|r| r.set(false));
+            match back {
+                Ok(J::Object(n)) => *m = n,
+                _ => return (None, false),
+            }
+        }
+        (Some(r), changed)
+    })
+    .flatten()
+}
+
+/// `f` on the colour parameter at `address` as a [`crate::param::ColorParam`]
+/// (inputs and all), written back when `f` says it changed. `None` when
+/// there's no colour parameter there.
+pub fn with_color<R>(
+    comp: &mut Composition,
+    sel: &Selection,
+    address: &str,
+    f: impl FnOnce(&mut crate::param::ColorParam) -> (R, bool),
+) -> Option<R> {
+    let segs = segments(address, sel)?;
+    let refs: Vec<&str> = segs.iter().map(String::as_str).collect();
+    with_param(comp, &refs, true, |m| {
+        if m.get("valuetype").and_then(J::as_str) != Some("ParamColor") {
+            return (None, false);
+        }
+        let Ok(mut p) = serde_json::from_value::<crate::param::ColorParam>(J::Object(m.clone())) else {
+            return (None, false);
+        };
+        let (r, changed) = f(&mut p);
+        if changed {
+            match serde_json::to_value(&p) {
+                Ok(J::Object(n)) => *m = n,
+                _ => return (None, false),
+            }
+        }
+        (Some(r), changed)
+    })
+    .flatten()
+}
+
 /// Current value of the param at `address`: ranges normalised 0..1 (as OSC
 /// sends them), booleans, choice indices, strings.
 pub fn read(comp: &mut Composition, sel: &Selection, address: &str) -> Option<Value> {
     let segs = segments(address, sel)?;
     let refs: Vec<&str> = segs.iter().map(String::as_str).collect();
+    if let Some((path, Mark::At(n))) = mark_path(&refs)
+        && let Some(on) = with_param(comp, &path, false, |p| {
+            let p = serde_json::from_value::<crate::RangeParam>(J::Object(p.clone())).ok();
+            (
+                p.filter(|p| n < p.marks.len()).map(|p| p.mark_at(p.value) == Some(n)),
+                false,
+            )
+        })
+        .flatten()
+    {
+        return Some(Value::Bool(on));
+    }
     with_param(comp, &refs, false, |p| (read_param(p), false))?
+}
+
+/// Snap marks of a range parameter: `<parameter>/marks/<n>` (from 1),
+/// `<parameter>/nextmark`, `<parameter>/prevmark` jump to one when pressed.
+/// Reading `marks/<n>` says whether the parameter stands on it.
+#[derive(Clone, Copy)]
+enum Mark {
+    At(usize),
+    Next,
+    Prev,
+}
+
+/// The parameter's path and the mark, if `segs` name one.
+fn mark_path<'a>(segs: &[&'a str]) -> Option<(Vec<&'a str>, Mark)> {
+    let (path, mark) = match segs {
+        [path @ .., "marks", n] => (path, Mark::At(index(n)?)),
+        [path @ .., "nextmark"] => (path, Mark::Next),
+        [path @ .., "prevmark"] => (path, Mark::Prev),
+        _ => return None,
+    };
+    let mut path = path.to_vec();
+    // The short form of a value signal, as in [`segments`].
+    if path.len() == 2 && path[0] == "signals" {
+        path.push("value");
+    }
+    Some((path, mark))
+}
+
+/// Jump to `mark` of the range parameter at `path` when `pressed`. `None`:
+/// no range parameter there, or no such mark.
+fn with_mark(comp: &mut Composition, path: &[&str], mark: Mark, pressed: bool) -> Option<bool> {
+    with_param(comp, path, true, |m| {
+        if m.get("valuetype").and_then(J::as_str) != Some("ParamRange") {
+            return (None, false);
+        }
+        let Ok(p) = serde_json::from_value::<crate::RangeParam>(J::Object(m.clone())) else {
+            return (None, false);
+        };
+        let to = match mark {
+            Mark::At(n) => p.marks.get(n).copied(),
+            Mark::Next => p.step_mark(true),
+            Mark::Prev => p.step_mark(false),
+        };
+        let Some(to) = to else { return (None, false) };
+        if pressed {
+            m.insert("value".into(), J::from(to.clamp(p.min, p.max)));
+        }
+        (Some(pressed), pressed)
+    })
+    .flatten()
+}
+
+/// The id of the param (a value, a switch, a button) at `address`.
+pub fn param_id(comp: &mut Composition, sel: &Selection, address: &str) -> Option<crate::Id> {
+    let segs = segments(address, sel)?;
+    let refs: Vec<&str> = segs.iter().map(String::as_str).collect();
+    with_param(comp, &refs, false, |p| (p.get("id").and_then(J::as_i64), false))?
 }
 
 /// The param at `address` as its REST JSON (value in its own units, with
@@ -450,7 +1037,9 @@ fn owner_light_json(comp: &mut Composition, owner: &[&str]) -> Option<J> {
             let columns = std::mem::take(&mut comp.columns);
             let groups = std::mem::take(&mut comp.layergroups);
             let cues = std::mem::take(&mut comp.cuelist);
+            let bins = std::mem::take(&mut comp.bins);
             let v = serde_json::to_value(&*comp).ok();
+            comp.bins = bins;
             comp.decks = decks;
             comp.layers = layers;
             comp.columns = columns;
@@ -499,6 +1088,8 @@ pub fn owner_json(comp: &Composition, sel: &Selection, address: &str) -> Option<
         m.remove("chase");
         m.remove("cuelist");
         m.remove("timeline");
+        m.remove("bins");
+        m.remove("mixers");
         m.remove("dmx");
         m.remove("view_state");
     }
@@ -720,6 +1311,10 @@ pub(crate) fn walk_params(v: &J, path: String, f: &mut dyn FnMut(String, &J)) {
                 if k == "drive" || k == "view" {
                     continue;
                 }
+                if k == "controls" && x.is_array() {
+                    walk_params(x, path.clone(), f); // left out of a panel's addresses
+                    continue;
+                }
                 walk_params(x, format!("{path}/{}", norm(k)), f);
             }
         }
@@ -923,12 +1518,22 @@ enum Step {
 /// Levels OSC paths may leave out.
 const SKIPPABLE: &[&str] = &["params", "effect", "mixer", "sourceparams", "track", "controls"];
 
+/// Where a panel control with a single value keeps it.
+const CONTROL_VALUES: [&str; 3] = ["value", "press", "colour"];
+
 fn is_param_json(v: &J) -> bool {
     v.get("valuetype").is_some_and(J::is_string)
 }
 
 fn locate(v: &J, segs: &[&str], out: &mut Vec<Step>) -> bool {
     let Some((seg, rest)) = segs.split_first() else {
+        // A panel control with one value stands for it.
+        if v.get("control").is_some_and(J::is_string)
+            && let Some(k) = CONTROL_VALUES.iter().find(|k| v.get(**k).is_some_and(is_param_json))
+        {
+            out.push(Step::Key((*k).to_owned()));
+            return true;
+        }
         return is_param_json(v);
     };
     match v {
@@ -941,7 +1546,11 @@ fn locate(v: &J, segs: &[&str], out: &mut Vec<Step>) -> bool {
                 out.pop();
             }
             for k in SKIPPABLE {
-                if let Some(child) = m.get(*k).filter(|c| c.is_object()) {
+                // A panel's `controls` are a list of named ones.
+                if let Some(child) = m
+                    .get(*k)
+                    .filter(|c| c.is_object() || (*k == "controls" && c.is_array()))
+                {
                     out.push(Step::Key((*k).to_owned()));
                     if locate(child, segs, out) {
                         return true;
@@ -975,6 +1584,44 @@ fn locate(v: &J, segs: &[&str], out: &mut Vec<Step>) -> bool {
 
 fn num(p: &Map<String, J>, k: &str) -> Option<f64> {
     p.get(k).and_then(J::as_f64)
+}
+
+/// A switch's value as text; numbers are on from 0.5.
+fn switch_text(s: &str) -> Option<bool> {
+    let s = s.trim();
+    match s.to_ascii_lowercase().as_str() {
+        "true" | "on" => Some(true),
+        "false" | "off" => Some(false),
+        _ => s.parse::<f64>().ok().map(|x| x >= 0.5),
+    }
+}
+
+/// An option's index (from 0) as text.
+fn option_index(s: &str, options: usize) -> Option<usize> {
+    s.trim().parse().ok().filter(|&i| i < options)
+}
+
+/// Why the text `s` can't be a value of the parameter at `address`, with
+/// what it takes; `None` when it can, or when no parameter is there.
+pub fn refusal(comp: &mut Composition, sel: &Selection, address: &str, s: &str) -> Option<String> {
+    let p = param_json(comp, sel, address)?;
+    let takes = match p.get("valuetype")?.as_str()? {
+        "ParamRange" | "ParamNumber" if s.trim().parse::<f64>().is_err() => match (&p["min"], &p["max"]) {
+            (J::Null, _) | (_, J::Null) => "a number".to_owned(),
+            (min, max) => format!("a number {min}..{max}"),
+        },
+        "ParamBoolean" if switch_text(s).is_none() => "true or false".to_owned(),
+        "ParamChoice" => {
+            let opts: Vec<&str> = p["options"].as_array()?.iter().filter_map(J::as_str).collect();
+            if opts.iter().any(|o| o.eq_ignore_ascii_case(s.trim())) || option_index(s, opts.len()).is_some() {
+                return None;
+            }
+            format!("one of {}", opts.join(", "))
+        }
+        "ParamColor" if !crate::effects::is_color(s) => "a colour like \"#rrggbb\" or \"#rrggbbaa\"".to_owned(),
+        _ => return None,
+    };
+    Some(format!("'{s}' doesn't fit {address}: it takes {takes}"))
 }
 
 /// Write `v` into the param object; true when its value changed.
@@ -1020,7 +1667,10 @@ fn write(p: &mut Map<String, J>, v: &Value) -> (bool, bool) {
             let cur = p.get("value").and_then(J::as_bool).unwrap_or(false);
             let b = match v {
                 Value::Trigger | Value::Step(_) => !cur,
-                Value::Str(s) => matches!(s.trim(), "1" | "true" | "on"),
+                Value::Str(s) => match switch_text(s) {
+                    Some(b) => b,
+                    None => return (false, false),
+                },
                 v => v.pressed(),
             };
             p.insert("value".into(), J::Bool(b));
@@ -1044,7 +1694,10 @@ fn write(p: &mut Map<String, J>, v: &Value) -> (bool, bool) {
                 Value::Bool(b) => *b as i64,
                 Value::Str(s) => match opts.iter().position(|o| o.eq_ignore_ascii_case(s.trim())) {
                     Some(i) => i as i64,
-                    None => return (false, false),
+                    None => match option_index(s, opts.len()) {
+                        Some(i) => i as i64,
+                        None => return (false, false),
+                    },
                 },
             }
             .clamp(0, n - 1);
@@ -1057,10 +1710,14 @@ fn write(p: &mut Map<String, J>, v: &Value) -> (bool, bool) {
         }
         "ParamEvent" => {
             // A button: pressed fires it (nothing in the composition changes).
-            if v.pressed()
-                && let Some(id) = p.get("id").and_then(J::as_i64)
-            {
-                crate::trigger::fire(id);
+            // A value also says when it's let go (panel buttons hold).
+            if let Some(id) = p.get("id").and_then(J::as_i64) {
+                match v {
+                    Value::Trigger | Value::Step(_) => crate::trigger::fire(id),
+                    _ if p.get("holds") == Some(&J::Bool(true)) => crate::trigger::hold(id, v.pressed()),
+                    _ if v.pressed() => crate::trigger::fire(id),
+                    _ => {}
+                }
             }
             return (false, false);
         }
@@ -1090,11 +1747,306 @@ mod tests {
     use super::*;
     use crate::drive::Source;
 
+    #[test]
+    fn snap_marks() {
+        let mut c = Composition::new("T", 2, 1);
+        let a = "/composition/layers/1/master";
+        c.layers[0].master.set(0.1);
+        let go = |c: &mut Composition, end: &str, v: Value| apply(c, &sel(), &format!("{a}/{end}"), &v);
+        assert_eq!(go(&mut c, "marks/1", Value::Trigger), Outcome::Unknown, "no marks yet");
+        for m in [0.75, 0.25, 0.25] {
+            c.layers[0].master.add_mark(m);
+        }
+        assert_eq!(c.layers[0].master.marks, [0.25, 0.75]);
+        assert_eq!(go(&mut c, "marks/2", Value::Trigger), Outcome::Changed);
+        assert_eq!(c.layers[0].master.value, 0.75);
+        assert_eq!(read(&mut c, &sel(), &format!("{a}/marks/2")), Some(Value::Bool(true)));
+        assert_eq!(read(&mut c, &sel(), &format!("{a}/marks/1")), Some(Value::Bool(false)));
+        assert_eq!(go(&mut c, "marks/1", Value::Bool(false)), Outcome::Ignored, "a release");
+        go(&mut c, "nextmark", Value::Trigger);
+        assert_eq!(c.layers[0].master.value, 0.25, "round to the first");
+        go(&mut c, "prevmark", Value::Trigger);
+        assert_eq!(c.layers[0].master.value, 0.75);
+        assert_eq!(go(&mut c, "marks/3", Value::Trigger), Outcome::Unknown);
+        // The parameter itself is as before, and marks are saved with it.
+        assert_eq!(read(&mut c, &sel(), a), Some(Value::Float(0.75)));
+        let j = serde_json::to_string(&c).unwrap();
+        assert_eq!(
+            serde_json::from_str::<Composition>(&j).unwrap().layers[0].master.marks,
+            [0.25, 0.75]
+        );
+        // A value signal's short address too.
+        let id = c.signals.add_value(&mut c.ids, 0.0);
+        c.signals.rename(id, "Fader").unwrap();
+        with_range(&mut c, &sel(), "/composition/signals/fader", |p| {
+            (p.add_mark(0.5), true)
+        });
+        assert_eq!(
+            apply(&mut c, &sel(), "/composition/signals/fader/marks/1", &Value::Trigger),
+            Outcome::Changed
+        );
+        assert_eq!(c.signals.value_of(id), Some(0.5));
+    }
+
     fn sel() -> Selection {
         Selection {
             layer: Some(1),
             clip: Some((0, 2)),
         }
+    }
+
+    #[test]
+    fn clips_and_columns_by_value() {
+        use crate::{FrameRate, VideoFileInfo};
+        let mut c = Composition::new("T", 3, 6);
+        for (l, k, name) in [(0, 0, "Red"), (0, 1, "Blue Sky"), (0, 3, "Green"), (2, 4, "X")] {
+            let info = VideoFileInfo {
+                path: format!("{name}.mov"),
+                exists: true,
+                duration: String::new(),
+                duration_ms: 1000.0,
+                framerate: FrameRate { num: 30, denom: 1 },
+                width: 2,
+                height: 2,
+            };
+            let ids = &mut c.ids;
+            c.layers[l].clips[k].load_video(ids, name, info);
+        }
+        let mut go = |a: &str, v: Value| apply(&mut c, &sel(), a, &v);
+        let a = "/composition/layers/1/clip";
+        let clip = |column| {
+            Outcome::Action(Action::ConnectClip {
+                layer: 0,
+                column,
+                on: true,
+            })
+        };
+        let sweep = |column| Outcome::Action(Action::SweepClip { layer: 0, column });
+        assert_eq!(go(a, Value::Int(2)), clip(1));
+        assert_eq!(go(a, Value::Int(0)), Outcome::Ignored);
+        assert_eq!(go(a, Value::Str("blue sky".into())), clip(1));
+        assert_eq!(go(a, Value::Str("4".into())), clip(3));
+        assert_eq!(go(a, Value::Str("nope".into())), Outcome::Ignored);
+        // Four slots: up to the last clip, the gap counts.
+        for (f, k) in [(0.0, 0), (0.24, 0), (0.25, 1), (0.6, 2), (0.75, 3), (1.0, 3)] {
+            assert_eq!(go(a, Value::Float(f)), sweep(k), "{f}");
+        }
+        assert_eq!(go(a, Value::Trigger), Outcome::Action(Action::ConnectNextClip(0)));
+        assert_eq!(go(a, Value::Bool(true)), Outcome::Ignored, "as for a bin's clip");
+        assert_eq!(go(a, Value::Step(-1.0)), Outcome::Action(Action::ConnectPrevClip(0)));
+        // An empty layer has nothing to sweep; `selectedlayer` is layer 2.
+        let empty = go("/composition/selectedlayer/clip", Value::Float(0.5));
+        assert_eq!(empty, Outcome::Ignored);
+        assert_eq!(go("/composition/layers/9/clip", Value::Float(0.5)), Outcome::Unknown);
+        // Columns: five and the spare one.
+        let a = "/composition/column";
+        assert_eq!(go(a, Value::Int(3)), Outcome::Action(Action::ConnectColumn(2)));
+        assert_eq!(go(a, Value::Float(1.0)), Outcome::Action(Action::SweepColumn(4)));
+        assert_eq!(go(a, Value::Float(0.2)), Outcome::Action(Action::SweepColumn(1)));
+        assert_eq!(
+            go(a, Value::Str("Column 2".into())),
+            Outcome::Action(Action::ConnectColumn(1))
+        );
+        assert_eq!(go(a, Value::Trigger), Outcome::Action(Action::ConnectNextColumn));
+        assert_eq!(
+            expand(&mut c, &sel(), "/composition/layers/*/clip"),
+            [
+                "/composition/layers/1/clip",
+                "/composition/layers/2/clip",
+                "/composition/layers/3/clip"
+            ]
+        );
+        // A signal dropped there sweeps, one on a button presses.
+        use crate::signal::links::LinkMode;
+        let s = c.signals.add_value(&mut c.ids, 0.0);
+        for a in [
+            "/composition/layers/1/clip",
+            "/composition/column",
+            "/composition/layers/1/clear",
+        ] {
+            crate::signal::api::connect(&mut c, &sel(), a, s).unwrap();
+        }
+        let modes: Vec<LinkMode> = c.signal_links.iter().map(|l| l.mode).collect();
+        assert_eq!(modes, [LinkMode::Follow, LinkMode::Follow, LinkMode::Press]);
+    }
+
+    /// `/composition/bins/<b>/…`: by number or name, presses, values, lamps.
+    #[test]
+    fn bin_bar_addresses() {
+        use crate::bin::Voice as V;
+        use BinCmd::*;
+        let mut c = Composition::new("T", 3, 1);
+        let id = c.add_bin("Bin 1");
+        let layers: Vec<crate::Id> = c.layers.iter().map(|l| l.id).collect();
+        c.bin_mut(id).unwrap().voice = V::Mono;
+        c.bin_mut(id).unwrap().auto_eject = true;
+        let s = Selection::default();
+        let mut go = |a: &str, v: Value| apply(&mut c, &s, &format!("/composition/bins/1/{a}"), &v);
+        let bin = |cmd| Outcome::Action(Action::Bin { bin: id, cmd });
+        // Voice: press = next after Mono, float sweeps, number, name.
+        assert_eq!(go("voice", Value::Trigger), bin(Voice(V::Cycle)));
+        assert_eq!(go("voice", Value::Step(-1.0)), bin(Voice(V::Selected)));
+        assert_eq!(go("voice", Value::Float(0.99)), bin(Voice(V::Poly)));
+        assert_eq!(go("voice", Value::Int(1)), bin(Voice(V::Selected)));
+        assert_eq!(go("voice", Value::Str("poly".into())), bin(Voice(V::Poly)));
+        assert_eq!(go("voice", Value::Bool(true)), Outcome::Ignored);
+        assert_eq!(go("clear", Value::Trigger), bin(Clear));
+        assert_eq!(go("clear", Value::Float(0.0)), Outcome::Ignored, "a release");
+        // Autopilot: Off, Next, Previous, Random.
+        {
+            use crate::bin::BinAutoPilot as A;
+            assert_eq!(go("autopilot", Value::Trigger), bin(AutoPilot(A::Next)));
+            assert_eq!(go("autopilot", Value::Str("random".into())), bin(AutoPilot(A::Random)));
+            assert_eq!(
+                go("autopilot", Value::Str("Play Previous Clip".into())),
+                bin(AutoPilot(A::Previous))
+            );
+            assert_eq!(go("autopilot", Value::Float(0.0)), bin(AutoPilot(A::Off)));
+        }
+        // Trigger: the Beat Snap options; Immediately = None.
+        assert_eq!(go("trigger", Value::Trigger), bin(Trigger("None")));
+        assert_eq!(go("trigger", Value::Str("Immediately".into())), bin(Trigger("None")));
+        assert_eq!(go("trigger", Value::Str("1 bar".into())), bin(Trigger("1 Bar")));
+        assert_eq!(go("trigger", Value::Float(0.0)), bin(Trigger("Composition Determined")));
+        // Layer: one layer, 0 = selected; a press walks selected → 1 → 2 → 3.
+        assert_eq!(go("layer", Value::Int(2)), bin(Targets(TargetSet::Only(layers[1]))));
+        assert_eq!(go("layer", Value::Int(0)), bin(Targets(TargetSet::Selected)));
+        assert_eq!(go("layer", Value::Trigger), bin(Targets(TargetSet::Only(layers[0]))));
+        assert_eq!(go("layer", Value::Float(1.0)), bin(Targets(TargetSet::Only(layers[2]))));
+        assert_eq!(
+            go("layer", Value::Str("selected".into())),
+            bin(Targets(TargetSet::Selected))
+        );
+        // Layer ticks and switches: a press flips, a value sets.
+        assert_eq!(
+            go("layers/3", Value::Trigger),
+            bin(Target {
+                layer: layers[2],
+                on: true
+            })
+        );
+        assert_eq!(
+            go("layers/3", Value::Float(0.2)),
+            bin(Target {
+                layer: layers[2],
+                on: false
+            })
+        );
+        assert_eq!(go("layers/9", Value::Trigger), Outcome::Unknown);
+        assert_eq!(go("autoeject", Value::Trigger), bin(AutoEject(false)), "it was on");
+        assert_eq!(go("autoeject", Value::Float(0.7)), bin(AutoEject(true)));
+        assert_eq!(go("preload", Value::Trigger), bin(Preload(true)));
+        assert_eq!(go("preload", Value::Str("off".into())), bin(Preload(false)));
+        assert_eq!(go("clickpreview", Value::Trigger), bin(ClickPreviews(true)));
+        assert_eq!(go("clickpreview", Value::Float(0.2)), bin(ClickPreviews(false)));
+    }
+
+    #[test]
+    fn bin_addresses() {
+        use BinCmd::*;
+        let mut c = Composition::new("T", 1, 1);
+        c.add_bin("Bin 1");
+        let id = c.add_bin("My Loops");
+        let page = c.add_bin_page(id, "Two").unwrap();
+        let clips: Vec<crate::Id> = (0..4)
+            .map(|i| {
+                let mut clip = crate::model::Clip::empty(&mut c.ids);
+                let info = crate::model::VideoFileInfo {
+                    path: format!("/m/{i}.mov"),
+                    exists: true,
+                    duration: String::new(),
+                    duration_ms: 1000.0,
+                    framerate: crate::model::FrameRate { num: 30, denom: 1 },
+                    width: 1,
+                    height: 1,
+                };
+                clip.load_video(&mut c.ids, "c", info);
+                let cid = clip.id;
+                c.bin_mut(id).unwrap().insert(0, usize::MAX, clip);
+                cid
+            })
+            .collect();
+        let s = Selection::default();
+        let mut go = |a: &str, v: Value| apply(&mut c, &s, a, &v);
+        let bin = |cmd| Outcome::Action(Action::Bin { bin: id, cmd });
+        let conn = |page, slot, fresh| bin(Connect { page, slot, fresh });
+        assert_eq!(
+            go("/composition/bins/2/clips/3/connect", Value::Trigger),
+            conn(None, 2, false)
+        );
+        assert_eq!(
+            go("/composition/bins/My_Loops/clips/1/connect", Value::Int(1)),
+            conn(None, 0, false)
+        );
+        assert_eq!(
+            go("/composition/bins/2/clips/1/connect", Value::Int(0)),
+            Outcome::Ignored
+        );
+        assert_eq!(
+            go("/composition/bins/2/pages/2/clips/4/connect", Value::Trigger),
+            conn(Some(1), 3, false)
+        );
+        assert_eq!(go("/composition/bins/2/connectnextclip", Value::Trigger), bin(Step(1)));
+        assert_eq!(go("/composition/bins/2/previous", Value::Trigger), bin(Step(-1)));
+        assert_eq!(go("/composition/bins/2/random", Value::Trigger), bin(Random));
+        assert_eq!(
+            go("/composition/bins/2/pages/2/select", Value::Trigger),
+            bin(Page(page))
+        );
+        assert_eq!(go("/composition/bins/2/nextpage", Value::Trigger), bin(StepPage(1)));
+        // By value: int = slot number, float sweeps the 4 slots, steps move.
+        assert_eq!(go("/composition/bins/2/clip", Value::Int(2)), conn(None, 1, false));
+        assert_eq!(go("/composition/bins/2/clip", Value::Float(0.0)), conn(None, 0, true));
+        assert_eq!(go("/composition/bins/2/clip", Value::Float(0.6)), conn(None, 2, true));
+        assert_eq!(go("/composition/bins/2/clip", Value::Float(1.0)), conn(None, 3, true));
+        assert_eq!(go("/composition/bins/2/clip", Value::Step(-1.0)), bin(Step(-1)));
+        assert_eq!(
+            go("/composition/bins/2/clip", Value::Trigger),
+            bin(Step(1)),
+            "a key: the next"
+        );
+        assert_eq!(go("/composition/bins/2/clip", Value::Bool(true)), Outcome::Ignored);
+        assert_eq!(go("/composition/bins/2/page", Value::Float(1.0)), bin(Page(1)));
+        assert_eq!(go("/composition/bins/2/page", Value::Int(1)), bin(Page(0)));
+        // Text (REST): a number or a name.
+        assert_eq!(
+            go("/composition/bins/2/clip", Value::Str("4".into())),
+            conn(None, 3, false)
+        );
+        assert_eq!(go("/composition/bins/2/page", Value::Str("two".into())), bin(Page(1)));
+        assert_eq!(
+            go("/composition/bins/2/page", Value::Str("nine".into())),
+            Outcome::Ignored
+        );
+        // Unknown bins and addresses.
+        assert_eq!(go("/composition/bins/3/next", Value::Trigger), Outcome::Unknown);
+        assert_eq!(go("/composition/bins/nobin/next", Value::Trigger), Outcome::Unknown);
+        assert_eq!(go("/composition/bins/2/zap", Value::Trigger), Outcome::Unknown);
+        // Lamps: the clip now in the slot, the page.
+        assert_eq!(
+            bin_lamp(&c, "/composition/bins/2/clips/2/connect"),
+            Some(BinLamp::Clip(clips[1]))
+        );
+        assert_eq!(
+            bin_lamp(&c, "/composition/bins/2/pages/2/clips/1/connect"),
+            Some(BinLamp::Off),
+            "empty page"
+        );
+        assert_eq!(
+            bin_lamp(&c, "/composition/bins/2/pages/2/select"),
+            Some(BinLamp::Page { bin: id, page: 1 })
+        );
+        c.bins[1].remove_leaving_gaps(&mut c.ids, 0, &[clips[1]]);
+        assert_eq!(
+            bin_lamp(&c, "/composition/bins/2/clips/2/connect"),
+            Some(BinLamp::Off),
+            "a gap"
+        );
+        assert_eq!(
+            bin_lamp(&c, "/composition/bins/2/clips/3/connect"),
+            Some(BinLamp::Clip(clips[2]))
+        );
+        assert_eq!(bin_lamp(&c, "/composition/layers/1/clips/1/connect"), None);
     }
 
     /// A batch write (cue fades) gives the same composition as writing each
@@ -1279,6 +2231,78 @@ mod tests {
     }
 
     #[test]
+    fn toolbar_buttons_have_addresses() {
+        let mut c = Composition::new("T", 1, 1);
+        let s = sel();
+        let mut a = |addr: &str, v: Value| apply(&mut c, &s, addr, &v);
+        let t = "/composition/tempocontroller";
+        for (seg, cmd) in [
+            ("tempominus", TempoCmd::Minus),
+            ("tempoplus", TempoCmd::Plus),
+            ("tempohalve", TempoCmd::Halve),
+            ("tempodouble", TempoCmd::Double),
+            ("autotempo", TempoCmd::ToggleAuto),
+            ("pause", TempoCmd::TogglePause),
+            ("link", TempoCmd::ToggleLink),
+        ] {
+            assert_eq!(
+                a(&format!("{t}/{seg}"), Value::Trigger),
+                Outcome::Action(Action::Tempo(cmd))
+            );
+            assert!(!is_held(&format!("{t}/{seg}")));
+        }
+        // Nudges are held: the release comes through as well.
+        assert!(is_held("/composition/tempocontroller/tempo_pull"));
+        assert_eq!(
+            a(&format!("{t}/tempopull"), Value::Bool(true)),
+            Outcome::Action(Action::Tempo(TempoCmd::Pull(true)))
+        );
+        assert_eq!(
+            a(&format!("{t}/tempopush"), Value::Bool(false)),
+            Outcome::Action(Action::Tempo(TempoCmd::Push(false)))
+        );
+        assert_eq!(
+            a("/composition/record", Value::Trigger),
+            Outcome::Action(Action::ToggleRecord)
+        );
+        assert_eq!(a("/composition/record", Value::Bool(false)), Outcome::Ignored);
+    }
+
+    #[test]
+    fn unusable_texts_are_explained() {
+        let mut c = Composition::new("T", 3, 4);
+        let s = sel();
+        let (fader, mode, switch) = (
+            "/composition/layers/1/video/opacity",
+            "/composition/layers/1/video/mixer/blendmode",
+            "/composition/layers/1/bypassed",
+        );
+        let options = param_json(&mut c, &s, mode).expect("a blend mode")["options"].clone();
+        let second = options[1].as_str().unwrap().to_owned();
+        for (a, text, says) in [
+            (fader, "loud", "a number 0"),
+            (mode, "Nope", second.as_str()),
+            (mode, "9999", second.as_str()),
+            (switch, "maybe", "true or false"),
+        ] {
+            let why = refusal(&mut c, &s, a, text).unwrap_or_default();
+            assert!(why.contains(says), "{a} {text}: {why}");
+            assert_eq!(apply(&mut c, &s, a, &Value::Str(text.into())), Outcome::Ignored);
+        }
+        for (a, text) in [
+            (fader, "0.5"),
+            (mode, "1"),
+            (mode, second.as_str()),
+            (switch, "true"),
+            ("/nothing", "x"),
+        ] {
+            assert_eq!(refusal(&mut c, &s, a, text), None, "{a} {text}");
+        }
+        assert_eq!(apply(&mut c, &s, mode, &Value::Str("1".into())), Outcome::Changed);
+        assert_eq!(param_json(&mut c, &s, mode).unwrap()["value"], second.as_str());
+    }
+
+    #[test]
     fn show_cue_commands() {
         let mut c = Composition::new("T", 1, 1);
         let s = sel();
@@ -1315,6 +2339,17 @@ mod tests {
             assert_eq!(
                 a(&format!("/composition/timeline/{seg}"), Value::Trigger),
                 Outcome::Action(Action::Timeline(cmd))
+            );
+        }
+        for (seg, cmd) in [
+            ("start", TimecodeCmd::Start),
+            ("stop", TimecodeCmd::Stop),
+            ("toggle", TimecodeCmd::Toggle),
+            ("restart", TimecodeCmd::Restart),
+        ] {
+            assert_eq!(
+                a(&format!("/composition/timecode/{seg}"), Value::Trigger),
+                Outcome::Action(Action::Timecode(cmd))
             );
         }
         let mut c = Composition::new("T", 1, 1);

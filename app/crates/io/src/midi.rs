@@ -1,8 +1,10 @@
 //! MIDI in / out (midir: ALSA / CoreMIDI / WinMM).
 
-use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
+use lavmfx_core::midiclock::{ClockFollower, ClockNow};
 use lavmfx_core::timecode::{MtcDecoder, Reading, SharedTimecode};
 
 use midir::{MidiInput, MidiInputConnection, MidiOutput, MidiOutputConnection};
@@ -100,43 +102,69 @@ pub fn ports() -> (Vec<String>, Vec<String>) {
     )
 }
 
+/// An open input and the MIDI clock heard on it.
+struct Input {
+    name: String,
+    _conn: MidiInputConnection<()>,
+    clock: Arc<Mutex<ClockFollower>>,
+}
+
 /// Open input ports, all delivering into one queue.
 pub struct MidiInputs {
-    _conns: Vec<MidiInputConnection<()>>,
+    open: Vec<Input>,
+    tx: Sender<MidiIn>,
     rx: Receiver<MidiIn>,
-    pub open: Vec<String>,
+    mtc: Arc<SharedTimecode>,
 }
 
 impl MidiInputs {
-    /// Open every input whose name is in `names`. MIDI Timecode from any of
-    /// them goes to `mtc`.
-    pub fn open(names: &[String], mtc: Arc<SharedTimecode>) -> Result<Self> {
+    /// No input open yet. MIDI Timecode from any of them goes to `mtc`.
+    pub fn new(mtc: Arc<SharedTimecode>) -> Self {
         let (tx, rx) = channel();
-        let mut conns = Vec::new();
-        let mut open = Vec::new();
+        Self {
+            open: Vec::new(),
+            tx,
+            rx,
+            mtc,
+        }
+    }
+
+    pub fn names(&self) -> Vec<String> {
+        self.open.iter().map(|i| i.name.clone()).collect()
+    }
+
+    /// Have exactly the inputs `names` open. Those that stay aren't touched,
+    /// so plugging in another device doesn't interrupt a running clock.
+    pub fn set_open(&mut self, names: &[String]) -> Result<()> {
+        self.open.retain(|i| names.contains(&i.name));
         let probe = MidiInput::new(CLIENT).map_err(|e| IoError::Other(e.to_string()))?;
         for p in probe.ports() {
             let Ok(name) = probe.port_name(&p) else { continue };
-            if !names.contains(&name) {
+            if !names.contains(&name) || self.open.iter().any(|i| i.name == name) {
                 continue;
             }
             let mut m = MidiInput::new(CLIENT).map_err(|e| IoError::Other(e.to_string()))?;
-            // Timecode (F1) and sysex (full-frame MTC) are wanted; clock bytes
-            // arrive too and are dropped by `parse`.
+            // Timecode (F1), sysex (full-frame MTC) and the clock are wanted.
             m.ignore(midir::Ignore::ActiveSense);
-            let tx: Sender<MidiIn> = tx.clone();
+            let tx = self.tx.clone();
             let dev = name.clone();
-            let mtc = mtc.clone();
+            let mtc = self.mtc.clone();
             let mut dec = MtcDecoder::default();
+            let clock: Arc<Mutex<ClockFollower>> = Arc::default();
+            let ticks = clock.clone();
             match m.connect(
                 &p,
                 "lavmfx-in",
                 move |_, bytes, _| {
+                    let at = Instant::now();
+                    if ticks.lock().is_ok_and(|mut c| c.message(bytes, at)) {
+                        return;
+                    }
                     if let Some(p) = dec.message(bytes) {
                         mtc.store(Reading {
                             secs: p.secs,
                             fps: p.fps,
-                            at: std::time::Instant::now(),
+                            at,
                             locate: p.full,
                         });
                         return;
@@ -150,18 +178,17 @@ impl MidiInputs {
                 },
                 (),
             ) {
-                Ok(c) => {
-                    conns.push(c);
-                    open.push(name);
-                }
+                Ok(c) => self.open.push(Input { name, _conn: c, clock }),
                 Err(e) => log::warn!("MIDI in {name}: {e}"),
             }
         }
-        Ok(Self {
-            _conns: conns,
-            rx,
-            open,
-        })
+        Ok(())
+    }
+
+    /// The MIDI clock arriving on input `device` (None = no clock).
+    pub fn clock(&self, device: &str) -> Option<ClockNow> {
+        let i = self.open.iter().find(|i| i.name == device)?;
+        i.clock.lock().ok()?.now(Instant::now())
     }
 
     pub fn poll(&self) -> Vec<MidiIn> {
@@ -169,18 +196,47 @@ impl MidiInputs {
     }
 }
 
-/// Open output ports by name (feedback: LEDs, motor faders).
+/// The open output connections, shared with the sync thread (Windows opens a
+/// port only once).
+#[derive(Clone, Default)]
+pub struct OutPorts(Arc<Mutex<Vec<(String, MidiOutputConnection)>>>);
+
+impl OutPorts {
+    /// Send bytes to the open output `to`.
+    pub fn send_raw(&self, to: &str, bytes: &[u8]) {
+        let Ok(mut conns) = self.0.lock() else { return };
+        for (n, c) in conns.iter_mut().filter(|(n, _)| n == to) {
+            if let Err(e) = c.send(bytes) {
+                log::debug!("MIDI out {n}: {e}");
+            }
+        }
+    }
+}
+
+/// Open output ports by name (feedback: LEDs, motor faders; senders; clock).
+#[derive(Default)]
 pub struct MidiOutputs {
-    conns: Vec<(String, MidiOutputConnection)>,
+    ports: OutPorts,
 }
 
 impl MidiOutputs {
-    pub fn open(names: &[String]) -> Result<Self> {
-        let mut conns = Vec::new();
+    /// Have exactly the outputs `names` open; those that stay aren't touched.
+    /// An output in `clocked` gets a clock Stop before it closes.
+    pub fn set_open(&mut self, names: &[String], clocked: &[String]) -> Result<()> {
+        let Ok(mut conns) = self.ports.0.lock() else {
+            return Ok(());
+        };
+        conns.retain_mut(|(n, c)| {
+            let keep = names.contains(n);
+            if !keep && clocked.contains(n) {
+                let _ = c.send(&[lavmfx_core::midiclock::STOP]);
+            }
+            keep
+        });
         let probe = MidiOutput::new(CLIENT).map_err(|e| IoError::Other(e.to_string()))?;
         for p in probe.ports() {
             let Ok(name) = probe.port_name(&p) else { continue };
-            if !names.contains(&name) {
+            if !names.contains(&name) || conns.iter().any(|(n, _)| *n == name) {
                 continue;
             }
             let m = MidiOutput::new(CLIENT).map_err(|e| IoError::Other(e.to_string()))?;
@@ -189,17 +245,27 @@ impl MidiOutputs {
                 Err(e) => log::warn!("MIDI out {name}: {e}"),
             }
         }
-        Ok(Self { conns })
+        Ok(())
+    }
+
+    /// The open ports, for the sync thread.
+    pub fn ports(&self) -> OutPorts {
+        self.ports.clone()
     }
 
     pub fn names(&self) -> Vec<String> {
-        self.conns.iter().map(|(n, _)| n.clone()).collect()
+        self.ports
+            .0
+            .lock()
+            .map(|c| c.iter().map(|(n, _)| n.clone()).collect())
+            .unwrap_or_default()
     }
 
     /// Send to the output named `device`, or to all when `None`.
     pub fn send(&mut self, device: Option<&str>, msg: &MidiMsg) {
         let b = msg.bytes();
-        for (n, c) in &mut self.conns {
+        let Ok(mut conns) = self.ports.0.lock() else { return };
+        for (n, c) in conns.iter_mut() {
             if device.is_none_or(|d| d == n) {
                 let _ = c.send(&b);
             }
@@ -219,7 +285,7 @@ mod tests {
         let c = MidiMsg::parse(&[0xb0, 7, 64]).unwrap();
         assert_eq!(c.kind, MidiKind::Cc);
         assert_eq!(c.bytes(), vec![0xb0, 7, 64]);
-        assert!(MidiMsg::parse(&[0xf8]).is_none(), "clock ignored");
+        assert!(MidiMsg::parse(&[0xf8]).is_none(), "the clock has its own follower");
     }
 
     /// Needs ALSA sequencer: a virtual port feeds a real input connection.
@@ -237,15 +303,23 @@ mod tests {
             .find(|n| n.contains("loop-test"))
             .expect("virtual port listed");
         let mtc = Arc::new(SharedTimecode::default());
-        let inputs = MidiInputs::open(&[name], mtc.clone()).unwrap();
+        let mut inputs = MidiInputs::new(mtc.clone());
+        inputs.set_open(std::slice::from_ref(&name)).unwrap();
+        inputs.set_open(std::slice::from_ref(&name)).unwrap();
+        assert_eq!(inputs.names(), std::slice::from_ref(&name), "still open once");
         v.send(&[0xb0, 1, 127]).unwrap();
         // MIDI Timecode: 8 quarter frames of 01:02:03:04 at 25 fps, then a clock tick.
         use lavmfx_core::timecode::{Fps, Timecode, mtc_quarter_frames};
         for q in mtc_quarter_frames(Timecode::new(1, 2, 3, 4), Fps::F25) {
             v.send(&q).unwrap();
         }
-        v.send(&[0xf8]).unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(200));
+        assert!(inputs.clock(&name).is_none());
+        for _ in 0..48 {
+            v.send(&[0xf8]).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let c = inputs.clock(&name).expect("MIDI clock followed");
+        assert!((200.0..=251.0).contains(&c.bpm), "10 ms ticks (sleep runs late): {c:?}");
         let got = inputs.poll();
         assert_eq!(got.len(), 1, "{got:?}");
         assert_eq!(got[0].msg.number, 1);

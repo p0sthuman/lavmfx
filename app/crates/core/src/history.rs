@@ -100,6 +100,18 @@ pub fn undo_json(c: &Composition) -> J {
     c.select_deck(0);
     let mut v = serde_json::to_value(&c).unwrap_or_default();
     strip(&mut v);
+    // The page a Media Bin shows is a view change, like the selection.
+    if let Some(bins) = v.get_mut("bins").and_then(J::as_array_mut) {
+        for b in bins.iter_mut().filter_map(J::as_object_mut) {
+            b.remove("page");
+        }
+    }
+    // A mixer's fader is played, not edited (see `crate::mixer`).
+    if let Some(mixers) = v.get_mut("mixers").and_then(J::as_array_mut) {
+        for f in mixers.iter_mut().filter_map(|m| m.get_mut("fader")?.as_object_mut()) {
+            f.remove("value");
+        }
+    }
     v
 }
 
@@ -150,12 +162,32 @@ fn strip(v: &mut J) {
             ] {
                 m.remove(k);
             }
+            // Animated values move without an edit: a drive, or enabled
+            // bound signals.
             let driven = m
                 .get("drive")
                 .and_then(|d| d.get("source"))
-                .is_some_and(|s| s.as_str() != Some("Basic"));
+                .is_some_and(|s| s.as_str() != Some("Basic"))
+                || m.get("inputs")
+                    .and_then(|i| i.get("bindings"))
+                    .and_then(J::as_array)
+                    .is_some_and(|b| b.iter().any(|b| b.get("enabled") != Some(&J::Bool(false))));
             if driven {
                 m.remove("value");
+            }
+            // The own value under bound inputs moves with a hand on the
+            // slider, like the value it stands in for.
+            if let Some(i) = m.get_mut("inputs").and_then(J::as_object_mut) {
+                i.remove("own");
+            }
+            // Toggles that stand for the layers show the selection.
+            if m.get("control").and_then(J::as_str) == Some("Toggles")
+                && m.get("layers") == Some(&J::Bool(true))
+                && let Some(toggles) = m.get_mut("toggles").and_then(J::as_array_mut)
+            {
+                for t in toggles.iter_mut().filter_map(J::as_object_mut) {
+                    t.remove("value");
+                }
             }
             if let Some(t) = m.get_mut("transport").and_then(J::as_object_mut) {
                 t.remove("position");
@@ -224,6 +256,9 @@ mod tests {
         h.reset(&c);
         let key = undo_key(&c);
         c.view_state.set_fold("Layer/\"Video\"", false, true);
+        c.view_state
+            .orders
+            .insert("Layer".into(), vec!["Video".into(), "Layer".into()]);
         c.view_state.selected_layer = Some(c.layers[0].id);
         assert!(!h.commit(&c), "folding a panel section isn't an undo step");
         assert_eq!(undo_key(&c), key, "nor an unsaved change");

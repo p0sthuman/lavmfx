@@ -34,6 +34,9 @@ pub struct LumiState {
 struct Shared {
     config: Config,
     state: HashMap<u64, LumiState>,
+    /// Channels senders set in a lumiverse's universes, by its id:
+    /// (channel from 0, level). They win over the pixels.
+    extra: HashMap<u64, Vec<(usize, u8)>>,
     /// Buffers handed back for reuse.
     pool: Vec<Vec<u8>>,
     quit: bool,
@@ -79,6 +82,15 @@ impl DmxOut {
         s.config = self.last.clone();
         let ids: Vec<u64> = lumiverses.iter().map(|l| l.id).collect();
         s.state.retain(|id, _| ids.contains(id));
+    }
+
+    /// Channels to set on top of the lumiverses' own (senders).
+    pub fn set_extra(&self, extra: Vec<(u64, Vec<(usize, u8)>)>) {
+        let mut s = self.shared.lock().unwrap();
+        s.extra.clear();
+        for (id, l) in extra {
+            s.extra.entry(id).or_default().extend(l);
+        }
     }
 
     /// Wanted: there is something to send.
@@ -141,12 +153,12 @@ fn run(shared: Arc<Mutex<Shared>>, rx: Receiver<OutFrame>) {
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return,
         }
-        let config = {
+        let (config, extra) = {
             let s = shared.lock().unwrap();
             if s.quit {
                 return;
             }
-            s.config.clone()
+            (s.config.clone(), s.extra.clone())
         };
         let Some(f) = &frame else { continue };
         let now = Instant::now();
@@ -182,7 +194,15 @@ fn run(shared: Arc<Mutex<Shared>>, rx: Receiver<OutFrame>) {
         let Some((tx, ..)) = sender.as_mut() else { continue };
         for l in due {
             last_sent.insert(l.id, now);
-            let ch = l.render(&mut |p| sample_rgba(&f.data, f.width, f.height, f.stride, p));
+            let mut ch = l.render(&mut |p| sample_rgba(&f.data, f.width, f.height, f.stride, p));
+            // An off lumiverse stays black.
+            if l.enabled {
+                for &(c, v) in extra.get(&l.id).into_iter().flatten() {
+                    if let Some(o) = ch.get_mut(c) {
+                        *o = v;
+                    }
+                }
+            }
             let to = DmxTarget {
                 protocol: l.protocol,
                 ip: l.target_ip.clone(),
@@ -250,5 +270,13 @@ mod tests {
         assert_eq!(s.error, None);
         assert_eq!(&s.channels[..6], [255, 0, 0, 0, 0, 255]);
         assert!(out.status().starts_with("Sending 1"));
+        // A sender's channels in the same universe.
+        out.set_extra(vec![(7, vec![(1, 40), (99, 200)])]);
+        let t = Instant::now();
+        while out.state(7).is_none_or(|s| s.channels[99] != 200) && t.elapsed() < Duration::from_secs(2) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let s = out.state(7).expect("sent");
+        assert_eq!((s.channels[0], s.channels[1], s.channels[99]), (255, 40, 200));
     }
 }

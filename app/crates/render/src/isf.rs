@@ -26,7 +26,7 @@ use std::sync::{Arc, OnceLock, RwLock};
 use bytemuck::{Pod, Zeroable};
 use regex::Regex;
 
-use crate::effects::{FxImage, target_texture};
+use crate::effects::{FxFormat, FxImage, target_texture};
 use crate::{COMP_FORMAT, EFFECT_PARAMS, uniform_buffer};
 
 /// `EffectDraw::kind` of ISF shader `i` (registry index) = BASE + i.
@@ -842,8 +842,10 @@ fn upload_rgba(device: &wgpu::Device, queue: &wgpu::Queue, img: &FxImage) -> wgp
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
     });
-    let bpp = if img.rgba { 4 } else { 1 };
-    if img.rgba && img.width > 0 && img.data.len() as u64 >= u64::from(img.width) * u64::from(img.height) * bpp {
+    if img.format == FxFormat::Rgba8
+        && img.width > 0
+        && img.data.len() as u64 >= u64::from(img.width) * u64::from(img.height) * 4
+    {
         queue.write_texture(
             tex.as_image_copy(),
             &img.data,

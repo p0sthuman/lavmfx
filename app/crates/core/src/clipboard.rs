@@ -4,6 +4,7 @@
 //! as seen in the grid (highest layer, leftmost column). Pasting overwrites
 //! the target slots, like dropping a drag onto a slot.
 
+use crate::Id;
 use crate::model::*;
 
 #[derive(Debug, Clone, Default)]
@@ -28,6 +29,52 @@ impl ClipBoard {
             .filter_map(|(.., c)| c.video_path())
             .collect::<Vec<_>>()
             .join("\n")
+    }
+
+    /// Copy `clips` as one row, in this order (Media Bin clips). Returns false
+    /// (and keeps the old contents) if none of them holds anything.
+    pub fn copy_row<'a>(&mut self, clips: impl IntoIterator<Item = &'a Clip>) -> bool {
+        let items: Vec<_> = clips
+            .into_iter()
+            .filter(|c| !c.is_empty())
+            .enumerate()
+            .map(|(i, c)| (0, i, c.clone()))
+            .collect();
+        if items.is_empty() {
+            return false;
+        }
+        self.items = items;
+        true
+    }
+
+    /// Paste into Media Bin `bin`, on page `page` from slot `at` on (clamped
+    /// to the end): the clips row by row from the top, with fresh ids. The
+    /// clips already there move along; gaps are filled. How many went in.
+    pub fn paste_to_bin(&self, comp: &mut Composition, bin: Id, page: usize, mut at: usize) -> usize {
+        let mut items: Vec<_> = self.items.iter().collect();
+        items.sort_by_key(|(down, right, _)| (*down, *right));
+        let mut n = 0;
+        for (.., clip) in items {
+            if let Some((_, i)) = comp.insert_bin_copy(bin, page, at, clip) {
+                at = i + 1;
+                n += 1;
+            }
+        }
+        n
+    }
+
+    /// Paste as one row behind the last clip of `layer` (active deck), so
+    /// nothing is overwritten. Returns the slots written.
+    pub fn paste_after_last(&self, comp: &mut Composition, layer: usize) -> Vec<(usize, usize)> {
+        let Some(l) = comp.layers.get(layer) else {
+            return Vec::new();
+        };
+        let start = l.clips.iter().rposition(|c| !c.is_empty()).map_or(0, |i| i + 1);
+        let mut row = Self::default();
+        let mut items: Vec<_> = self.items.iter().collect();
+        items.sort_by_key(|(down, right, _)| (*down, *right));
+        row.copy_row(items.into_iter().map(|(.., c)| c));
+        row.paste(comp, (layer, start), &[])
     }
 
     /// Copy the non-empty clips at `slots` (active deck). Returns false (and
@@ -132,6 +179,37 @@ mod tests {
         assert_eq!(row(&c, 1), "_ b a _");
         assert_eq!(row(&c, 0), "_ _ _ b");
         assert_ne!(c.layers[1].clips[2].id, c.layers[2].clips[0].id, "fresh ids");
+    }
+
+    #[test]
+    fn copies_between_the_grid_and_a_bin() {
+        let mut c = Composition::new("T", 2, 3);
+        named(&mut c, 1, 0, "a");
+        named(&mut c, 1, 2, "b");
+        named(&mut c, 0, 1, "c");
+        let bin = c.add_bin("Bin");
+        let names = |c: &Composition| -> Vec<String> {
+            let p = &c.bin(bin).unwrap().pages[0];
+            p.clips.iter().map(|k| k.name.value.clone()).collect()
+        };
+        // Grid to bin: the top layer first, left to right.
+        let mut cb = ClipBoard::default();
+        cb.copy(&c, &[(0, 1), (1, 0), (1, 2)]);
+        assert_eq!(cb.paste_to_bin(&mut c, bin, 0, usize::MAX), 3);
+        assert_eq!(names(&c), ["a", "b", "c"]);
+        assert_eq!(cb.paste_to_bin(&mut c, bin, 0, 1), 3);
+        assert_eq!(names(&c), ["a", "a", "b", "c", "b", "c"]);
+        // Bin to grid: behind the layer's last clip, new ids, more columns.
+        let clips = c.bin(bin).unwrap().pages[0].clips.clone();
+        assert!(cb.copy_row(&clips[2..4]));
+        assert_eq!(cb.paste_after_last(&mut c, 0), vec![(0, 2), (0, 3)]);
+        assert_eq!(row(&c, 0), "_ c b c");
+        assert_eq!(row(&c, 1), "a _ b _");
+        assert_ne!(c.layers[0].clips[2].id, clips[2].id);
+        let gap = Clip::empty(&mut c.ids);
+        assert!(!cb.copy_row([&gap]), "nothing to copy keeps the old");
+        assert_eq!(cb.len(), 2);
+        assert!(cb.paste_after_last(&mut c, 9).is_empty());
     }
 
     #[test]

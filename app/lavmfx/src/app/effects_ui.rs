@@ -2,15 +2,23 @@
 //! per-frame [`FxFrame`] the compositor runs.
 
 use eframe::egui::{self, Color32, RichText};
-use lavmfx_core::effects::{self, FxTarget, OPACITY_KEY, format_color, parse_color, shader_chain};
+use lavmfx_core::effects::{
+    self, BLEND_KEY, COLOR_LUT, FILE_KEY, FxTarget, OPACITY_KEY, format_color, parse_color, shader_chain,
+};
 use lavmfx_core::mix::shader_blend;
 use lavmfx_core::{Composition, Param, VideoEffect};
 use lavmfx_render::EffectDraw;
 
+use super::shortcuts::{LearnTarget, learn_target};
+use super::theme::ROW_H;
 use super::widgets::{
-    LABEL_W, RowOpts, Wheel, band_right, bool_row, category, choice_row, param_row, search_field, section_header,
-    section_header_state, wheel_slider,
+    Icon, RowOpts, Wheel, band_right, bool_param_row, category, choice_combo_with, choice_row, drag_grip, fold_arrow,
+    icon_button, param_row, reset_on_right_click, search_field, section_header, toggle_box, wheel_slider,
 };
+
+/// Widths of an effect band's drag handle and fold arrow.
+const HANDLE_W: f32 = 14.0;
+const FOLD_W: f32 = 14.0;
 
 /// Renderer view of a clip: a source's generator first (on a clear layer), then the
 /// clip's own effects.
@@ -78,7 +86,6 @@ pub fn draws(chain: Option<&Vec<VideoEffect>>) -> Vec<EffectDraw> {
 enum Action {
     Add(String),
     Remove(usize),
-    Move(usize, usize),
 }
 
 /// An effect band being dragged (reorder, move to another chain; Alt/Ctrl = copy).
@@ -256,7 +263,7 @@ fn effects_section_inner(ui: &mut egui::Ui, comp: &mut Composition, target: FxTa
         }
         for (i, fx) in chain.iter_mut().enumerate().skip(first) {
             let top = ui.cursor().top();
-            if let Some(a) = effect_block(ui, fx, i, (first, n), &salt, res, target) {
+            if let Some(a) = effect_block(ui, fx, i, &salt, res, target) {
                 action = Some(a);
             }
             layout.rows.push((i, top, ui.cursor().top()));
@@ -271,9 +278,6 @@ fn effects_section_inner(ui: &mut egui::Ui, comp: &mut Composition, target: FxTa
         }
         Some(Action::Remove(i)) => {
             comp.remove_effect(target, i);
-        }
-        Some(Action::Move(from, to)) => {
-            comp.move_effect(target, from, to);
         }
         None => {}
     }
@@ -369,68 +373,106 @@ fn add_menu(ui: &mut egui::Ui, salt: &str) -> Option<String> {
     chosen
 }
 
-/// One effect: header (fold, name, opacity slider, ▲ ▼, B, X) and its params.
+/// Blend modes effects can use (the renderer's effect mix has these).
+fn fx_blend_ready(m: &str) -> bool {
+    shader_blend(m).is_some_and(|i| i <= 9 && i != 5)
+}
+
+/// One effect: a one-line band and, unfolded, its presets and params.
+///
+/// The band: drag handle · fold arrow · opacity slider with the name on it ·
+/// blend mode · B · ✕.
 fn effect_block(
     ui: &mut egui::Ui,
     fx: &mut VideoEffect,
     i: usize,
-    (first, n): (usize, usize),
     salt: &str,
     res: (u32, u32),
     target: FxTarget,
 ) -> Option<Action> {
     let mut action = None;
     let rendered = fx.is_rendered();
-    // Effect row: teal band, name, inline opacity rail, ▲▼ B ✕.
-    // Open / folded is the effect's own (saved with the project).
-    let mut open = !fx.collapsed;
-    let sec = section_header_state(
-        ui,
-        ("fx", salt, fx.id),
-        &fx.display_name,
-        &mut open,
-        true,
-        fx.is_bypassed() || !rendered,
-    );
-    fx.collapsed = !open;
-    // Drag the band by its name: reorder, move to another Effects section, Alt/Ctrl = copy.
-    sec.title.dnd_set_drag_payload(FxMove {
+    let pal = super::theme::pal(ui);
+    let id = ui.make_persistent_id(("fx", salt, fx.id));
+    let (row, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), ROW_H), egui::Sense::hover());
+    let band = egui::Rect::from_x_y_ranges(ui.max_rect().x_range(), row.y_range());
+    ui.painter().rect_filled(band, 0.0, pal.accent_dim);
+
+    // Handle: reorder, move to another Effects section, Alt/Ctrl = copy.
+    let split = |l: f32, r: f32| egui::Rect::from_x_y_ranges(band.left() + l..=band.left() + r, band.y_range());
+    let handle = ui.interact(split(0.0, HANDLE_W), id.with("handle"), egui::Sense::click_and_drag());
+    handle.dnd_set_drag_payload(FxMove {
         from: target,
         index: i,
         name: fx.display_name.clone(),
     });
-    if sec.title.dragged() {
+    let lit = handle.hovered() || handle.dragged();
+    drag_grip(
+        ui.painter(),
+        handle.rect.center(),
+        if lit { pal.text_strong } else { pal.text_weak },
+    );
+    if handle.dragged() {
         let verb = if copy_held(ui.ctx()) { "Copy" } else { "Move" };
         drag_label(ui.ctx(), &format!("{verb} {}", fx.display_name));
         ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+    } else {
+        handle
+            .on_hover_cursor(egui::CursorIcon::Grab)
+            .on_hover_text("Drag: move the effect, also to another panel (Alt / Ctrl: copy)");
     }
+
+    // Open / folded is the effect's own (saved with the project).
+    let fold = ui.interact(
+        split(HANDLE_W, HANDLE_W + FOLD_W),
+        id.with("fold"),
+        egui::Sense::click(),
+    );
+    if fold.clicked() {
+        fx.collapsed = !fx.collapsed;
+    }
+    fold_arrow(
+        ui.painter(),
+        fold.rect.center(),
+        !fx.collapsed,
+        if fold.hovered() { pal.text_strong } else { pal.text_weak },
+    );
+
     {
-        let w = (sec.header.width() - LABEL_W - 26.0).max(60.0);
-        let ui = &mut band_right(ui, sec.header, w);
+        let ui = &mut band_right(ui, band, band.width() - HANDLE_W - FOLD_W);
         ui.spacing_mut().item_spacing.x = 1.0;
         ui.spacing_mut().interact_size.y = 18.0;
-        // Cells at the band's right: B · P · ✕ (equal squares).
-        let cell = egui::vec2(24.0, sec.header.height() - 2.0);
-        if super::widgets::icon_button(ui, super::widgets::Icon::Close, false, cell, true)
+        // From the right: ✕ · B (equal squares) · blend mode; the slider gets the rest.
+        let cell = egui::vec2(22.0, band.height() - 2.0);
+        if icon_button(ui, Icon::Close, false, cell, true)
             .on_hover_text("Remove effect")
             .clicked()
         {
             action = Some(Action::Remove(i));
         }
-        presets_menu(ui, fx, cell);
         if let Some(b) = &mut fx.bypassed {
-            super::widgets::toggle_box(ui, &mut b.value, "B", "Bypass", cell);
+            let r = toggle_box(ui, &mut b.value, "B", "Bypass", cell);
+            super::signals_ui::button_target(ui, &r, LearnTarget::Param(b.id));
+        } else {
+            ui.add_space(cell.x + 1.0);
         }
-        ui.add_space(3.0);
-        if i + 1 < n && arrow_button(ui, false).on_hover_text("Move down").clicked() {
-            action = Some(Action::Move(i, i + 1));
+        // Every row's blend mode is as wide, so the sliders line up. Narrow
+        // panels keep more room for the name.
+        ui.spacing_mut().combo_width = (band.width() * 0.24).clamp(44.0, 96.0);
+        if let Some(Param::Choice(c)) = fx.mixer.get_mut(BLEND_KEY) {
+            let hover = format!("Blend mode: {}", c.value);
+            let pid = c.id;
+            let r = ui.scope(|ui| choice_combo_with(ui, ("fx-mix", salt, fx.id), &hover, c, fx_blend_ready));
+            learn_target(ui, r.response.rect, LearnTarget::Param(pid));
+        } else {
+            ui.add_space(ui.spacing().combo_width + 1.0);
         }
-        if i > first && arrow_button(ui, true).on_hover_text("Move up").clicked() {
-            action = Some(Action::Move(i, i - 1));
-        }
+        ui.add_space(2.0);
+        let dim = fx.is_bypassed() || !rendered;
+        let slot = ui.available_rect_before_wrap();
         // Dry/wet opacity, always visible (also when folded).
         if let Some(Param::Range(o)) = fx.params.get_mut(OPACITY_KEY) {
-            ui.spacing_mut().slider_width = (ui.available_width() - 4.0).max(30.0);
+            ui.spacing_mut().slider_width = slot.width().max(30.0);
             let mut v = o.value;
             let r = wheel_slider(ui, &mut v, o.min..=o.max, Wheel::Linear, false);
             if r.changed() {
@@ -441,16 +483,30 @@ fn effect_block(
             {
                 o.set(d);
             }
-            super::widgets::reset_on_right_click(&r, o, None);
+            reset_on_right_click(&r, o, None);
             let tip = if rendered {
-                format!("Opacity {:.0} % (double-click: reset)", o.value * 100.0)
+                format!(
+                    "{}: opacity {:.0} % (double-click: reset)",
+                    fx.display_name,
+                    o.value * 100.0
+                )
             } else {
-                "Not rendered yet; settings are kept".to_owned()
+                format!("{}: not rendered yet; settings are kept", fx.display_name)
             };
             r.on_hover_text(tip);
         }
+        // The name on the slider (painted: the slider keeps the mouse).
+        let mut job = egui::text::LayoutJob::simple_singleline(
+            fx.display_name.clone(),
+            egui::FontId::proportional(13.0),
+            if dim { pal.text_weak } else { pal.text_strong },
+        );
+        job.wrap = egui::text::TextWrapping::truncate_at_width((slot.width() - 10.0).max(0.0));
+        let galley = ui.fonts_mut(|f| f.layout_job(job));
+        let at = egui::pos2(slot.left() + 6.0, slot.center().y - galley.size().y / 2.0);
+        ui.painter().galley(at, galley, pal.text);
     }
-    if sec.open {
+    if !fx.collapsed {
         params(ui, fx, salt, res);
     }
     action
@@ -458,36 +514,113 @@ fn effect_block(
 
 fn params(ui: &mut egui::Ui, fx: &mut VideoEffect, salt: &str, res: (u32, u32)) {
     let fid = fx.id;
-    // Opacity is in the header; then the mixer, then the effect's own params.
-    for (k, p) in fx.mixer.iter_mut() {
+    presets_menu(ui, fx, "Presets", egui::vec2(0.0, 20.0));
+    // Opacity and blend mode are in the band.
+    for (k, p) in fx.mixer.iter_mut().filter(|(k, _)| *k != BLEND_KEY) {
         if let Param::Choice(c) = p {
-            choice_row(ui, k, ("fx-mix", salt, fid, k.as_str()), c, |m| {
-                shader_blend(m).is_some_and(|i| i <= 9 && i != 5)
-            });
+            choice_row(ui, k, ("fx-mix", salt, fid, k.as_str()), c, |_| true);
         }
     }
     for (k, p) in fx.params.iter_mut() {
         if k == OPACITY_KEY {
             continue;
         }
+        if let (COLOR_LUT, FILE_KEY, Param::Text(t)) = (fx.name.as_str(), k.as_str(), &mut *p) {
+            lut_row(
+                ui,
+                k,
+                &mut t.value,
+                egui::Id::unique(("fx-file", salt, fid, k.as_str())),
+            );
+            continue;
+        }
         param_widget(ui, k, p, (salt, fid), soft_range(k, res));
     }
+}
+
+/// Color LUT's file: Load…, × and the name (red with the reason when it can't be used).
+fn lut_row(ui: &mut egui::Ui, label: &str, path: &mut String, key: egui::Id) {
+    let error = super::text::lut_error(path);
+    let picked = file_row(
+        ui,
+        key,
+        label,
+        path,
+        ("LUT", &["cube", "CUBE"]),
+        "A .cube colour table (1D or 3D)",
+        ("No LUT", "No LUT (colours unchanged)"),
+        error.as_deref(),
+    );
+    if picked {
+        super::text::reload_lut(path);
+    }
+}
+
+/// A file param: Load…, × and the file's name; true when a file was picked.
+/// `key` tells this row's file dialog apart from the others' (it runs on a
+/// worker and answers in a later frame).
+#[allow(clippy::too_many_arguments)]
+fn file_row(
+    ui: &mut egui::Ui,
+    key: egui::Id,
+    label: &str,
+    path: &mut String,
+    (kind, extensions): (&str, &[&str]),
+    hint: &str,
+    (none, clear): (&str, &str),
+    error: Option<&str>,
+) -> bool {
+    let mut picked = false;
+    if let Some(p) = super::dialog::take_path(key) {
+        *path = p.to_string_lossy().into();
+        picked = true;
+    }
+    labelled(ui, label, |ui| {
+        let open = super::dialog::is_open(key);
+        if ui
+            .add_enabled(!open, egui::Button::new("Load…"))
+            .on_hover_text(hint)
+            .clicked()
+        {
+            super::dialog::path(
+                ui.ctx(),
+                key,
+                rfd::FileDialog::new().add_filter(kind, extensions),
+                rfd::FileDialog::pick_file,
+            );
+        }
+        if !path.is_empty() && ui.small_button("×").on_hover_text(clear).clicked() {
+            path.clear();
+        }
+        let name = std::path::Path::new(path.as_str())
+            .file_name()
+            .map_or_else(|| none.to_string(), |n| n.to_string_lossy().to_string());
+        let text = match error {
+            Some(_) => RichText::new(name).color(super::theme::pal(ui).danger),
+            None => RichText::new(name).weak(),
+        };
+        let hover = error.map_or_else(|| path.clone(), |e| format!("{e}\n{path}"));
+        ui.add(egui::Label::new(text).truncate()).on_hover_text(hover);
+    });
+    picked
 }
 
 /// Practical slider range for pixel params with a huge range.
 pub fn soft_range(name: &str, (w, h): (u32, u32)) -> Option<(f64, f64)> {
     let (w, h) = (w as f64, h as f64);
     match name {
-        "Anchor X" | "Position X" => Some((-w, w)),
-        "Anchor Y" | "Position Y" => Some((-h, h)),
+        "Anchor X" | "Position X" | "Animated Position X" => Some((-w, w)),
+        "Anchor Y" | "Position Y" | "Animated Position Y" => Some((-h, h)),
         "Anchor Z" => Some((-1000.0, 1000.0)),
         "Left" | "Right" => Some((0.0, w)),
         "Top" | "Bottom" => Some((0.0, h)),
+        "Line Width" => Some((10.0, 2.0 * w)),
+        "Num X" | "Num Y" => Some((1.0, 200.0)),
         _ => None,
     }
 }
 
-/// Transform block: Position X/Y fields, then Scale, Rotation and
+/// Transform block: Position X/Y, then Scale, Rotation and
 /// Anchor groups (folded = one row for the main param, open = all).
 pub fn transform_block(ui: &mut egui::Ui, comp: &mut Composition, target: FxTarget) {
     let res = comp.resolution();
@@ -502,7 +635,7 @@ pub fn transform_block(ui: &mut egui::Ui, comp: &mut Composition, target: FxTarg
     {
         let ui = &mut band_right(ui, sec.header, 110.0);
         ui.spacing_mut().item_spacing.x = 1.0;
-        presets_menu(ui, t, egui::vec2(24.0, sec.header.height() - 2.0));
+        presets_menu(ui, t, "P", egui::vec2(24.0, sec.header.height() - 2.0));
         ui.add_space(3.0);
         {
             if ui
@@ -617,20 +750,28 @@ pub fn param_widget(
             }
         }
         Param::Bool(b) => {
-            bool_row(ui, k, &mut b.value, "");
+            bool_param_row(ui, k, b, "");
         }
         Param::Color(c) => {
-            labelled(ui, k, |ui| {
+            let top = ui.cursor().top();
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 3.0;
+                super::widgets::tight_label(ui, k);
                 let [r, g, b, a] = parse_color(&c.value).map(|v| (v * 255.0).round() as u8);
                 let mut col = Color32::from_rgba_unmultiplied(r, g, b, a);
-                if egui::color_picker::color_edit_button_srgba(ui, &mut col, egui::color_picker::Alpha::OnlyBlend)
-                    .changed()
-                {
+                let r = egui::color_picker::color_edit_button_srgba(ui, &mut col, egui::color_picker::Alpha::OnlyBlend);
+                if r.changed() {
                     let [r, g, b, a] = col.to_srgba_unmultiplied();
                     c.value = format_color([r, g, b, a].map(|v| v as f32 / 255.0));
                 }
+                // Right-click (or the gear): follow a sequencer's colour track.
+                r.context_menu(|ui| super::signals_ui::color_menu(ui, c));
+                super::signals_ui::color_gear(ui, c);
                 ui.label(RichText::new(&c.value).weak().small());
             });
+            let row = egui::Rect::from_x_y_ranges(ui.max_rect().x_range(), top..=ui.cursor().top());
+            super::signals_ui::color_drop(ui, row, c);
+            super::signals_ui::color_rows(ui, c);
         }
         Param::Int(i) => {
             labelled(ui, k, |ui| {
@@ -642,25 +783,18 @@ pub fn param_widget(
                 ui.text_edit_singleline(&mut s.value);
             });
         }
-        Param::Text(t) if k == lavmfx_core::effects::MASK_FILE_KEY => {
+        Param::Text(t) if k == FILE_KEY => {
             // Mask effect: the image file.
-            labelled(ui, k, |ui| {
-                if ui.button("Load…").on_hover_text("Image used as the mask").clicked()
-                    && let Some(p) = rfd::FileDialog::new()
-                        .add_filter("Image", lavmfx_media::IMAGE_EXTENSIONS)
-                        .pick_file()
-                {
-                    t.value = p.to_string_lossy().into();
-                }
-                if !t.value.is_empty() && ui.small_button("×").on_hover_text("No image (no masking)").clicked() {
-                    t.value.clear();
-                }
-                let name = std::path::Path::new(&t.value)
-                    .file_name()
-                    .map_or_else(|| "No image".to_string(), |n| n.to_string_lossy().to_string());
-                ui.add(egui::Label::new(RichText::new(name).weak()).truncate())
-                    .on_hover_text(&t.value);
-            });
+            file_row(
+                ui,
+                egui::Id::unique(("fx-file", &salt, k)),
+                k,
+                &mut t.value,
+                ("Image", lavmfx_media::IMAGE_EXTENSIONS),
+                "Image used as the mask",
+                ("No image", "No image (no masking)"),
+                None,
+            );
         }
         Param::Text(t) => {
             labelled(ui, k, |ui| {
@@ -681,49 +815,28 @@ pub fn param_widget(
     }
 }
 
-/// Small button with a drawn up/down triangle (the default fonts lack ▲▼).
-fn arrow_button(ui: &mut egui::Ui, up: bool) -> egui::Response {
-    let r = ui.add(egui::Button::new("").min_size(egui::vec2(16.0, 16.0)));
-    let c = r.rect.center();
-    let (dy, s) = (if up { -1.0 } else { 1.0 }, 3.5);
-    let pts = vec![
-        egui::pos2(c.x - s, c.y - dy * s * 0.6),
-        egui::pos2(c.x + s, c.y - dy * s * 0.6),
-        egui::pos2(c.x, c.y + dy * s * 0.8),
-    ];
-    let col = ui.style().interact(&r).fg_stroke.color;
-    ui.painter()
-        .add(egui::Shape::convex_polygon(pts, col, egui::Stroke::NONE));
-    r
-}
-
 /// `name · widget` row aligned with param rows.
 fn labelled(ui: &mut egui::Ui, label: &str, body: impl FnOnce(&mut egui::Ui)) {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 3.0;
-        ui.allocate_ui_with_layout(
-            egui::vec2(LABEL_W, 18.0),
-            egui::Layout::right_to_left(egui::Align::Center),
-            |ui| {
-                ui.set_width(LABEL_W);
-                super::widgets::row_label(ui, label);
-            },
-        );
+        super::widgets::label_cell(ui, |ui| {
+            super::widgets::row_label(ui, label);
+        });
         body(ui);
     });
 }
 
-/// The P cell on an effect band: "Factory Presets" (Default + the shipped
+/// The presets button (`text`): "Factory Presets" (Default + the shipped
 /// presets), "My Presets", then Manage… and Save.
-fn presets_menu(ui: &mut egui::Ui, fx: &mut VideoEffect, size: egui::Vec2) {
+fn presets_menu(ui: &mut egui::Ui, fx: &mut VideoEffect, text: &str, size: egui::Vec2) {
     use super::presets;
     let pal = super::theme::pal(ui);
     let mine = presets::list(fx);
     let builtin = lavmfx_core::effects::builtin_presets(&fx.name);
     let text = if mine.is_empty() {
-        RichText::new("P")
+        RichText::new(text)
     } else {
-        RichText::new("P").color(pal.accent)
+        RichText::new(text).color(pal.accent)
     };
     let r = ui
         .add(egui::Button::new(text).fill(pal.button).min_size(size))
@@ -1317,6 +1430,7 @@ pub fn browser(ui: &mut egui::Ui, auditioning: Option<&FxDrop>) -> (Option<FxDro
 
 #[cfg(test)]
 mod tests {
+    use super::super::widgets::LABEL_W;
     use super::*;
 
     fn text_of(comp: &Composition) -> String {
@@ -1446,6 +1560,68 @@ mod tests {
             }
         }
         assert!(landed, "no browser drag reached the panel");
+    }
+
+    /// Folded effects are one row each; dragging a handle below the next
+    /// effect swaps them, dragging the name (the slider) only sets opacity.
+    #[test]
+    fn effect_rows_reorder_by_the_handle() {
+        let mut comp = Composition::new("T", 1, 1);
+        for name in ["Hue Rotate", "Invert RGB"] {
+            comp.add_effect(FxTarget::Layer(0), name, None);
+        }
+        for e in comp.effects_mut(FxTarget::Layer(0)).unwrap() {
+            e.collapsed = true;
+        }
+        let names = |c: &Composition| -> Vec<String> {
+            let fx = c.effects(FxTarget::Layer(0)).unwrap();
+            fx.iter()
+                .filter(|e| !e.is_transform())
+                .map(|e| e.name.clone())
+                .collect()
+        };
+        let before = names(&comp);
+        let ctx = egui::Context::default();
+        let t = std::cell::Cell::new(0.0);
+        let height = std::cell::Cell::new(0.0);
+        let run = |comp: &mut Composition, pos: egui::Pos2, pressed: Option<bool>| {
+            t.set(t.get() + 1.0 / 60.0);
+            let mut events = vec![egui::Event::PointerMoved(pos)];
+            events.extend(pressed.map(|pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            }));
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(300.0, 400.0))),
+                time: Some(t.get()),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                effects_section(ui, comp, FxTarget::Layer(0));
+                height.set(ui.min_rect().height());
+            });
+            out.textures_delta.clear();
+        };
+        let drag = |comp: &mut Composition, from: egui::Pos2, to: egui::Pos2| {
+            run(comp, from, None);
+            run(comp, from, Some(true));
+            for k in 1..=5 {
+                run(comp, from.lerp(to, k as f32 / 5.0), None);
+            }
+            run(comp, to, Some(false));
+            run(comp, to, None);
+        };
+        run(&mut comp, egui::Pos2::ZERO, None);
+        assert_eq!(height.get(), 3.0 * ROW_H, "title band + one row per effect");
+        let row = |i: f32| ROW_H * (i + 1.5);
+        drag(&mut comp, egui::pos2(120.0, row(0.0)), egui::pos2(100.0, row(1.4)));
+        assert_eq!(names(&comp), before, "a drag on the name isn't a move");
+        drag(&mut comp, egui::pos2(6.0, row(0.0)), egui::pos2(6.0, row(1.4)));
+        assert_eq!(names(&comp), [before[1].clone(), before[0].clone()]);
     }
 
     /// Long names (Sine Wave's "Modulation Depth", "Modulator Speed") stay in their label box:

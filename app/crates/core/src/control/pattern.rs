@@ -114,12 +114,29 @@ const COMP_ACTIONS: &[&[&str]] = &[
     &["connectprevcolumn"],
     &["connectnextcolumn"],
     &["disconnectall"],
+    &["column"],
     &["selectprevdeck"],
     &["selectnextdeck"],
     &["tempocontroller", "tempotap"],
     &["tempocontroller", "resync"],
+    &["tempocontroller", "tempominus"],
+    &["tempocontroller", "tempoplus"],
+    &["tempocontroller", "tempohalve"],
+    &["tempocontroller", "tempodouble"],
+    &["tempocontroller", "tempopull"],
+    &["tempocontroller", "tempopush"],
+    &["tempocontroller", "autotempo"],
+    &["tempocontroller", "pause"],
+    &["tempocontroller", "link"],
+    &["record"],
 ];
-const LAYER_ACTIONS: &[&[&str]] = &[&["select"], &["clear"], &["connectprevclip"], &["connectnextclip"]];
+const LAYER_ACTIONS: &[&[&str]] = &[
+    &["select"],
+    &["clear"],
+    &["connectprevclip"],
+    &["connectnextclip"],
+    &["clip"],
+];
 const CLIP_ACTIONS: &[&[&str]] = &[&["connect"], &["select"], &["clear"]];
 const COLUMN_ACTIONS: &[&[&str]] = &[&["connect"]];
 const DECK_ACTIONS: &[&[&str]] = &[&["select"]];
@@ -204,6 +221,20 @@ fn composition_level(comp: &mut Composition, segs: &[String], out: &mut Vec<Vec<
                 }
             }
             owned(comp, &owner, below, actions, out);
+        }
+    }
+    // The mixers' commands (their params are found by the walk below).
+    if matches(head, "mixers")
+        && let [m, cmd] = rest
+        && segs.iter().any(|s| is_pattern(s))
+    {
+        for (i, x) in comp.mixers.iter().enumerate() {
+            let n = (i + 1).to_string();
+            if matches(m, &n) || matches(m, &norm(&x.name)) {
+                for (c, _) in crate::mixer::COMMANDS.iter().filter(|(c, _)| matches(cmd, c)) {
+                    out.push(vec!["mixers".into(), n.clone(), (*c).to_owned()]);
+                }
+            }
         }
     }
     // The composition's own params and commands, unless the head already

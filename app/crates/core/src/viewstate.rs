@@ -16,6 +16,10 @@ pub struct ViewState {
     /// key (panel / section) → open.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub folds: BTreeMap<String, bool>,
+    /// Panel sections the user put in another order: panel → section
+    /// titles, top first.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub orders: BTreeMap<String, Vec<String>>,
     /// Selected clip, layer and group, by id (active deck).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub selected_clip: Option<Id>,
@@ -27,6 +31,13 @@ pub struct ViewState {
     /// left edge) and snap ("Off", "Bars", "Beats", "Half", "Quarter").
     #[serde(skip_serializing_if = "Option::is_none")]
     pub timeline: Option<TimelineView>,
+    /// The layer each Layer panel is pinned to (0: the Layer panel, then
+    /// Layer Panel 2…), by id; None follows the selected layer.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub layer_pins: Vec<Option<Id>>,
+    /// The same for the Group panels.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub group_pins: Vec<Option<Id>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -70,5 +81,20 @@ mod tests {
         v.set_fold("Layer/\"Video\"", true, true);
         assert!(v.is_empty(), "back to its default: forgotten");
         assert!(v.fold("x", true) && !v.fold("x", false));
+    }
+
+    #[test]
+    fn panel_pins_are_saved_by_id_and_older_files_have_none() {
+        let v = ViewState {
+            layer_pins: vec![None, Some(42)],
+            group_pins: vec![Some(7)],
+            ..Default::default()
+        };
+        let json = serde_json::to_string(&v).unwrap();
+        assert_eq!(serde_json::from_str::<ViewState>(&json).unwrap(), v);
+        // No pins: nothing written; a file from before pins reads as none.
+        assert_eq!(serde_json::to_string(&ViewState::default()).unwrap(), "{}");
+        let old: ViewState = serde_json::from_str(r#"{"selected_layer":3}"#).unwrap();
+        assert!(old.layer_pins.is_empty() && old.group_pins.is_empty());
     }
 }

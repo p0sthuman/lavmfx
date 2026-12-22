@@ -546,6 +546,33 @@ impl Clip {
         self.load_virtual(ids, &label, v);
     }
 
+    /// Turn a stack back into an ordinary clip playing one file (`info`,
+    /// named `name`). The clip's effects, opacity and own name stay; the
+    /// transport starts afresh at the file's length. False for other clips.
+    pub fn unstack(&mut self, ids: &mut IdGen, name: &str, info: crate::VideoFileInfo) -> bool {
+        let Some(files) = self.stack_files() else {
+            return false;
+        };
+        // Named after its files (maybe fewer than now): takes the file's name.
+        let own = files.iter().map(|f| stack_label(std::slice::from_ref(f))).all(|l| {
+            self.name.value != "Stack" && self.name.value != l && !self.name.value.starts_with(&format!("{l} +"))
+        });
+        if !own {
+            self.name.value = name.to_owned();
+        }
+        self.transporttype.select(0);
+        self.transport = Some(Transport::Timeline(TransportTimeline::new(
+            ids,
+            info.duration_ms / 1000.0,
+        )));
+        if let Some(v) = &mut self.video {
+            v.source = None;
+            v.sourceparams = None;
+            v.fileinfo = Some(info);
+        }
+        true
+    }
+
     /// A stack clip's file list.
     pub fn stack_files(&self) -> Option<&[String]> {
         match self.video.as_ref()?.source.as_ref()? {
@@ -633,6 +660,39 @@ mod tests {
         assert_eq!(back, clip);
         assert_eq!(stack_label(&[]), "Stack");
         assert_eq!(stack_label(&["x/one.mp4".into()]), "one");
+    }
+
+    #[test]
+    fn a_stack_goes_back_to_an_ordinary_clip() {
+        let mut ids = IdGen::new();
+        let mut clip = Clip::empty(&mut ids);
+        let info = crate::VideoFileInfo {
+            path: "/m/b.mov".into(),
+            exists: true,
+            duration: String::new(),
+            duration_ms: 4000.0,
+            framerate: crate::FrameRate { num: 25, denom: 1 },
+            width: 1,
+            height: 1,
+        };
+        assert!(!clip.unstack(&mut ids, "b", info.clone()), "not a stack");
+        clip.load_stack(&mut ids, vec!["/m/a.mov".into(), "/m/b.mov".into()]);
+        let fx = VideoEffect::from_catalog(&mut ids, "Blur").expect("an effect");
+        clip.video.as_mut().unwrap().track.effects.push(fx);
+        let effects = clip.video.as_ref().unwrap().track.effects.clone();
+        let id = clip.id;
+        let mut named = clip.clone();
+        assert!(clip.unstack(&mut ids, "b", info.clone()));
+        assert_eq!((clip.id, clip.name.value.as_str()), (id, "b"));
+        assert!(clip.source().is_none() && clip.stack_files().is_none());
+        assert_eq!(clip.video_path(), Some("/m/b.mov"));
+        assert_eq!(clip.file_seconds(), 4.0);
+        assert!(!clip.reset_duration(), "Duration is the file's");
+        assert_eq!(clip.video.as_ref().unwrap().track.effects, effects, "effects stay");
+        // A name given by hand stays.
+        named.name.value = "Intro".into();
+        assert!(named.unstack(&mut ids, "b", info));
+        assert_eq!(named.name.value, "Intro");
     }
 
     #[test]

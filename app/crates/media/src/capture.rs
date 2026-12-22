@@ -78,7 +78,15 @@ fn scan() -> Vec<CaptureDevice> {
     v.into_iter().map(|(_, d)| d).collect()
 }
 
-/// Windows / macOS: FFmpeg's device list (untested here: no such machine).
+/// False for microphones and other sound inputs: DirectShow lists them with the
+/// cameras. A device that doesn't say what it gives stays in the list.
+#[cfg(any(not(target_os = "linux"), test))]
+fn gives_picture(types: &[ff::ffi::AVMediaType]) -> bool {
+    use ff::ffi::AVMediaType::{AVMEDIA_TYPE_AUDIO, AVMEDIA_TYPE_VIDEO};
+    types.contains(&AVMEDIA_TYPE_VIDEO) || !types.contains(&AVMEDIA_TYPE_AUDIO)
+}
+
+/// Windows / macOS: FFmpeg's device list (macOS: untested, no such machine).
 #[cfg(not(target_os = "linux"))]
 fn scan() -> Vec<CaptureDevice> {
     use std::ffi::{CStr, CString};
@@ -98,6 +106,14 @@ fn scan() -> Vec<CaptureDevice> {
         }
         for i in 0..(*list).nb_devices as usize {
             let d = *(*list).devices.add(i);
+            let types: &[ff::ffi::AVMediaType] = if (*d).media_types.is_null() || (*d).nb_media_types <= 0 {
+                &[]
+            } else {
+                std::slice::from_raw_parts((*d).media_types, (*d).nb_media_types as usize)
+            };
+            if !gives_picture(types) {
+                continue;
+            }
             let s = |p: *mut std::ffi::c_char| {
                 if p.is_null() {
                     String::new()
@@ -244,6 +260,16 @@ fn run(dev: &str, sh: &Shared, stop: &AtomicBool) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn sound_inputs_are_not_cameras() {
+        use super::ff::ffi::AVMediaType::*;
+        assert!(!super::gives_picture(&[AVMEDIA_TYPE_AUDIO]));
+        assert!(super::gives_picture(&[AVMEDIA_TYPE_VIDEO]));
+        assert!(super::gives_picture(&[AVMEDIA_TYPE_AUDIO, AVMEDIA_TYPE_VIDEO]));
+        assert!(super::gives_picture(&[AVMEDIA_TYPE_UNKNOWN]));
+        assert!(super::gives_picture(&[]));
+    }
+
     #[test]
     fn devices_list_without_metadata_nodes() {
         let d = super::devices();

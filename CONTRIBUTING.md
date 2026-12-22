@@ -43,13 +43,15 @@ code. The Rust workspace is in `app/`:
 
 | Crate | What's in it |
 |---|---|
-| `lavmfx-core` | Composition model, parameters, undo history, effect / source catalogues, parameter animation, clock and transport, DMX and output models |
+| `lavmfx-core` | Composition model, parameters, signals and control panels, undo history, effect / source catalogues, parameter animation, clock and transport, DMX and output models |
 | `lavmfx-render` | The wgpu compositor, effects (WGSL), slices and warping, ISF shaders |
 | `lavmfx-media` | FFmpeg decoding, the player threads, HAP, audio files, recording, NDI, PipeWire sharing, capture |
 | `lavmfx-audio` | Audio devices, FFT analysis, the audio mixer and audio effects |
-| `lavmfx-io` | OSC, MIDI, Ableton Link, the REST server, FFGL loading, Art-Net / sACN |
+| `lavmfx-io` | OSC, MIDI (clock and timecode too), Ableton Link, the REST server, FFGL loading, Art-Net / sACN |
 | `lavmfx-project` | `.lavmfx` load / save, `.avc` import, media path resolution, fixture library |
+| `lavmfx-update` | Checking for and installing updates |
 | `lavmfx` | The app: main window, panels, output windows |
+| `lavmfx-mcp` | The MCP server for AI assistants |
 
 ## Pull requests
 

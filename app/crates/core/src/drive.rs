@@ -147,6 +147,19 @@ pub struct Drive {
     /// FFT sources: the spectrum read last frame (for the drive's display).
     #[serde(skip)]
     pub seen: Spectrum,
+    /// FFT sources: the level after the track's Smooth.
+    #[serde(default, rename = "rt_heard", skip_serializing_if = "crate::control::skip_runtime")]
+    heard: f64,
+    /// The same after the track's Fall.
+    #[serde(
+        default,
+        rename = "rt_heard_out",
+        skip_serializing_if = "crate::control::skip_runtime"
+    )]
+    heard_out: f64,
+    /// FFT sources: the level after Smooth, before Fall.
+    #[serde(default, rename = "rt_level", skip_serializing_if = "crate::control::skip_runtime")]
+    level: f64,
     #[serde(default, rename = "rt_back", skip_serializing_if = "crate::control::skip_runtime")]
     back: bool,
     #[serde(default, rename = "rt_acc", skip_serializing_if = "crate::control::skip_runtime")]
@@ -163,9 +176,12 @@ pub struct Drive {
 
 /// What a param's drive can read this frame.
 #[derive(Debug, Clone, Copy, Default)]
-pub struct Inputs {
-    /// Seconds since the last frame.
+pub struct Inputs<'a> {
+    /// Seconds since the last frame, times the composition's speed.
     pub dt: f64,
+    /// The same in real time, for what follows sound (`None`: `dt`): it plays
+    /// on at speed 0, and may be what drives the speed.
+    pub wall_dt: Option<f64>,
     /// Composition beats (clock).
     pub beats: f64,
     /// Composition tempo (BPM).
@@ -180,12 +196,21 @@ pub struct Inputs {
     pub external: Spectrum,
     /// Audio input spectrum per channel (External FFT with a Channel).
     pub external_channels: fft::ChannelSpectra,
+    /// The tracks FFT drives follow (`None`: the default ones).
+    pub fft_tracks: Option<&'a fft::Tracks>,
+    /// Notes the parameters that follow each track.
+    pub fft_followers: Option<&'a fft::Followers>,
     /// Composition audio spectrum.
     pub composition: Spectrum,
     /// Spectrum of the param's layer (the composition's above layer level).
     pub layer: Spectrum,
     /// A beat was detected on the audio input since the last frame.
     pub beat: bool,
+    /// Signal bus outputs (for params with bound inputs); `None` leaves
+    /// bound params as they are (renders, tests).
+    pub signals: Option<&'a crate::signal::SignalFrame>,
+    /// Parameters to note for gesture loopers.
+    pub taps: Option<&'a crate::signal::Taps>,
 }
 
 impl Drive {
@@ -213,6 +238,9 @@ impl Drive {
             fft: FftBand::default(),
             phase: 0.0,
             seen: fft::SILENT,
+            heard: 0.0,
+            heard_out: 0.0,
+            level: 0.0,
             back: false,
             acc: 0.0,
             last_beats: None,
@@ -310,7 +338,7 @@ impl Drive {
             Source::BpmRate => self.phase = bpm_rate_phase(i.tempo, self.min_bpm, self.max_bpm),
             Source::Beat => {
                 let target = if i.beat { 1.0 } else { 0.0 };
-                self.phase = self.fft.follow(self.phase, target, i.dt);
+                self.phase = self.fft.follow(self.phase, target, i.wall_dt.unwrap_or(i.dt));
             }
             Source::ExternalFft | Source::CompositionFft | Source::LayerFft => {
                 self.seen = match self.source {
@@ -318,8 +346,18 @@ impl Drive {
                     Source::CompositionFft => i.composition,
                     _ => i.layer,
                 };
-                let target = self.fft.level(&self.seen);
-                self.phase = self.fft.follow(self.phase, target, i.dt);
+                let (target, (smooth, fall)) = match i.fft_tracks {
+                    Some(t) => (
+                        self.fft.level(&self.seen, t),
+                        self.fft.followed(t).map_or((0.0, 0.0), |t| (t.smooth, t.fall)),
+                    ),
+                    None => (self.fft.level(&self.seen, &fft::Tracks::default()), (0.0, 0.0)),
+                };
+                let dt = i.wall_dt.unwrap_or(i.dt);
+                self.heard = fft::smoothed(self.heard, target, smooth, dt);
+                self.heard_out = fft::fallen(self.heard_out, self.heard, fft::fall_time(fall), dt);
+                self.level = fft::smoothed(self.level, self.heard_out, self.fft.smooth, dt);
+                self.phase = self.fft.follow(self.phase, self.level, dt);
             }
         }
         Some(self.phase.clamp(0.0, 1.0))
@@ -342,11 +380,17 @@ impl RangeParam {
         self.drive.as_ref().is_some_and(|d| d.source != Source::Basic)
     }
 
-    /// Choose the drive source (P menu). Basic restores the value from before.
+    /// Choose the drive source (P menu). Basic restores the value from before
+    /// (from before the signal inputs too, when they drove it then).
     pub fn set_source(&mut self, source: Source) {
+        let own = self.own_value();
         match (&mut self.drive, source) {
             (None, Source::Basic) => {}
-            (None, s) => self.drive = Some(Box::new(Drive::new(self, s))),
+            (None, s) => {
+                let mut d = Drive::new(self, s);
+                d.base = own;
+                self.drive = Some(Box::new(d));
+            }
             (Some(d), Source::Basic) => {
                 let base = d.base;
                 d.source = Source::Basic;
@@ -354,7 +398,7 @@ impl RangeParam {
             }
             (Some(d), s) => {
                 if d.source == Source::Basic {
-                    d.base = self.value;
+                    d.base = own;
                 }
                 d.source = s;
                 d.restart();
@@ -362,14 +406,128 @@ impl RangeParam {
         }
     }
 
-    /// Apply the drive for this frame.
+    /// Follow FFT track `t` of the audio input: an External FFT drive, as
+    /// picked in the cogwheel menu. One that's there already keeps its
+    /// other settings.
+    pub fn follow_track(&mut self, t: fft::TrackId) {
+        if self.drive.as_ref().is_none_or(|d| d.source != Source::ExternalFft) {
+            self.set_source(Source::ExternalFft);
+        }
+        if let Some(d) = &mut self.drive {
+            d.fft.set_track(t);
+        }
+    }
+
+    /// The FFT track of the audio input it follows.
+    pub fn followed_track(&self) -> Option<fft::TrackId> {
+        let d = self.drive.as_ref()?;
+        (d.source == Source::ExternalFft).then_some(d.fft.track).flatten()
+    }
+
+    /// Follow signal `id`: an FFT track through an External FFT drive, any
+    /// other as a bound input. False if it did already, or is this
+    /// parameter's own.
+    pub fn follow_signal(&mut self, id: crate::Id) -> bool {
+        if self.id == id {
+            return false;
+        }
+        if let Some(t) = crate::signal::fft_track(id) {
+            let new = self.followed_track() != Some(t);
+            self.follow_track(t);
+            return new;
+        }
+        self.inputs.get_or_insert_with(Default::default).bind(id)
+    }
+
+    /// Apply the drive, then the bound inputs, for this frame.
     pub fn drive_step(&mut self, i: &Inputs) {
         if let Some(d) = &mut self.drive
             && d.step(i).is_some()
         {
+            if let (Some(n), Some(t), true) = (i.fft_followers, d.fft.track, d.source.is_fft()) {
+                n.note(t, self.id);
+            }
             let v = d.value();
             self.set(v);
         }
+        if let Some(inp) = &mut self.inputs
+            && inp.is_active()
+        {
+            let v = inp.apply(self.min, self.max, self.value, i);
+            self.set(v);
+        }
+        if let Some(t) = i.taps {
+            t.note(self);
+        }
+    }
+
+    /// Has enabled bound inputs (its value moves by itself).
+    pub fn has_inputs(&self) -> bool {
+        self.inputs.as_ref().is_some_and(|i| i.is_active())
+    }
+
+    /// The value without its signal inputs: while enabled inputs drive it,
+    /// its own value (from before them, or the last hand / OSC / cue / drive
+    /// change since); otherwise the value.
+    pub fn own_value(&self) -> f64 {
+        self.inputs
+            .as_ref()
+            .filter(|i| i.is_active())
+            .and_then(|i| i.own_value())
+            .unwrap_or(self.value)
+    }
+
+    /// Remove every bound signal input; the value goes back to
+    /// [`Self::own_value`]. False if it had none.
+    pub fn remove_inputs(&mut self) -> bool {
+        let own = self.own_value();
+        if self.inputs.take().is_none() {
+            return false;
+        }
+        self.set(own);
+        true
+    }
+
+    /// Unbind `signal` (`None`: all). When no enabled input is left, the
+    /// value goes back to [`Self::own_value`]; with no input left at all the
+    /// inputs go. True if any went.
+    pub fn unbind_input(&mut self, signal: Option<crate::Id>) -> bool {
+        let own = self.own_value();
+        let was_active = self.has_inputs();
+        let Some(inp) = &mut self.inputs else { return false };
+        let gone = inp.unbind(signal);
+        if inp.bindings.is_empty() {
+            self.inputs = None;
+        }
+        if was_active && !self.has_inputs() {
+            self.set(own);
+        }
+        gone
+    }
+
+    /// Put signal `to` in the place of bound input `from`, with its settings
+    /// (range, curve, smoothing, on / off). The value doesn't move in
+    /// between. False if `from` isn't bound or `to` is.
+    pub fn replace_input(&mut self, from: crate::Id, to: crate::Id) -> bool {
+        let Some(inp) = self.inputs.as_mut() else { return false };
+        if inp.bindings.iter().any(|b| b.signal == to) {
+            return false;
+        }
+        let Some(b) = inp.bindings.iter_mut().find(|b| b.signal == from) else {
+            return false;
+        };
+        // In place: Last Changed keeps pointing at it, Combine stays.
+        let mut fresh = crate::signal::inputs::Binding::new(to);
+        fresh.transform = b.transform.clone();
+        fresh.enabled = b.enabled;
+        *b = fresh;
+        true
+    }
+
+    /// Remove input `k` (by place in the list), like [`Self::unbind_input`].
+    pub fn remove_input_at(&mut self, k: usize) -> bool {
+        let id = self.inputs.as_ref().and_then(|i| i.bindings.get(k)).map(|b| b.signal);
+        id.is_some_and(|id| self.unbind_input(Some(id)))
     }
 }
 
@@ -398,7 +556,8 @@ impl Curve {
     pub fn name(self) -> &'static str {
         Self::ALL.iter().find(|(c, _)| *c == self).map_or("?", |(_, n)| n)
     }
-    fn shape(self, t: f64) -> f64 {
+    /// 0..1 → 0..1 along the curve (Hold stays at 0).
+    pub fn shape(self, t: f64) -> f64 {
         match self {
             Curve::Linear => t,
             Curve::Smooth => t * t * (3.0 - 2.0 * t),
@@ -552,8 +711,10 @@ fn links(dash: &ParameterCollection) -> [f64; LINKS] {
 
 /// Per-frame inputs from the app.
 #[derive(Debug, Clone)]
-pub struct DriveFrame {
+pub struct DriveFrame<'a> {
     pub dt: f64,
+    /// See [`Inputs::wall_dt`].
+    pub wall_dt: Option<f64>,
     pub beats: f64,
     /// Transition progress per layer (0 when idle).
     pub transitions: Vec<f64>,
@@ -561,33 +722,50 @@ pub struct DriveFrame {
     pub external: Spectrum,
     /// Audio input spectrum per channel.
     pub external_channels: fft::ChannelSpectra,
+    /// Notes the parameters that follow each FFT track.
+    pub fft_followers: Option<&'a fft::Followers>,
     /// Composition audio spectrum.
     pub composition: Spectrum,
     /// Audio spectrum per layer (missing = silent).
     pub layers: Vec<Spectrum>,
     /// A beat was detected on the audio input since the last frame.
     pub beat: bool,
+    /// Signal bus outputs this frame.
+    pub signals: Option<&'a crate::signal::SignalFrame>,
+    /// Parameters to note for gesture loopers ([`crate::signal::Taps`]).
+    pub taps: Option<&'a crate::signal::Taps>,
+    /// Which layer plays each staged clip (Media Bin and timeline launches):
+    /// (index in `timeline.staged`, layer index). Their Layer FFT and
+    /// Transition Phase come from that layer, as for a grid clip.
+    pub staged_layers: Vec<(usize, usize)>,
 }
 
-impl Default for DriveFrame {
+impl Default for DriveFrame<'_> {
     fn default() -> Self {
         Self {
             dt: 0.0,
+            wall_dt: None,
             beats: 0.0,
             transitions: Vec::new(),
             external: fft::SILENT,
             external_channels: [fft::SILENT; fft::MAX_CHANNELS],
+            fft_followers: None,
             composition: fft::SILENT,
             layers: Vec::new(),
             beat: false,
+            signals: None,
+            taps: None,
+            staged_layers: Vec::new(),
         }
     }
 }
 
 fn drive_coll(c: &mut ParameterCollection, i: &Inputs) {
     for p in c.values_mut() {
-        if let Param::Range(r) = p {
-            r.drive_step(i);
+        match p {
+            Param::Range(r) => r.drive_step(i),
+            Param::Color(c) => c.drive_step(i),
+            _ => {}
         }
     }
 }
@@ -611,14 +789,20 @@ fn drive_fx(fx: &mut [VideoEffect], i: &Inputs) {
 impl Composition {
     /// Advance every driven param one frame.
     pub fn drive(&mut self, f: &DriveFrame) {
+        let tracks = self.fft_tracks.clone().unwrap_or_default();
         let base = Inputs {
             dt: f.dt,
+            wall_dt: f.wall_dt,
             beats: f.beats,
             tempo: self.tempo_controller.tempo.value,
             crossfader: (self.crossfader.phase.value + 1.0) * 0.5,
             external: f.external,
             external_channels: f.external_channels,
+            fft_tracks: Some(&tracks),
+            fft_followers: f.fft_followers,
             beat: f.beat,
+            signals: f.signals,
+            taps: f.taps.filter(|t| !t.is_empty()),
             composition: f.composition,
             layer: f.composition,
             ..Default::default()
@@ -636,6 +820,18 @@ impl Composition {
         self.master.drive_step(&i);
         self.speed.drive_step(&i);
         self.crossfader.phase.drive_step(&i);
+        for m in &mut self.mixers {
+            m.fader.drive_step(&i);
+            m.time.drive_step(&i);
+        }
+        // Signal settings (an LFO's length…) too; the bus already ran this
+        // frame, so they apply from the next one.
+        for p in self.signals.range_params_mut() {
+            p.drive_step(&i);
+        }
+        for p in self.signals.color_params_mut() {
+            p.drive_step(&i);
+        }
         drive_audio(self.audio.as_mut(), &i);
         if let Some(v) = &mut self.video {
             v.opacity.drive_step(&i);
@@ -654,6 +850,12 @@ impl Composition {
                 drive_fx(&mut v.effects, &i);
             }
         }
+        // A layer's own inputs (its clips read these too).
+        let on_layer = |li: usize| Inputs {
+            transition: f.transitions.get(li).copied().unwrap_or(0.0),
+            layer: f.layers.get(li).copied().unwrap_or(fft::SILENT),
+            ..base
+        };
         for (li, l) in self.layers.iter_mut().enumerate() {
             let transition = f.transitions.get(li).copied().unwrap_or(0.0);
             let layer = f.layers.get(li).copied().unwrap_or(fft::SILENT);
@@ -671,30 +873,67 @@ impl Composition {
                 v.track.opacity.drive_step(&i);
                 drive_fx(&mut v.track.effects, &i);
             }
+            let i = Inputs {
+                transition,
+                layer,
+                ..base
+            };
             for c in &mut l.clips {
-                let i = Inputs {
-                    links: links(&c.dashboard),
-                    transition,
-                    layer,
-                    ..base
-                };
-                drive_coll(&mut c.dashboard, &i);
-                drive_audio(c.audio.as_mut().map(|a| &mut a.track), &i);
-                if let Some(v) = &mut c.video {
-                    v.track.opacity.drive_step(&i);
-                    // Generator settings (Sources) can be driven like any param.
-                    if let Some(sp) = &mut v.sourceparams {
-                        drive_coll(sp, &i);
-                    }
-                    drive_fx(&mut v.track.effects, &i);
-                }
-                match &mut c.transport {
-                    Some(Transport::Timeline(t)) => t.controls.speed.drive_step(&i),
-                    Some(Transport::BpmSync(t)) => t.controls.speed.drive_step(&i),
-                    None => {}
-                }
+                drive_clip(c, &i);
             }
         }
+        // Clips that play from outside the active deck's grid: Media Bin and
+        // timeline launches play staged copies, and clips of another deck
+        // keep playing after a deck switch. Bin clips themselves too, so the
+        // Clip panel (which shows the bin's clip) moves with its copy.
+        let layer_of_staged = |k: usize| f.staged_layers.iter().find(|(s, _)| *s == k).map(|(_, l)| *l);
+        let mut staged_ids = Vec::new();
+        for (k, c) in self.timeline.staged.iter_mut().enumerate() {
+            let li = layer_of_staged(k);
+            staged_ids.push((c.id, li));
+            // A copy of a clip counted elsewhere (its bin, its deck).
+            let i = Inputs {
+                fft_followers: None,
+                ..li.map_or(base, on_layer)
+            };
+            drive_clip(c, &i);
+        }
+        for b in &mut self.bins {
+            for c in b.pages.iter_mut().flat_map(|p| &mut p.clips) {
+                // The bin's clip reads the layer its copy plays on (shown in
+                // the Clip panel next to what's heard and seen).
+                let li = staged_ids.iter().find(|(id, _)| *id == c.id).and_then(|(_, l)| *l);
+                drive_clip(c, &li.map_or(base, on_layer));
+            }
+        }
+        for d in &mut self.decks {
+            for c in d.stash.iter_mut().flat_map(|s| &mut s.clips).flatten() {
+                drive_clip(c, &base);
+            }
+        }
+    }
+}
+
+/// One clip's params; `i` without the clip's dashboard links.
+fn drive_clip(c: &mut crate::model::Clip, i: &Inputs) {
+    let i = Inputs {
+        links: links(&c.dashboard),
+        ..*i
+    };
+    drive_coll(&mut c.dashboard, &i);
+    drive_audio(c.audio.as_mut().map(|a| &mut a.track), &i);
+    if let Some(v) = &mut c.video {
+        v.track.opacity.drive_step(&i);
+        // Generator settings (Sources) can be driven like any param.
+        if let Some(sp) = &mut v.sourceparams {
+            drive_coll(sp, &i);
+        }
+        drive_fx(&mut v.track.effects, &i);
+    }
+    match &mut c.transport {
+        Some(Transport::Timeline(t)) => t.controls.speed.drive_step(&i),
+        Some(Transport::BpmSync(t)) => t.controls.speed.drive_step(&i),
+        None => {}
     }
 }
 
@@ -887,7 +1126,7 @@ mod tests {
         let mut c = Composition::new("t", 2, 1);
         c.layers[1].master.set_source(Source::LayerFft);
         c.master.set_source(Source::ExternalFft);
-        c.master.drive.as_mut().unwrap().fft.set_preset(fft::Preset::High);
+        c.master.drive.as_mut().unwrap().fft.set_track(fft::TrackId::High);
         let mut loud_low = fft::SILENT;
         loud_low[1] = 0.8;
         let mut loud_high = fft::SILENT;
@@ -909,7 +1148,56 @@ mod tests {
         // Serde keeps the band.
         let json = serde_json::to_string(&c).unwrap();
         let back: Composition = serde_json::from_str(&json).unwrap();
-        assert_eq!(back.master.drive.unwrap().fft.preset(), Some(fft::Preset::High));
+        assert_eq!(back.master.drive.unwrap().fft.track, Some(fft::TrackId::High));
+    }
+
+    /// Grid clips and Media Bin clips (the bin's clip and the staged copy a
+    /// layer plays) both read the layer they play on.
+    #[test]
+    fn grid_and_bin_clips_read_their_layer() {
+        let mut c = Composition::new("t", 2, 1);
+        let info = crate::model::VideoFileInfo {
+            path: "/m/x.mov".into(),
+            exists: true,
+            duration: "00:00:02.00".into(),
+            duration_ms: 2000.0,
+            framerate: crate::model::FrameRate { num: 30, denom: 1 },
+            width: 64,
+            height: 36,
+        };
+        let mut clip = c.layers[0].clips[0].clone();
+        clip.load_video(&mut c.ids, "x", info);
+        clip.video.as_mut().unwrap().track.opacity.set_source(Source::LayerFft);
+        c.layers[0].clips[0] = clip.clone();
+        let bin = c.add_bin("");
+        clip.id = c.ids.alloc();
+        let bin_clip = clip.id;
+        c.bin_mut(bin).unwrap().pages[0].clips.push(clip);
+        let k = crate::bin::stage(&mut c, bin_clip).unwrap();
+        let (mut a, mut b) = (fft::SILENT, fft::SILENT);
+        a[1] = 0.8;
+        b[1] = 0.4;
+        let f = DriveFrame {
+            dt: 0.1,
+            layers: vec![a, b],
+            // The bin clip plays on layer 2.
+            staged_layers: vec![(k, 1)],
+            ..Default::default()
+        };
+        c.drive(&f);
+        let opacity = |c: &crate::model::Clip| c.video.as_ref().unwrap().track.opacity.value;
+        assert!(
+            (opacity(&c.layers[0].clips[0]) - 0.8).abs() < 1e-6,
+            "grid clip: layer 1"
+        );
+        assert!(
+            (opacity(&c.timeline.staged[k]) - 0.4).abs() < 1e-6,
+            "staged copy: layer 2"
+        );
+        assert!(
+            (opacity(&c.bins[0].pages[0].clips[0]) - 0.4).abs() < 1e-6,
+            "bin clip: where its copy plays"
+        );
     }
 
     #[test]
@@ -936,6 +1224,77 @@ mod tests {
         }
         assert_eq!(c.master.value, 0.0, "back at the bottom");
         assert_eq!(Source::Beat.name(), "Beat");
+    }
+
+    /// The composition's speed scales `dt`: a smoothed track that drives it
+    /// must still get it going from 0, and Fall must still bring it down.
+    #[test]
+    fn sound_is_followed_at_speed_0() {
+        let mut c = Composition::new("t", 1, 1);
+        c.fft_tracks.get_or_insert_default().low.smooth = 0.25;
+        c.speed.follow_track(fft::TrackId::Low);
+        c.speed.set(0.0);
+        let mut f = DriveFrame {
+            wall_dt: Some(0.1),
+            ..Default::default()
+        };
+        f.external[3] = 1.0;
+        for _ in 0..20 {
+            c.drive(&f);
+        }
+        let up = c.speed.normalized();
+        assert!(up > 0.9, "{up}");
+        f.external[3] = 0.0;
+        for _ in 0..20 {
+            c.drive(&f);
+        }
+        assert!(c.speed.normalized() < 0.1);
+    }
+
+    #[test]
+    fn moving_a_track_retunes_its_followers() {
+        let mut c = Composition::new("t", 1, 1);
+        c.master.set_source(Source::ExternalFft);
+        c.master.drive.as_mut().unwrap().fft.fall = 0.0;
+        let mut f = DriveFrame {
+            dt: 0.1,
+            ..Default::default()
+        };
+        f.external[20] = 0.8;
+        c.drive(&f);
+        assert_eq!(c.master.value, 0.0, "Low is elsewhere");
+        c.fft_tracks.get_or_insert_default().low.centre = 0.64;
+        c.drive(&f);
+        assert!((c.master.value - 0.8).abs() < 1e-6);
+        // Smooth: neither up nor down at once.
+        c.master.drive.as_mut().unwrap().fft.smooth = 0.5;
+        f.external[20] = 0.0;
+        c.drive(&f);
+        let v = c.master.value;
+        assert!(v > 0.4 && v < 0.8, "{v}");
+        f.external[20] = 1.0;
+        c.drive(&f);
+        assert!(c.master.value > v && c.master.value < 1.0);
+        // The track's own Smooth, until the parameter has a band of its own.
+        c.master.drive.as_mut().unwrap().fft.smooth = 0.0;
+        c.drive(&f);
+        assert_eq!(c.master.value, 1.0);
+        c.fft_tracks.as_mut().unwrap().low.smooth = 0.5;
+        f.external[20] = 0.0;
+        c.drive(&f);
+        assert!(c.master.value > 0.5 && c.master.value < 1.0, "{}", c.master.value);
+        // The track's Fall (0.5 = 3 s over the full range).
+        let low = &mut c.fft_tracks.as_mut().unwrap().low;
+        (low.smooth, low.fall) = (0.0, 0.5);
+        f.external[20] = 1.0;
+        c.drive(&f);
+        assert_eq!(c.master.value, 1.0, "up at once");
+        f.external[20] = 0.0;
+        c.drive(&f);
+        assert!((c.master.value - (1.0 - 0.1 / 3.0)).abs() < 1e-9, "{}", c.master.value);
+        c.master.drive.as_mut().unwrap().fft.set_band(0.5, 0.7);
+        c.drive(&f);
+        assert_eq!(c.master.value, 0.0);
     }
 
     #[test]

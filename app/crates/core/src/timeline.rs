@@ -49,7 +49,7 @@ pub fn staged_id(id: u64) -> Id {
 pub enum TlSource {
     /// A media file (path as the grid stores them).
     File(String),
-    /// A clip of the grid by its id: played with its own effects and
+    /// A clip of the grid or of a Media Bin by its id: played with its own effects and
     /// settings (its transport is driven by the timeline).
     Grid(Id),
     /// A generator by source name (e.g. "Gradient").
@@ -574,6 +574,22 @@ pub fn stage(comp: &mut Composition, id: u64) -> Option<usize> {
     Some(comp.timeline.staged.len() - 1)
 }
 
+/// Whether staged clip id `sid` belongs to the timeline (negative), not to
+/// a Media Bin (positive: the bin clip's own id, see [`crate::bin::stage`]).
+pub fn is_timeline_staged(sid: Id) -> bool {
+    sid < 0
+}
+
+/// Stage the clip a staged id stands for again (after an undo or a
+/// [`unstage_except`] dropped it): a timeline clip or a bin clip.
+pub fn restage(comp: &mut Composition, sid: Id) -> Option<usize> {
+    if is_timeline_staged(sid) {
+        stage(comp, sid.unsigned_abs())
+    } else {
+        crate::bin::stage(comp, sid)
+    }
+}
+
 /// Pass control writes aimed at grid clips (animation lanes on
 /// `/composition/layers/L/clips/C/…`) on to the staged copies of those clips,
 /// which are what plays while the timeline shows them; how many parameters
@@ -603,6 +619,9 @@ pub fn mirror_to_staged(
     }
     let mut n = 0;
     for i in 0..comp.timeline.staged.len() {
+        if !is_timeline_staged(comp.timeline.staged[i].id) {
+            continue;
+        }
         let tl_id = comp.timeline.staged[i].id.unsigned_abs();
         let Some(TlSource::Grid(gid)) = comp.timeline.clip(tl_id).map(|c| c.source.clone()) else {
             continue;
@@ -619,7 +638,8 @@ pub fn unstage_except(comp: &mut Composition, keep: &[Id]) {
     comp.timeline.staged.retain(|c| keep.contains(&c.id));
 }
 
-/// A grid clip by id in any deck.
+/// A grid clip (in any deck) or a Media Bin clip by id: what
+/// [`TlSource::Grid`] names.
 pub fn find_grid_clip(comp: &Composition, id: Id) -> Option<&Clip> {
     let active = comp.layers.iter().flat_map(|l| l.clips.iter());
     let stashed = comp
@@ -627,7 +647,8 @@ pub fn find_grid_clip(comp: &Composition, id: Id) -> Option<&Clip> {
         .iter()
         .filter_map(|d| d.stash.as_ref())
         .flat_map(|s| s.clips.iter().flatten());
-    active.chain(stashed).find(|c| c.id == id)
+    let bins = comp.bins.iter().flat_map(|b| &b.pages).flat_map(|p| &p.clips);
+    active.chain(stashed).chain(bins).find(|c| c.id == id)
 }
 
 /// Where the parameters of a timeline clip live, for picking what to animate:
@@ -1573,6 +1594,37 @@ mod tests {
         assert_eq!(comp.timeline.staged.len(), 1);
         let json = serde_json::to_string(&comp.timeline).unwrap();
         assert!(!json.contains("staged"), "not saved");
+    }
+
+    /// A Media Bin clip on a track plays a copy, like a grid clip.
+    #[test]
+    fn staging_a_bin_clip() {
+        let mut comp = Composition::new("T", 1, 1);
+        let b = comp.add_bin("B");
+        let mut look = Clip::empty(&mut comp.ids);
+        assert!(look.load_source(&mut comp.ids, "Solid Color"));
+        look.name.value = "Bin look".into();
+        let id = look.id;
+        comp.bin_mut(b).unwrap().insert(0, 0, look);
+        let t = comp.timeline.add_track(Some(comp.layers[0].id));
+        let c = TlClip {
+            source: TlSource::Grid(id),
+            ..clip(0.0, 5.0)
+        };
+        let (_, n) = comp.timeline.add_clip(t, c).unwrap();
+        let i = stage(&mut comp, n).unwrap();
+        let staged = &comp.timeline.staged[i];
+        assert_eq!((staged.id, staged.name.value.as_str()), (staged_id(n), "Bin look"));
+        assert!(staged.source().is_some());
+        // Only the layer's parameters to animate: a bin clip has no slot address.
+        assert_eq!(
+            param_scope(&comp, n),
+            ParamScope::Layer("/composition/layers/1/".into())
+        );
+        // Moved to another page it's still found; removed, it's gone.
+        comp.bins[0].pages[0].clips.clear();
+        comp.timeline.staged.clear();
+        assert_eq!(stage(&mut comp, n), None);
     }
 
     #[test]

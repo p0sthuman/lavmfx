@@ -1,0 +1,289 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>LAVMFX control panels</title>
+<style>
+  :root { --ground:#080808; --field:#1b1b1b; --button:#2e2e2e; --text:#c8c8c8; --weak:#767676;
+          --accent:#64e6be; --dim:#205040; --on:#001010; --bad:#e05050; }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; background: var(--ground); color: var(--text);
+    font: 14px system-ui, sans-serif; overscroll-behavior: none; }
+  body { display: flex; flex-direction: column; -webkit-user-select: none; user-select: none; }
+  nav { display: flex; gap: 6px; padding: 8px; overflow-x: auto; flex: none; align-items: center; }
+  nav button { border: 0; border-radius: 4px; padding: 10px 14px; background: var(--button); color: var(--text);
+    font: inherit; white-space: nowrap; }
+  nav button[aria-pressed=true] { background: var(--accent); color: var(--on); }
+  #lost { color: var(--bad); margin-left: auto; padding: 0 8px; white-space: nowrap; }
+  #grid { flex: 1; display: grid; gap: 6px; padding: 0 8px 8px; min-height: 0; }
+  #empty { padding: 24px; color: var(--weak); }
+  .c { position: relative; background: var(--field); border-radius: 4px; overflow: hidden; touch-action: none;
+    min-width: 0; min-height: 0; cursor: pointer; }
+  .c:focus-visible { outline: 2px solid var(--text); }
+  .name { position: absolute; left: 8px; right: 8px; top: 6px; overflow: hidden; text-overflow: ellipsis;
+    white-space: nowrap; pointer-events: none; }
+  .face { display: flex; align-items: center; justify-content: center; background: var(--button); }
+  .face .name { position: static; padding: 0 6px; }
+  .group { display: grid; grid-auto-rows: minmax(0, 1fr); gap: 2px; background: none; }
+  .group .face { min-width: 0; border-radius: inherit; overflow: hidden; }
+  .group .none { background: none; border: 1px solid var(--button); }
+  .face.on { background: var(--accent); color: var(--on); }
+  .fill { position: absolute; background: var(--dim); pointer-events: none; }
+  .bar { position: absolute; top: 0; bottom: 0; border-right: 2px solid var(--ground); pointer-events: none; }
+  .dot { position: absolute; width: 22px; height: 22px; margin: -11px; border-radius: 50%;
+    background: var(--accent); pointer-events: none; }
+  .c input[type=color] { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; padding: 0;
+    background: none; opacity: 0; cursor: pointer; }
+  .colour .name { top: auto; bottom: 6px; color: #fff; text-shadow: 0 0 3px #000, 0 0 3px #000; }
+</style>
+</head>
+<body>
+<nav id="tabs" aria-label="Control panels"><span id="lost" role="status" hidden>No connection</span></nav>
+<div id="grid"></div>
+<div id="empty" hidden>No control panels yet. Make one in LAVMFX: View › Panels › Control Panel.</div>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const clamp = v => Math.min(1, Math.max(0, v));
+let panels = [], shown = Number(location.hash.slice(1)) || 0, layout = "";
+let drawn = [];              // {c, el, draw} of the shown panel
+const busy = new Map();      // value id -> time until which the server's value is ignored
+const held = new Map();      // button id -> pointer id
+
+// ---- sending: presses keep their order, values only their newest ----
+let queue = [], sending = false;
+function send(id, v, press) {
+  busy.set(id, performance.now() + 400);
+  if (!press) queue = queue.filter(e => e[2] || e[0] !== id);
+  queue.push([id, v, press]);
+  flush();
+}
+async function flush() {
+  if (sending || !queue.length) return;
+  sending = true;
+  const batch = queue; queue = [];
+  try {
+    await fetch("/panels/set", { method: "POST", body: JSON.stringify(batch.map(e => [e[0], e[1]])) });
+  } catch (_) {
+    // Releases must arrive; the rest is out of date by the next try.
+    queue = batch.filter(e => e[2] && e[1] === false).concat(queue);
+  }
+  setTimeout(() => { sending = false; flush(); }, 25);
+}
+// A held button says so while it's held: the app lets go when this stops.
+setInterval(() => { for (const id of held.keys()) send(id, true, true); }, 500);
+
+// ---- controls ----
+function make(tag, cls, parent) {
+  const e = document.createElement(tag);
+  e.className = cls;
+  parent.append(e);
+  return e;
+}
+function place(el, ev) {
+  const r = el.getBoundingClientRect();
+  return [clamp((ev.clientX - r.left) / r.width), clamp(1 - (ev.clientY - r.top) / r.height)];
+}
+function onDrag(el, f) {
+  let last = null;
+  el.addEventListener("pointerdown", ev => { el.setPointerCapture(ev.pointerId); last = null; f(ev, null); last = place(el, ev); });
+  el.addEventListener("pointermove", ev => {
+    if (!el.hasPointerCapture(ev.pointerId)) return;
+    f(ev, last); last = place(el, ev);
+  });
+}
+// Arrow keys on a focused slider.
+function onArrows(el, step) {
+  el.tabIndex = 0;
+  el.addEventListener("keydown", ev => {
+    const d = { ArrowUp: [0, 1], ArrowDown: [0, -1], ArrowRight: [1, 0], ArrowLeft: [-1, 0] }[ev.key];
+    if (d) { ev.preventDefault(); step(d[0] * 0.02, d[1] * 0.02); }
+  });
+}
+function build(c) {
+  const [x, y, w, h] = c.cells;
+  const el = make("div", "c", $("grid"));
+  el.style.gridArea = `${y + 1} / ${x + 1} / span ${h} / span ${w}`;
+  el.setAttribute("aria-label", c.name);
+  const set = (k, v, press) => { c.values[k] = v; send(c.ids[k], v, press); d.draw(); };
+  const d = { c, el, draw: () => {} };
+  const label = () => { make("div", "name", el).textContent = c.name; };
+  if (c.kind === "Slider") {
+    const fill = make("div", "fill", el);
+    el.setAttribute("role", "slider");
+    el.setAttribute("aria-valuemin", 0); el.setAttribute("aria-valuemax", 1);
+    const tall = () => c.orientation === "vertical" ||
+      (c.orientation !== "horizontal" && el.clientHeight > el.clientWidth);
+    d.draw = () => {
+      const v = c.values[0] * 100 + "%", t = tall();
+      fill.style.cssText = t ? `left:0;right:0;bottom:0;height:${v};border-top:3px solid var(--accent)`
+                             : `top:0;bottom:0;left:0;width:${v};border-right:3px solid var(--accent)`;
+      el.setAttribute("aria-valuenow", c.values[0].toFixed(2));
+    };
+    onDrag(el, ev => { const p = place(el, ev); set(0, tall() ? p[1] : p[0]); });
+    onArrows(el, (a, b) => set(0, clamp(c.values[0] + a + b)));
+    label();
+  } else if (c.kind === "Button" || c.kind === "Toggle") {
+    const button = c.kind === "Button";
+    el.classList.add("face");
+    el.setAttribute("role", "button");
+    el.tabIndex = 0;
+    d.draw = () => { el.classList.toggle("on", c.values[0]); el.setAttribute("aria-pressed", c.values[0]); };
+    if (button) {
+      const id = c.ids[0];
+      const up = who => { if (held.get(id) === who) { held.delete(id); set(0, false, true); } };
+      const down = who => { if (!held.has(id)) { held.set(id, who); set(0, true, true); } };
+      el.addEventListener("pointerdown", ev => { el.setPointerCapture(ev.pointerId); down(ev.pointerId); });
+      for (const e of ["pointerup", "pointercancel", "lostpointercapture"]) el.addEventListener(e, ev => up(ev.pointerId));
+      el.addEventListener("keydown", ev => { if (ev.key === " " && !ev.repeat) { ev.preventDefault(); down("key"); } });
+      el.addEventListener("keyup", ev => { if (ev.key === " ") up("key"); });
+      el.addEventListener("blur", () => up("key"));
+    } else {
+      const flip = () => set(0, !c.values[0], true);
+      el.addEventListener("pointerdown", flip);
+      el.addEventListener("keydown", ev => { if (ev.key === " " && !ev.repeat) { ev.preventDefault(); flip(); } });
+    }
+    label();
+  } else if (c.kind === "XY Pad") {
+    const dot = make("div", "dot", el);
+    d.draw = () => { dot.style.left = c.values[0] * 100 + "%"; dot.style.top = (1 - c.values[1]) * 100 + "%"; };
+    const both = (a, b) => { set(0, a); set(1, b); };
+    onDrag(el, ev => both(...place(el, ev)));
+    onArrows(el, (a, b) => both(clamp(c.values[0] + a), clamp(c.values[1] + b)));
+    label();
+  } else if (c.kind === "Colour") {
+    el.classList.add("colour");
+    const input = make("input", "", el);
+    input.type = "color";
+    input.setAttribute("aria-label", c.name);
+    d.draw = () => { el.style.background = c.values[0]; if (document.activeElement !== input) input.value = c.values[0]; };
+    input.addEventListener("input", () => set(0, input.value));
+    label();
+  } else if (c.kind === "Multi Slider") {
+    const n = c.values.length, lying = c.horizontal;
+    const bars = c.values.map((_, i) => {
+      const b = make("div", "bar", el);
+      if (lying) { b.style.left = 0; b.style.right = 0; b.style.bottom = "auto"; b.style.top = i * 100 / n + "%"; b.style.height = 100 / n + "%"; b.style.borderRight = 0; b.style.borderBottom = "2px solid var(--ground)"; }
+      else { b.style.left = i * 100 / n + "%"; b.style.width = 100 / n + "%"; }
+      return make("div", "fill", b);
+    });
+    d.draw = () => bars.forEach((b, i) => {
+      const v = c.values[i] * 100 + "%";
+      b.style.cssText = lying ? `left:0;top:0;bottom:0;width:${v};border-right:3px solid var(--accent)`
+                              : `left:0;right:0;bottom:0;height:${v};border-top:3px solid var(--accent)`;
+    });
+    // Also the bars the finger jumped over between two events.
+    onDrag(el, (ev, from) => {
+      // As if they stood: [along the bars, value].
+      const up = p => lying ? [1 - p[1], p[0]] : p;
+      const to = up(place(el, ev)); from = from && up(from);
+      const slot = p => Math.min(n - 1, Math.floor(p[0] * n));
+      const b = slot(to), a = from ? slot(from) : b;
+      for (let i = Math.min(a, b); i <= Math.max(a, b); i++) {
+        if (i === a && a !== b) continue;
+        const k = i === b ? 1 : clamp(((i + 0.5) / n - from[0]) / (to[0] - from[0]));
+        set(i, i === b ? to[1] : from[1] + (to[1] - from[1]) * k);
+      }
+    });
+    label();
+  } else if (c.kind === "Multi Toggle" || c.kind === "Multi Select") {
+    const one = c.kind === "Multi Select", n = c.values.length;
+    el.classList.add("group");
+    const press = k => {
+      if (c.labels[k] === null) return;
+      const on = !c.values[k] || c.layers;
+      // The app turns the others off too: until it says so, they look it.
+      if (one && on) c.values.forEach((_, i) => { if (i !== k) { c.values[i] = false; busy.set(c.ids[i], performance.now() + 400); } });
+      set(k, on, true);
+    };
+    const keys = c.values.map((_, k) => {
+      const b = make("div", "face", el);
+      b.setAttribute("role", "button");
+      make("div", "name", b);
+      b.addEventListener("pointerdown", () => press(k));
+      b.addEventListener("keydown", ev => { if (ev.key === " " && !ev.repeat) { ev.preventDefault(); press(k); } });
+      return b;
+    });
+    // Like `arrange` in the app: buttons about twice as wide as high.
+    const cost = cols => {
+      const rows = Math.ceil(n / cols), w = Math.max(1, el.clientWidth), h = Math.max(1, el.clientHeight);
+      return Math.abs(Math.log(w / cols / (h / rows) / 2)) + (cols * rows - n) / n;
+    };
+    const lay = () => {
+      let cols = 1;
+      for (let i = 2; i <= n; i++) if (cost(i) < cost(cols)) cols = i;
+      el.style.gridTemplateColumns = `repeat(${cols}, minmax(0, 1fr))`;
+      // Layers in one column: from the bottom up, like the clip grid.
+      keys.forEach((b, k) => { b.style.order = cols === 1 && c.layers ? n - k : k; });
+    };
+    d.draw = () => {
+      lay();
+      keys.forEach((b, k) => {
+        const text = c.labels[k];
+        b.firstChild.textContent = text === null ? "" : text;
+        b.classList.toggle("on", c.values[k]);
+        b.classList.toggle("none", text === null);
+        b.tabIndex = text === null ? -1 : 0;
+        b.setAttribute("aria-label", `${c.name}: ${text === null ? k + 1 : text}`);
+        b.setAttribute("aria-pressed", c.values[k]);
+      });
+    };
+  }
+  d.draw();
+  return d;
+}
+
+// ---- state from the app ----
+function show() {
+  const p = panels.find(p => p.id === shown) || panels[0];
+  $("empty").hidden = !!p;
+  if (p) shown = p.id;
+  const key = JSON.stringify(panels.map(q => [q.id, q.name]).concat(p ? [p.id, p.cols, p.rows,
+    p.controls.map(c => [c.name, c.kind, c.horizontal, c.orientation, c.layers, c.labels, c.cells, c.ids])] : []));
+  if (key !== layout) {
+    layout = key;
+    // Rebuilt under a finger: let go of what it held.
+    for (const id of [...held.keys()]) { held.delete(id); send(id, false, true); }
+    document.querySelectorAll("nav button").forEach(b => b.remove());
+    for (const q of panels) {
+      const b = document.createElement("button");
+      b.textContent = q.name;
+      b.setAttribute("aria-pressed", q === p);
+      b.onclick = () => { shown = q.id; location.hash = q.id; show(); };
+      $("lost").before(b);
+    }
+    $("grid").replaceChildren();
+    drawn = [];
+    if (p) {
+      $("grid").style.gridTemplate = `repeat(${p.rows}, minmax(0, 1fr)) / repeat(${p.cols}, minmax(0, 1fr))`;
+      drawn = p.controls.map(build);
+    }
+  } else if (p) {
+    p.controls.forEach((c, i) => {
+      const d = drawn[i], now = performance.now();
+      c.ids.forEach((id, k) => { if (!held.has(id) && !(busy.get(id) > now)) d.c.values[k] = c.values[k]; });
+      d.draw();
+    });
+  }
+}
+async function poll() {
+  if (!document.hidden) {
+    try {
+      const r = await fetch("/panels/state", { cache: "no-store" });
+      if (!r.ok) throw r.status;
+      const s = await r.json();
+      for (const [k, v] of Object.entries(s.theme)) document.documentElement.style.setProperty("--" + k, v);
+      panels = s.panels;
+      $("lost").hidden = true;
+      show();
+    } catch (_) { $("lost").hidden = false; }
+  }
+  setTimeout(poll, 100);
+}
+addEventListener("contextmenu", ev => ev.preventDefault());
+addEventListener("resize", () => drawn.forEach(d => d.draw()));
+poll();
+</script>
+</body>
+</html>
