@@ -16,6 +16,10 @@ What changed in each LAVMFX release. Downloads are on the
 - When another clip starts on the selected layer (autopilot, its arrows, a
   column, MIDI), the grid selects it and scrolls to it, as the Clip panel and
   the Media Bin do.
+- A Layer or Group panel pinned to a layer / group stays with it when layers
+  or groups are moved, added or removed (it pinned a position before). Pins
+  are saved with the composition; when the pinned layer is deleted, the panel
+  follows the selection.
 - Media Bin list: rows of clips that aren't playing have a darker background,
   so the playing ones stand out.
 

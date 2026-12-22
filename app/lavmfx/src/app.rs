@@ -141,6 +141,11 @@ pub struct LavmfxApp {
     grid_view: egui::Rect,
     /// Layer shown in the layer panel.
     selected_layer: Option<usize>,
+    /// The layer each Layer panel is pinned to, by id (None: it follows
+    /// the selection); saved with the composition.
+    layer_pins: [Option<lavmfx_core::Id>; dock::PANELS],
+    /// The same for the Group panels.
+    group_pins: [Option<lavmfx_core::Id>; dock::PANELS],
     /// Right edge (screen x) of the clip grid's pinned header column; slots
     /// left of it are hidden under the headers.
     grid_pin: f32,
@@ -445,6 +450,8 @@ impl LavmfxApp {
             opening: Vec::new(),
             outgoing: Vec::new(),
             selected_layer: None,
+            layer_pins: Default::default(),
+            group_pins: Default::default(),
             grid_pin: f32::NEG_INFINITY,
             grid_marquee: None,
             grid_origin: egui::Pos2::ZERO,
@@ -791,7 +798,7 @@ impl LavmfxApp {
                         Ok("layers") => {
                             dock::focus_tab(&mut app.dock, dock::Tab::Layer);
                             dock::open_new_layer_panel(&mut app.dock);
-                            app.view.layer_pins[1] = Some(1);
+                            app.layer_pins[1] = app.comp.layers.get(1).map(|l| l.id);
                             app.selected_layer = Some(0);
                         }
                         // `=timeline`: the Timeline panel in place of the clip grid (with
@@ -1396,6 +1403,11 @@ impl LavmfxApp {
             cc.egui_ctx.set_embed_viewports(true);
             app.open_media_manager();
         }
+        // Old layout pins (positions) fit the composition the app starts
+        // with; one being opened takes them on its first frame.
+        if !app.restore_view {
+            app.take_layout_pins();
+        }
         Ok(app)
     }
 
@@ -1418,11 +1430,31 @@ impl LavmfxApp {
         let layer = self.selected_layer.and_then(|l| c.layers.get(l)).map(|l| l.id);
         let group = self.selected_group.and_then(|g| c.layergroups.get(g)).map(|g| g.id);
         let timeline = (!c.timeline.is_empty()).then(|| self.tl_view.saved());
+        let pins = |p: &[Option<lavmfx_core::Id>]| {
+            let n = p.iter().rposition(Option::is_some).map_or(0, |i| i + 1);
+            p[..n].to_vec()
+        };
+        let (layer_pins, group_pins) = (pins(&self.layer_pins), pins(&self.group_pins));
         let v = &mut self.comp.view_state;
         v.selected_clip = clip;
         v.selected_layer = layer;
         v.selected_group = group;
         v.timeline = timeline;
+        v.layer_pins = layer_pins;
+        v.group_pins = group_pins;
+    }
+
+    /// Pins of a layout saved before they were kept with the composition
+    /// (positions) become pins of this composition (ids).
+    fn take_layout_pins(&mut self) {
+        for m in 0..dock::PANELS {
+            if let Some(l) = self.view.layer_pins[m].take() {
+                self.layer_pins[m] = self.comp.layers.get(l).map(|l| l.id);
+            }
+            if let Some(g) = self.view.group_pins[m].take() {
+                self.group_pins[m] = self.comp.layergroups.get(g).map(|g| g.id);
+            }
+        }
     }
 
     /// Show the view saved with the composition just opened: folded
@@ -1457,6 +1489,15 @@ impl LavmfxApp {
         if let Some(t) = &v.timeline {
             self.tl_view.restore(t);
         }
+        let pins = |saved: &[Option<lavmfx_core::Id>]| {
+            let mut p = [None; dock::PANELS];
+            for (to, from) in p.iter_mut().zip(saved) {
+                *to = *from;
+            }
+            p
+        };
+        self.layer_pins = pins(&v.layer_pins);
+        self.group_pins = pins(&v.group_pins);
     }
 
     /// Save to the current file (or a new one in the default folder); true on success.
@@ -3234,7 +3275,10 @@ impl LavmfxApp {
                 ui.horizontal(|ui| {
                     if ui.button(&name).clicked() {
                         match dock::load_named(&name) {
-                            Ok(l) => self.apply_layout(l),
+                            Ok(l) => {
+                                self.apply_layout(l);
+                                self.take_layout_pins();
+                            }
                             Err(e) => self.status = format!("Layout {name}: {e}"),
                         }
                         ui.close();
@@ -5002,27 +5046,42 @@ impl LavmfxApp {
         }
     }
 
+    /// The group Group panel `m` is pinned to, where it is now (None: not
+    /// pinned, or the group is gone).
+    fn group_pin(&self, m: usize) -> Option<usize> {
+        let id = self.group_pins.get(m).copied().flatten()?;
+        self.comp.layergroups.iter().position(|g| g.id == id)
+    }
+
+    /// The layer Layer panel `m` is pinned to, where it is now: a pin
+    /// follows its layer when layers move (None: not pinned, or it's gone).
+    fn layer_pin(&self, m: usize) -> Option<usize> {
+        let id = self.layer_pins.get(m).copied().flatten()?;
+        self.comp.layers.iter().position(|l| l.id == id)
+    }
+
     /// The group Group panel `m` shows: its pin, else the selected group.
     fn group_of_panel(&self, m: usize) -> Option<usize> {
-        let pin = self.view.group_pins.get(m).copied().flatten();
-        pin.or(self.selected_group).filter(|&g| g < self.comp.layergroups.len())
+        self.group_pin(m)
+            .or(self.selected_group)
+            .filter(|&g| g < self.comp.layergroups.len())
     }
 
     /// The layer Layer panel `m` shows: its pin, else the selected layer.
     fn layer_of_panel(&self, m: usize) -> Option<usize> {
-        let pin = self.view.layer_pins.get(m).copied().flatten();
-        pin.or(self.selected_layer).filter(|&l| l < self.comp.layers.len())
+        self.layer_pin(m)
+            .or(self.selected_layer)
+            .filter(|&l| l < self.comp.layers.len())
     }
 
     /// The picker at the top of a Layer / Group panel: follow the
     /// selection, or pin one layer / group.
     fn panel_pin_picker(&mut self, ui: &mut egui::Ui, m: usize, group: bool) {
-        let (kind, count, pins) = if group {
-            ("Group", self.comp.layergroups.len(), &self.view.group_pins)
+        let (kind, count, cur) = if group {
+            ("Group", self.comp.layergroups.len(), self.group_pin(m))
         } else {
-            ("Layer", self.comp.layers.len(), &self.view.layer_pins)
+            ("Layer", self.comp.layers.len(), self.layer_pin(m))
         };
-        let cur = pins.get(m).copied().flatten();
         let name = |i: usize| {
             let n = if group {
                 self.comp.layergroups.get(i).map(|g| &g.name.value)
@@ -5049,13 +5108,18 @@ impl LavmfxApp {
                  (View › Panels › New {kind} Panel opens another)",
                 kind.to_lowercase()
             ));
-        let pins = if group {
-            &mut self.view.group_pins
+        if pick == cur {
+            return;
+        }
+        let (pins, id) = if group {
+            let id = pick.and_then(|g| self.comp.layergroups.get(g)).map(|g| g.id);
+            (&mut self.group_pins, id)
         } else {
-            &mut self.view.layer_pins
+            let id = pick.and_then(|l| self.comp.layers.get(l)).map(|l| l.id);
+            (&mut self.layer_pins, id)
         };
         if let Some(p) = pins.get_mut(m) {
-            *p = pick;
+            *p = id;
         }
     }
 
@@ -5929,6 +5993,7 @@ impl eframe::App for LavmfxApp {
         // The composition's saved view: shown once after opening, then kept current.
         if std::mem::take(&mut self.restore_view) {
             self.apply_view_state(&ctx);
+            self.take_layout_pins();
         } else {
             let folds = widgets::saved_folds(&ctx);
             if folds != self.comp.view_state.folds {
