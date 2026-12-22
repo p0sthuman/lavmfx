@@ -11,6 +11,8 @@ What changed in each LAVMFX release. Downloads are on the
   Composition Monitor is gone. Pick Composition at the top of any preview
   monitor instead. Layouts saved with the Composition Monitor open with a
   preview monitor on the composition in its place.
+- **Colour themes in a drop-down** (Preferences › Appearance) instead of a
+  button each; it shows the theme the colours match, or Custom.
 
 ### Added
 
