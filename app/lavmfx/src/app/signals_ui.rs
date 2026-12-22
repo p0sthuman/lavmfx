@@ -2627,10 +2627,21 @@ fn step_grid(ui: &mut egui::Ui, bus: &Signals, id: Id, q: &mut Sequencer) -> Opt
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 0.0;
                 ui.add_space(14.0 + GRID_NAME_W);
-                let (r, resp) = ui.allocate_exact_size(vec2(width, 14.0), egui::Sense::click());
+                let (r, resp) = ui.allocate_exact_size(vec2(width, 16.0), egui::Sense::click());
+                let hover_at = resp.hover_pos().map(|p| at(r, p.x));
                 for i in 0..n {
                     let c = col(r, i);
                     let skipped = q.skipped(i);
+                    if skipped {
+                        ui.painter().rect_stroke(
+                            c.shrink2(vec2(1.0, 0.5)),
+                            2.0,
+                            egui::Stroke::new(1.0, pal.danger.gamma_multiply(0.7)),
+                            egui::StrokeKind::Inside,
+                        );
+                    } else if hover_at == Some(i) {
+                        ui.painter().rect_filled(c.shrink2(vec2(1.0, 0.0)), 2.0, pal.field);
+                    }
                     if i == cur && !skipped {
                         ui.painter().rect_filled(c.shrink2(vec2(1.0, 0.0)), 2.0, pal.accent_dim);
                         // How far through the step.
@@ -2641,19 +2652,26 @@ fn step_grid(ui: &mut egui::Ui, bus: &Signals, id: Id, q: &mut Sequencer) -> Opt
                         );
                     }
                     let every = if cell >= 18.0 { 1 } else { 4 };
-                    if i % every == 0 || skipped {
-                        let text = if skipped { "×".to_owned() } else { (i + 1).to_string() };
+                    if skipped {
                         ui.painter().text(
                             c.center(),
                             egui::Align2::CENTER_CENTER,
-                            text,
-                            egui::FontId::proportional(9.0),
-                            if skipped { pal.text_weak } else { pal.text },
+                            "×",
+                            egui::FontId::proportional(14.0),
+                            pal.danger,
+                        );
+                    } else if i % every == 0 || hover_at == Some(i) {
+                        ui.painter().text(
+                            c.center(),
+                            egui::Align2::CENTER_CENTER,
+                            (i + 1).to_string(),
+                            egui::FontId::proportional(10.0),
+                            pal.text,
                         );
                     }
                 }
                 let resp =
-                    resp.on_hover_text("Click a step number to skip that step (× : the play head passes over it)");
+                    resp.on_hover_text("Click a step number to skip it (red ×: the play head passes over it); click the × to play it again");
                 if resp.clicked()
                     && let Some(p) = resp.interact_pointer_pos()
                 {
