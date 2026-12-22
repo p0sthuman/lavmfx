@@ -565,16 +565,19 @@ fn preset_base(name: &str) -> DockState<Tab> {
     use Tab::*;
     let root = NodeIndex::root();
     match name {
-        // The Media Bin is the main area (the grid behind it); monitor top left
-        // (preview below it), layer panels and mixers beside it; the clock,
-        // audio and signals in a column down the right.
+        // No clip grid (View › Panels has it): the Media Bin along the bottom;
+        // over it the monitors (preview, effects and sources below), the
+        // Composition, Layer (Group, Mixer) and Clip panels side by side; the
+        // clock over the signals in a column down the right.
         "Modular" => {
             let mut d = DockState::new(vec![Monitor]);
             let t = d.main_surface_mut();
             let [left, right] = t.split_right(root, 0.77, vec![Clock, ExternalFft]);
-            t.split_below(right, 0.58, vec![Signals, SignalEditor, Surface(0)]);
-            let [top, _] = t.split_below(left, 0.6, vec![Bin(0), Clips]);
-            t.split_right(top, 0.38, vec![Layer, Group, Composition, Clip, Mixer]);
+            t.split_below(right, 0.39, vec![Signals, SignalEditor, Surface(0)]);
+            let [top, _] = t.split_below(left, 0.6, vec![Bin(0)]);
+            let [_, rest] = t.split_right(top, 0.285, vec![Composition]);
+            let [_, rest] = t.split_right(rest, 0.33, vec![Layer, Group, Mixer]);
+            t.split_right(rest, 0.48, vec![Clip]);
             d
         }
         // Clip Launcher's panels, the Media Bin beside the grid and the clock
@@ -1130,7 +1133,19 @@ mod tests {
         }
         assert!(!preset_extras("Modular").0.unwrap().toolbar, "the Clock panel instead");
         assert!(is_open(&preset("Modular"), Tab::Clock));
-        assert!(is_visible(&preset("Modular"), Tab::Bin(0)));
+        let m = preset("Modular");
+        assert!(is_visible(&m, Tab::Bin(0)));
+        for t in [
+            Tab::Composition,
+            Tab::Layer,
+            Tab::Clip,
+            Tab::Clock,
+            Tab::Signals,
+            Tab::Preview,
+        ] {
+            assert!(is_visible(&m, t), "Modular shows {t:?}");
+        }
+        assert!(!is_open(&m, Tab::Clips), "Modular has no clip grid");
         assert_eq!(preset_extras("Big Monitor"), (None, None), "panels only");
         // Unknown names (old settings) give Clip Launcher's panels.
         assert_eq!(
@@ -1199,6 +1214,8 @@ mod tests {
                         | Tab::Mixer
                         | Tab::Clock
                 );
+                // Modular works from the Media Bin, without the grid.
+                let optional = optional || (t == Tab::Clips && *name == "Modular");
                 let n = d.iter_all_tabs().filter(|(_, x)| **x == t).count();
                 if optional {
                     assert!(n <= 1, "{name}: {t:?}");
