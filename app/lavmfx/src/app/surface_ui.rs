@@ -299,7 +299,12 @@ impl LavmfxApp {
             i.consume_key(egui::Modifiers::NONE, egui::Key::Delete)
                 || i.consume_key(egui::Modifiers::NONE, egui::Key::Backspace)
         });
-        let Some(mut view) = self.surfaces.views.remove(&n).filter(|_| pressed) else {
+        // Only taken out when it's acted on: a view dropped here would lose
+        // its edit mode and selection.
+        if !pressed {
+            return false;
+        }
+        let Some(mut view) = self.surfaces.views.remove(&n) else {
             return false;
         };
         if let Some(id) = view.selected.filter(|_| view.edit) {
