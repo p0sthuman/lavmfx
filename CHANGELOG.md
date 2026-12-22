@@ -16,7 +16,7 @@ What changed in each LAVMFX release. Downloads are on the
 
 ### Added
 
-- Shortcuts › Edit MIDI / Keyboard / DMX / Gamepad: a "Selected layer" switch maps a layer's controls (Autopilot, dashboard, opacity…) as `/composition/selectedlayer/…`, so one set of controller buttons works on whichever layer is selected.
+- "Link to the selected layer" (Signals panel, a control panel's settings while editing, the Edit … Shortcuts window): a layer's buttons, switches and lists (Autopilot, dashboard switches…) that you then link a signal or control panel control to, or map a shortcut to, are saved as `/composition/selectedlayer/…`, so one controller button or panel button works on whichever layer is selected. Sliders a signal is dropped on still follow on their own layer.
 - **Blend mode on the preview monitor**: a monitor showing a layer or group
   has its blend mode in the top right corner. It is the same setting as the
   one in the layer header, so both always agree.
