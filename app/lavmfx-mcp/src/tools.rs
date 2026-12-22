@@ -466,7 +466,7 @@ fn tools() -> Vec<Tool> {
                 control keys?} → {name}: a control on a panel; it is a signal (a pad gives '<name> x' and \
                 '<name> y', a multi-slider '<name> s1'…, a multi toggle / select '<name> t1'…); a panel's own keys are cols, rows (grid cells);\n\
                 control keys: value (slider, toggle), x, y (pad), values (multi-slider; multi toggle / select: true / false), toggles (how many, 2..32), labels (a text per toggle, \"\" = its number), layers (multi select: toggle n selects layer n, the lit one is the selected layer; it then shows the layers' names, not its labels), colour (\"#rrggbb\"), \
-                sliders (2..32), horizontal (multi-slider: faders on their side), at [column, row] from 0, size [columns, rows], expression ($VAL is the \
+                sliders (2..32), horizontal (multi-slider: faders on their side), orientation (slider: auto by its shape, vertical, horizontal), at [column, row] from 0, size [columns, rows], expression ($VAL is the \
                 hand-set value, other signals by name; \"\" removes it);\n\
                 export {name} → {panel}: a control panel as a file; import {panel} → {name};\n\
                 remove {name} (a track or control too); set {name, value?, min?, max? | formula?, rename?, LFO, sequencer, track, control or \
@@ -588,6 +588,10 @@ fn tools() -> Vec<Tool> {
                     ("colour", json!({ "type": "string" })),
                     ("sliders", json!({ "type": "integer", "minimum": 2, "maximum": 32 })),
                     ("horizontal", json!({ "type": "boolean" })),
+                    (
+                        "orientation",
+                        json!({ "type": "string", "enum": ["auto", "vertical", "horizontal"] }),
+                    ),
                     ("toggles", json!({ "type": "integer", "minimum": 2, "maximum": 32 })),
                     ("labels", json!({ "type": "array", "items": { "type": "string" } })),
                     ("layers", json!({ "type": "boolean" })),

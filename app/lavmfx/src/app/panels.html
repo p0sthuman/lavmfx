@@ -113,7 +113,8 @@ function build(c) {
     const fill = make("div", "fill", el);
     el.setAttribute("role", "slider");
     el.setAttribute("aria-valuemin", 0); el.setAttribute("aria-valuemax", 1);
-    const tall = () => el.clientHeight > el.clientWidth;
+    const tall = () => c.orientation === "vertical" ||
+      (c.orientation !== "horizontal" && el.clientHeight > el.clientWidth);
     d.draw = () => {
       const v = c.values[0] * 100 + "%", t = tall();
       fill.style.cssText = t ? `left:0;right:0;bottom:0;height:${v};border-top:3px solid var(--accent)`
@@ -239,7 +240,7 @@ function show() {
   $("empty").hidden = !!p;
   if (p) shown = p.id;
   const key = JSON.stringify(panels.map(q => [q.id, q.name]).concat(p ? [p.id, p.cols, p.rows,
-    p.controls.map(c => [c.name, c.kind, c.horizontal, c.layers, c.labels, c.cells, c.ids])] : []));
+    p.controls.map(c => [c.name, c.kind, c.horizontal, c.orientation, c.layers, c.labels, c.cells, c.ids])] : []));
   if (key !== layout) {
     layout = key;
     // Rebuilt under a finger: let go of what it held.

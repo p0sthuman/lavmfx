@@ -63,7 +63,8 @@
 //! `<name> t1`…); `set` and `remove` take the
 //! control's name. Control keys: `value` (slider 0..1, toggle on from 0.5),
 //! `x`, `y` (pad), `values` (multi-slider, from the first), `colour`
-//! (`"#rrggbb"`), `sliders` (how many), `horizontal` (multi-slider), `at` (`[column, row]`, from 0),
+//! (`"#rrggbb"`), `sliders` (how many), `horizontal` (multi-slider), `orientation`
+//! (slider: `"auto"` by its shape, `"vertical"`, `"horizontal"`), `at` (`[column, row]`, from 0),
 //! `toggles` (how many), `labels` (a text per toggle, `""` = its number),
 //! `layers` (multi select: toggle n selects layer n and shows whether it's the
 //! selected one; `values` then follow the selection),
@@ -286,7 +287,10 @@ fn control_json(panel: &str, c: &super::panel::Control) -> J {
         "signals": c.signals().enumerate().map(|(k, (_, n))| json!({ "name": n, "out": c.out(k) })).collect::<Vec<_>>(),
     });
     match &c.body {
-        Body::Slider { value } => j["value"] = value.value.into(),
+        Body::Slider { value, orientation } => {
+            j["value"] = value.value.into();
+            j["orientation"] = orientation.name().into();
+        }
         Body::Toggle { value } => j["value"] = value.value.into(),
         Body::Button { .. } => {}
         Body::Pad { x, y } => {
@@ -791,7 +795,7 @@ fn panel_keys(s: &mut Signals, ids: &mut crate::IdGen, id: crate::Id, body: &J) 
         let n = |v: Option<f64>, old: u32| v.map_or(old, |v| v.round().clamp(1.0, 32.0) as u32);
         p.set_grid(n(cols, p.cols), n(rows, p.rows));
     }
-    const KEYS: [&str; 11] = [
+    const KEYS: [&str; 12] = [
         "x",
         "y",
         "colour",
@@ -800,6 +804,7 @@ fn panel_keys(s: &mut Signals, ids: &mut crate::IdGen, id: crate::Id, body: &J) 
         "labels",
         "layers",
         "horizontal",
+        "orientation",
         "at",
         "size",
         "expression",
@@ -856,7 +861,7 @@ fn panel_keys(s: &mut Signals, ids: &mut crate::IdGen, id: crate::Id, body: &J) 
             .or_else(|| v.as_bool().map(|b| f64::from(u8::from(b))))
             .ok_or_else(|| bad("'value' must be a number"))?;
         match &mut c.body {
-            Body::Slider { value } => value.set(v),
+            Body::Slider { value, .. } => value.set(v),
             Body::Toggle { value } => value.value = v >= 0.5,
             _ => return wrong("value"),
         }
@@ -880,6 +885,13 @@ fn panel_keys(s: &mut Signals, ids: &mut crate::IdGen, id: crate::Id, body: &J) 
             return wrong("horizontal");
         };
         *horizontal = v.as_bool().ok_or_else(|| bad("'horizontal' must be true or false"))?;
+    }
+    if let Some(v) = text(body, "orientation")? {
+        let Body::Slider { orientation, .. } = &mut c.body else {
+            return wrong("orientation");
+        };
+        *orientation = super::panel::Orientation::from_name(v)
+            .ok_or_else(|| bad("'orientation' must be \"auto\", \"vertical\" or \"horizontal\""))?;
     }
     if let Some(v) = body.get("layers").filter(|v| !v.is_null()) {
         if c.body.kind() != Kind::Select {
@@ -1546,6 +1558,64 @@ mod tests {
             err(&mut c, "set", json!({ "name": "toggles 1", "layers": true })).0,
             400
         );
+    }
+
+    #[test]
+    fn a_slider_stands_lies_or_follows_its_shape() {
+        use crate::signal::panel::Orientation;
+        let mut c = Composition::new("t", 1, 1);
+        ok(&mut c, "add", json!({ "type": "panel" }));
+        ok(
+            &mut c,
+            "add",
+            json!({ "type": "control", "panel": "panel 1", "kind": "slider" }),
+        );
+        let saved = serde_json::to_string(&c).unwrap();
+        assert!(
+            !saved.contains("orientation"),
+            "Auto isn't written: older versions read it as before"
+        );
+        let id = c.signals.id_by_name("slider 1").unwrap();
+        let orientation = |c: &Composition| match &c.signals.control(id).unwrap().1.body {
+            Body::Slider { orientation, .. } => *orientation,
+            _ => unreachable!(),
+        };
+        assert_eq!(orientation(&c), Orientation::Auto);
+        ok(&mut c, "set", json!({ "name": "slider 1", "orientation": "Vertical" }));
+        let back: Composition = serde_json::from_str(&serde_json::to_string(&c).unwrap()).unwrap();
+        assert_eq!(orientation(&back), Orientation::Vertical, "saved");
+        assert_eq!(
+            super::super::web::state(&back.signals, &[])[0]["controls"][0]["orientation"],
+            "vertical"
+        );
+        ok(
+            &mut c,
+            "set",
+            json!({ "name": "slider 1", "orientation": "horizontal" }),
+        );
+        assert_eq!(orientation(&c), Orientation::Horizontal);
+        assert_eq!(
+            err(&mut c, "set", json!({ "name": "slider 1", "orientation": "up" })).0,
+            400
+        );
+        assert_eq!(
+            orientation(&c),
+            Orientation::Horizontal,
+            "a refused request changes nothing"
+        );
+        ok(
+            &mut c,
+            "add",
+            json!({ "type": "control", "panel": "panel 1", "kind": "toggle" }),
+        );
+        assert_eq!(
+            err(&mut c, "set", json!({ "name": "toggle 1", "orientation": "vertical" })).0,
+            400
+        );
+        // Auto goes by the shape; the others don't.
+        assert!(Orientation::Auto.vertical(1.0, 2.0) && !Orientation::Auto.vertical(2.0, 1.0));
+        assert!(Orientation::Vertical.vertical(2.0, 1.0));
+        assert!(!Orientation::Horizontal.vertical(1.0, 2.0));
     }
 
     #[test]

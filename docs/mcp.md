@@ -142,7 +142,9 @@ case, spaces and `_`. What `edit_signals` can set, by type:
 | panel | `cols`, `rows`; its controls are signals too |
 | control | `kind` (slider, button, toggle, xy pad, colour, multi slider, multi toggle, multi select), `at`, `size`, `expression`, and its values: `value`, `x` / `y`, `colour`, or `values` with `sliders` or `toggles` (how many) |
 
-Multi sliders take `horizontal`. Multi toggles and multi selects take
+Multi sliders take `horizontal`. A slider takes `orientation`: `"auto"`
+(the default: it stands up when its cells are taller than wide), `"vertical"`
+or `"horizontal"`. Multi toggles and multi selects take
 `labels`; a multi select also takes `layers`: toggle n then selects layer n,
 and the one that is on is the selected layer.
 
