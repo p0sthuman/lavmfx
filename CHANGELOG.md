@@ -17,6 +17,9 @@ What changed in each LAVMFX release. Downloads are on the
 - **Blend mode on the preview monitor**: a monitor showing a layer or group
   has its blend mode in the top right corner. It is the same setting as the
   one in the layer header, so both always agree.
+- **Selected layer on the preview monitor**: a monitor can show whichever
+  layer is selected, and changes with the selection (the layer a Media Bin
+  plays on).
 - **Steps for control panel sliders**: a slider can snap to a number of
   positions, e.g. one per entry of a Media Bin's layer list.
 - **Mouse wheel on control panels**: the wheel moves the fader under the

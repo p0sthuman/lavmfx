@@ -89,6 +89,9 @@ pub enum PreviewSource {
     Layer(usize),
     /// Group n (0-based) after its effects.
     Group(usize),
+    /// Whichever layer is selected (as in the clip grid, the layer a Media
+    /// Bin plays on), as it plays.
+    SelectedLayer,
 }
 
 impl Tab {
@@ -1397,8 +1400,10 @@ mod tests {
         assert!(is_open(&l.dock, Tab::Preview) && is_open(&l.dock, Tab::PreviewMore(0)));
         // The new source round-trips.
         l.view.preview_sources[m] = PreviewSource::Composition;
+        l.view.preview_sources[2] = PreviewSource::SelectedLayer;
         let back: LayoutFile = serde_json::from_str(&to_json(&l.dock, l.view)).unwrap();
         assert_eq!(back.view.preview_sources[m], PreviewSource::Composition);
+        assert_eq!(back.view.preview_sources[2], PreviewSource::SelectedLayer);
     }
 
     #[test]

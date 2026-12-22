@@ -326,8 +326,8 @@ Status words used below:
   wheel scrolls tab bars sideways. *new*
 - **Preview monitors**: View › Panels › New Preview Monitor adds up to
   seven more. Each picks what it shows at its top: the clip preview (a
-  clicked thumbnail), the whole composition, or a layer or group as it
-  plays, after its effects, e.g. the layer a Media Bin plays on. On a layer
+  clicked thumbnail), the whole composition, the selected layer (follows the
+  selection), or a layer or group as it plays, after its effects, e.g. the layer a Media Bin plays on. On a layer
   or group, the button in the top right corner sets its blend mode (how it
   mixes into the composition), the same setting as in the layer header and
   the Layer / Group panel. The choice is saved with the layout. The

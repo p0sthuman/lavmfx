@@ -762,10 +762,16 @@ impl LavmfxApp {
                             app.comp.view_state.folds.extend([open.clone()]);
                             widgets::load_folds(&cc.egui_ctx, &[open].into());
                         }
-                        // `=previews`: a second preview monitor showing layer 1.
-                        Ok("previews") => {
+                        // `=previews`: a second preview monitor showing layer 1;
+                        // `=previews-selected`: the selected layer (layer 2 selected).
+                        Ok(v @ ("previews" | "previews-selected")) => {
                             dock::open_new_preview(&mut app.dock);
-                            app.view.preview_sources[1] = dock::PreviewSource::Layer(0);
+                            app.view.preview_sources[1] = if v == "previews" {
+                                dock::PreviewSource::Layer(0)
+                            } else {
+                                app.selected_layer = Some(1.min(app.comp.layers.len().saturating_sub(1)));
+                                dock::PreviewSource::SelectedLayer
+                            };
                         }
                         // `=control-in` / `=control-mappings` / `=control-addresses`: the
                         // Control Monitor in that view (addresses filtered to "opacity").
