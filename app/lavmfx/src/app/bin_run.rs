@@ -251,6 +251,7 @@ impl LavmfxApp {
                     }
                     BinCmd::AutoEject(on) => b.auto_eject = on,
                     BinCmd::Preload(on) => b.preload = on,
+                    BinCmd::ClickPreviews(on) => b.click_previews = on,
                     _ => {}
                 }
             }

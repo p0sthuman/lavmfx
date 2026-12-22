@@ -173,6 +173,7 @@ pub fn tree(comp: &Composition) -> J {
             ("autopilot", "Autopilot: 0..1 sweeps Off, Next, Previous, Random"),
             ("autoeject", "Auto-eject: on from 0.5"),
             ("preload", "Preload: on from 0.5"),
+            ("clickpreview", "Click previews (instead of playing): on from 0.5"),
         ] {
             sweep(&mut root, format!("{base}/{seg}"), what);
         }

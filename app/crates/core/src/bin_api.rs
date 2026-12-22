@@ -8,7 +8,7 @@
 //! |---|---|---|
 //! | `new` | `{"name"?}` | `{"bin"}` |
 //! | `remove` | `{"bin"}` | `{}` (the last bin stays) |
-//! | `set` | `{"bin", "name"?, "voice"?, "trigger"?, "layers"?, "auto_eject"?, "preload"?, "autopilot"?, "page"?}` | `{}` |
+//! | `set` | `{"bin", "name"?, "voice"?, "trigger"?, "layers"?, "auto_eject"?, "preload"?, "click_previews"?, "autopilot"?, "page"?}` | `{}` |
 //! | `add_page` | `{"bin", "name"?}` | `{"page"}` |
 //! | `remove_page` | `{"bin", "page"}` | `{}` (the last page stays) |
 //! | `copy_clip` | `{"bin", "page"?, "layer", "column"}` (a grid clip of the active deck) | `{"page", "slot"}` |
@@ -146,6 +146,7 @@ pub fn view(comp: &Composition, selected: Option<Id>, playing: &[Id]) -> J {
                 "layers": b.targets.iter().filter_map(layer_no).collect::<Vec<_>>(),
                 "auto_eject": b.auto_eject,
                 "preload": b.preload,
+                "click_previews": b.click_previews,
                 "autopilot": comp.bin_autopilot(b, selected).name(),
                 "pages": pages,
             })
@@ -276,6 +277,7 @@ fn set(comp: &mut Composition, selected: Option<Id>, bi: usize, body: &J) -> Res
         None => None,
     };
     let (eject, preload) = (flag(body, "auto_eject")?, flag(body, "preload")?);
+    let click_previews = flag(body, "click_previews")?;
     let autopilot = match text(body, "autopilot")? {
         Some(a) => Some(
             crate::bin::BinAutoPilot::from_name(a)
@@ -304,6 +306,9 @@ fn set(comp: &mut Composition, selected: Option<Id>, bi: usize, body: &J) -> Res
     }
     if let Some(p) = preload {
         b.preload = p;
+    }
+    if let Some(c) = click_previews {
+        b.click_previews = c;
     }
     if let Some(a) = autopilot {
         let id = b.id;
@@ -353,7 +358,7 @@ mod tests {
             &mut c,
             None,
             "set",
-            &json!({ "bin": 2, "voice": "poly", "trigger": "Immediately", "layers": [2, 1], "page": 2, "autopilot": "random" }),
+            &json!({ "bin": 2, "voice": "poly", "trigger": "Immediately", "layers": [2, 1], "page": 2, "autopilot": "random", "click_previews": true }),
         )
         .unwrap();
         let v = view(&c, None, &[c.bins[1].pages[0].clips[0].id]);
@@ -365,6 +370,7 @@ mod tests {
         assert_eq!(bin["trigger"], "Immediately");
         assert_eq!(bin["layers"], json!([2, 1]));
         assert_eq!(bin["page"], 2);
+        assert_eq!(bin["click_previews"], true);
         let clips = &bin["pages"][0]["clips"];
         assert_eq!(clips[0]["playing"], true);
         assert!(clips[1].is_null(), "a gap keeps slot 3 as slot 3");

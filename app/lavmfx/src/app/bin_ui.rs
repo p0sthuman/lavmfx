@@ -173,6 +173,9 @@ enum Act {
     Quantise(&'static str),
     AutoEject(bool),
     Preload(bool),
+    ClickPreviews(bool),
+    /// Show the clip on the Preview Monitor (not played).
+    Preview(Id),
     AutoPilot(BinAutoPilot),
     /// Stop the bin's clips (×).
     Clear,
@@ -579,6 +582,18 @@ impl LavmfxApp {
             if r.changed() {
                 acts.push(Act::Preload(preload));
             }
+            let previews = bin.click_previews;
+            let r = ui
+                .selectable_label(previews, if previews { "Click: Preview" } else { "Click: Play" })
+                .on_hover_text(if previews {
+                    "A click on a clip shows it on the Preview Monitor; Alt-click (or Alt+Enter) plays it. Click to play on click"
+                } else {
+                    "A click on a clip plays it; Alt-click (or Alt+Enter) shows it on the Preview Monitor. Click to preview on click"
+                });
+            link(ui, &r, "clickpreview", Follow);
+            if r.clicked() {
+                acts.push(Act::ClickPreviews(!previews));
+            }
         });
         ui.horizontal(|ui| {
             ui.menu_button("Sort", |ui| sort_items(ui, acts))
@@ -747,6 +762,7 @@ impl LavmfxApp {
             .retain(|id| page.clips.iter().any(|c| c.id == *id && !c.is_empty()));
         let mods = ctx.input(|i| i.modifiers);
         let has_gaps = page.clips.iter().any(lavmfx_core::Clip::is_empty);
+        let click_previews = bin.click_previews;
         let mut sels: Vec<Sel> = Vec::new();
         // The empty space between and after the tiles: a click there selects
         // nothing, a drag draws a box that selects, a right-click opens the
@@ -907,7 +923,12 @@ impl LavmfxApp {
                         } else if mods.shift {
                             sels.push(Sel::Range(id));
                         } else {
-                            acts.push(Act::Trigger(id));
+                            // Alt does what the bin's click switch doesn't.
+                            acts.push(if mods.alt != click_previews {
+                                Act::Preview(id)
+                            } else {
+                                Act::Trigger(id)
+                            });
                             sels.push(Sel::Only(id));
                         }
                     }
@@ -927,6 +948,14 @@ impl LavmfxApp {
                         if !gap {
                             if ui.button("Launch").clicked() {
                                 acts.push(Act::Trigger(id));
+                                ui.close();
+                            }
+                            if ui
+                                .button("Preview    Alt+click")
+                                .on_hover_text("Show it on the Preview Monitor without playing it")
+                                .clicked()
+                            {
+                                acts.push(Act::Preview(id));
                                 ui.close();
                             }
                             ui.separator();
@@ -1278,8 +1307,12 @@ impl LavmfxApp {
 
     fn apply_bin_acts(&mut self, ctx: &egui::Context, bin_id: Id, acts: Vec<Act>) {
         for a in acts {
-            if let Act::Trigger(clip) = a {
-                self.trigger_bin(bin_id, clip);
+            if let Act::Trigger(clip) | Act::Preview(clip) = a {
+                if matches!(a, Act::Preview(_)) {
+                    self.preview_bin_clip(bin_id, clip);
+                } else {
+                    self.trigger_bin(bin_id, clip);
+                }
                 // The Clip panel shows it.
                 self.selected_bin_clip = Some(clip);
                 self.selected_clip = None;
@@ -1440,6 +1473,7 @@ impl LavmfxApp {
                     self.comp.set_bin_autopilot(bin_id, selected, a);
                 }
                 Act::Preload(on) => b.preload = on,
+                Act::ClickPreviews(on) => b.click_previews = on,
                 Act::Sort(key, desc) => {
                     b.sort_page(page, key, desc);
                 }

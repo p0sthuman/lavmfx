@@ -542,6 +542,44 @@ impl LavmfxApp {
                 fix(&mut p.slot);
             }
         }
+        // The Preview Monitor's bin clip: staged again, or the preview stops
+        // when its clip is gone.
+        for sid in self.preview_staged() {
+            match self
+                .comp
+                .timeline
+                .staged_index(sid)
+                .or_else(|| timeline::restage(&mut self.comp, sid))
+            {
+                Some(col) => {
+                    for s in [
+                        self.preview.as_mut().map(|p| &mut p.slot),
+                        self.preview_opening.as_mut().map(|o| &mut o.slot),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    .filter(|s| s.deck == STAGE_DECK && s.clip == sid)
+                    {
+                        s.col = col;
+                    }
+                }
+                None => self.stop_preview(),
+            }
+        }
+    }
+
+    /// The staged ids the Preview Monitor shows or opens (Media Bin clips):
+    /// the one shown stays until the one opening is ready.
+    fn preview_staged(&self) -> Vec<Id> {
+        [
+            self.preview.as_ref().map(|p| p.slot),
+            self.preview_opening.as_ref().map(|o| o.slot),
+        ]
+        .into_iter()
+        .flatten()
+        .filter(|s| s.deck == STAGE_DECK)
+        .map(|s| s.clip)
+        .collect()
     }
 
     /// Drop staged clips nothing shows or plays any more.
@@ -560,6 +598,8 @@ impl LavmfxApp {
                     .map(|p| p.slot.clip),
             );
         }
+        // A Media Bin clip on the Preview Monitor.
+        keep.extend(self.preview_staged());
         if self.comp.timeline.staged.iter().any(|c| !keep.contains(&c.id)) {
             timeline::unstage_except(&mut self.comp, &keep);
             self.fix_staged_slots();
