@@ -97,6 +97,10 @@ pub enum Action {
     SelectNextDeck,
     TempoTap,
     Resync,
+    /// The toolbar's other tempo buttons (`/composition/tempocontroller/…`).
+    Tempo(TempoCmd),
+    /// Start / stop recording the composition (`/composition/record`).
+    ToggleRecord,
     /// Jump to a cue of a clip (`column` None = the layer's playing clip).
     JumpCue {
         layer: usize,
@@ -482,6 +486,38 @@ pub enum TimecodeCmd {
     Restart,
 }
 
+/// Tempo commands: the toolbar's buttons next to BPM.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TempoCmd {
+    /// −1 BPM (`tempominus`).
+    Minus,
+    /// +1 BPM (`tempoplus`).
+    Plus,
+    /// Half the tempo (`tempohalve`).
+    Halve,
+    /// Double the tempo (`tempodouble`).
+    Double,
+    /// Nudge slower while `true` (held: `tempopull`).
+    Pull(bool),
+    /// Nudge faster while `true` (held: `tempopush`).
+    Push(bool),
+    /// Follow the tempo detected on the External FFT input, on / off (`autotempo`).
+    ToggleAuto,
+    /// Stop / run the beat clock (`pause`).
+    TogglePause,
+    /// Ableton Link on / off (`link`).
+    ToggleLink,
+}
+
+/// Addresses held from press to release: the press is `true`, the release
+/// `false` (tempo nudge).
+pub fn is_held(address: &str) -> bool {
+    matches!(
+        address.rsplit('/').next().map(norm).as_deref(),
+        Some("tempopull" | "tempopush")
+    )
+}
+
 /// Timeline transport commands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TimelineCmd {
@@ -603,6 +639,16 @@ fn action(segs: &[&str]) -> Option<Action> {
         ["selectnextdeck"] => SelectNextDeck,
         ["tempocontroller", "tempotap"] => TempoTap,
         ["tempocontroller", "resync"] => Resync,
+        ["tempocontroller", "tempominus"] => Tempo(TempoCmd::Minus),
+        ["tempocontroller", "tempoplus"] => Tempo(TempoCmd::Plus),
+        ["tempocontroller", "tempohalve"] => Tempo(TempoCmd::Halve),
+        ["tempocontroller", "tempodouble"] => Tempo(TempoCmd::Double),
+        ["tempocontroller", "tempopull"] => Tempo(TempoCmd::Pull(true)),
+        ["tempocontroller", "tempopush"] => Tempo(TempoCmd::Push(true)),
+        ["tempocontroller", "autotempo"] => Tempo(TempoCmd::ToggleAuto),
+        ["tempocontroller", "pause"] => Tempo(TempoCmd::TogglePause),
+        ["tempocontroller", "link"] => Tempo(TempoCmd::ToggleLink),
+        ["record"] => ToggleRecord,
         ["cuelist", "go"] => RecallCue(CueTarget::Next),
         ["cuelist", "back"] => RecallCue(CueTarget::Prev),
         ["cuelist", "auto"] => ToggleCueAuto,
@@ -667,7 +713,7 @@ pub fn apply(comp: &mut Composition, sel: &Selection, address: &str, v: &Value) 
     }
     if let Some(mut a) = action(&refs) {
         let pressed = v.pressed();
-        if let Action::ConnectClip { on, .. } = &mut a {
+        if let Action::ConnectClip { on, .. } | Action::Tempo(TempoCmd::Pull(on) | TempoCmd::Push(on)) = &mut a {
             *on = pressed;
             return Outcome::Action(a);
         }
@@ -2174,6 +2220,44 @@ mod tests {
         );
         assert_eq!(a(&mut c, "/composition/nonsense", Value::Trigger), Outcome::Unknown);
         assert_eq!(a(&mut c, "/other/thing", Value::Trigger), Outcome::Unknown);
+    }
+
+    #[test]
+    fn toolbar_buttons_have_addresses() {
+        let mut c = Composition::new("T", 1, 1);
+        let s = sel();
+        let mut a = |addr: &str, v: Value| apply(&mut c, &s, addr, &v);
+        let t = "/composition/tempocontroller";
+        for (seg, cmd) in [
+            ("tempominus", TempoCmd::Minus),
+            ("tempoplus", TempoCmd::Plus),
+            ("tempohalve", TempoCmd::Halve),
+            ("tempodouble", TempoCmd::Double),
+            ("autotempo", TempoCmd::ToggleAuto),
+            ("pause", TempoCmd::TogglePause),
+            ("link", TempoCmd::ToggleLink),
+        ] {
+            assert_eq!(
+                a(&format!("{t}/{seg}"), Value::Trigger),
+                Outcome::Action(Action::Tempo(cmd))
+            );
+            assert!(!is_held(&format!("{t}/{seg}")));
+        }
+        // Nudges are held: the release comes through as well.
+        assert!(is_held("/composition/tempocontroller/tempo_pull"));
+        assert_eq!(
+            a(&format!("{t}/tempopull"), Value::Bool(true)),
+            Outcome::Action(Action::Tempo(TempoCmd::Pull(true)))
+        );
+        assert_eq!(
+            a(&format!("{t}/tempopush"), Value::Bool(false)),
+            Outcome::Action(Action::Tempo(TempoCmd::Push(false)))
+        );
+        assert_eq!(
+            a("/composition/record", Value::Trigger),
+            Outcome::Action(Action::ToggleRecord)
+        );
+        assert_eq!(a("/composition/record", Value::Bool(false)), Outcome::Ignored);
     }
 
     #[test]

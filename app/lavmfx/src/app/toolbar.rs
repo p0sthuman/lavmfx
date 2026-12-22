@@ -5,7 +5,10 @@ use std::time::Instant;
 
 use eframe::egui::{self, RichText, vec2};
 
+use lavmfx_core::control::TempoCmd;
+
 use super::fft_ui::{self, GAIN_MAX, GAIN_MIN};
+use super::shortcuts::LearnTarget;
 use super::{LavmfxApp, dock, theme, widgets};
 
 /// Toolbar button height.
@@ -25,7 +28,73 @@ fn btn(ui: &mut egui::Ui, text: &str, hover: &str) -> egui::Response {
         .on_hover_text(hover)
 }
 
+/// Control address of a tempo command (`/composition/tempocontroller/…`).
+fn tempo_address(c: TempoCmd) -> String {
+    let seg = match c {
+        TempoCmd::Minus => "tempominus",
+        TempoCmd::Plus => "tempoplus",
+        TempoCmd::Halve => "tempohalve",
+        TempoCmd::Double => "tempodouble",
+        TempoCmd::Pull(_) => "tempopull",
+        TempoCmd::Push(_) => "tempopush",
+        TempoCmd::ToggleAuto => "autotempo",
+        TempoCmd::TogglePause => "pause",
+        TempoCmd::ToggleLink => "link",
+    };
+    format!("/composition/tempocontroller/{seg}")
+}
+
+/// A key, MIDI or OSC can be learnt on this toolbar button, and signals linked.
+fn learn(ui: &egui::Ui, r: &egui::Response, c: TempoCmd) {
+    super::signals_ui::button_target(ui, r, LearnTarget::Address(tempo_address(c)));
+}
+
+/// [`btn`] that runs tempo command `c`, mappable.
+fn mapped_btn(ui: &mut egui::Ui, text: &str, hover: &str, c: TempoCmd) -> egui::Response {
+    let r = btn(ui, text, hover);
+    learn(ui, &r, c);
+    r
+}
+
 impl LavmfxApp {
+    /// A tempo command from the toolbar or a control address (key, MIDI, OSC, REST).
+    pub(super) fn tempo_cmd(&mut self, c: TempoCmd) {
+        let t = &mut self.comp.tempo_controller.tempo;
+        let bpm = match c {
+            TempoCmd::Minus => t.value.round() - 1.0,
+            TempoCmd::Plus => t.value.round() + 1.0,
+            TempoCmd::Halve => t.value / 2.0,
+            TempoCmd::Double => t.value * 2.0,
+            TempoCmd::Pull(on) | TempoCmd::Push(on) => {
+                let dir = if matches!(c, TempoCmd::Pull(_)) { -1.0 } else { 1.0 };
+                if on {
+                    self.held_nudge = dir;
+                } else if self.held_nudge == dir {
+                    self.held_nudge = 0.0;
+                }
+                // Also with the toolbar hidden (it sets the nudge every frame it shows).
+                self.clock.set_nudge(self.held_nudge * self.prefs.defaults.tempo_nudge);
+                return;
+            }
+            TempoCmd::ToggleAuto => {
+                self.prefs.audio.follow_tempo = !self.prefs.audio.follow_tempo;
+                self.prefs_dirty = Some(Instant::now());
+                return;
+            }
+            TempoCmd::TogglePause => {
+                self.clock.set_paused(!self.clock.paused());
+                return;
+            }
+            TempoCmd::ToggleLink => {
+                self.prefs.ableton_link = !self.prefs.ableton_link;
+                self.prefs_dirty = Some(Instant::now());
+                return;
+            }
+        };
+        t.set(bpm);
+        self.clock.set_bpm(t.value);
+    }
+
     /// Fixed row under the menu bar (View › Toolbar).
     pub(super) fn toolbar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal_centered(|ui| {
@@ -90,30 +159,45 @@ impl LavmfxApp {
             {
                 bpm = Some(v);
             }
-            if btn(ui, "−", "Tempo −1 BPM").clicked() {
-                bpm = Some(t.value.round() - 1.0);
+            if let Some(b) = bpm.take() {
+                t.set(b);
+                self.clock.set_bpm(t.value);
             }
-            if btn(ui, "+", "Tempo +1 BPM").clicked() {
-                bpm = Some(t.value.round() + 1.0);
+            // Each button has an address, so a key, MIDI or OSC can be learnt on it.
+            let mut cmd = None;
+            for (text, hover, c) in [
+                ("−", "Tempo −1 BPM", TempoCmd::Minus),
+                ("+", "Tempo +1 BPM", TempoCmd::Plus),
+            ] {
+                if mapped_btn(ui, text, hover, c).clicked() {
+                    cmd = Some(c);
+                }
             }
             // Nudge: slower/faster while held (Preferences › Defaults › Tempo nudge range).
             let n = self.prefs.defaults.tempo_nudge;
-            let back = btn(ui, "<", "Nudge back: slower while held");
-            let fwd = btn(ui, ">", "Nudge forward: faster while held");
+            let back = mapped_btn(ui, "<", "Nudge back: slower while held", TempoCmd::Pull(true));
+            let fwd = mapped_btn(ui, ">", "Nudge forward: faster while held", TempoCmd::Push(true));
             let nudge = if back.is_pointer_button_down_on() {
                 -n
             } else if fwd.is_pointer_button_down_on() {
                 n
             } else {
-                0.0
+                // A key, MIDI note or OSC message holding a nudge.
+                self.held_nudge * n
             };
             self.clock.set_nudge(nudge);
-            if btn(ui, "/2", "Half tempo").clicked() {
-                bpm = Some(t.value / 2.0);
+            for (text, hover, c) in [
+                ("/2", "Half tempo", TempoCmd::Halve),
+                ("×2", "Double tempo", TempoCmd::Double),
+            ] {
+                if mapped_btn(ui, text, hover, c).clicked() {
+                    cmd = Some(c);
+                }
             }
-            if btn(ui, "×2", "Double tempo").clicked() {
-                bpm = Some(t.value * 2.0);
+            if let Some(c) = cmd {
+                self.tempo_cmd(c);
             }
+            let t = &mut self.comp.tempo_controller.tempo;
             // TAP flashes on every tap (click or Space).
             let flash = self
                 .tap_flash
@@ -135,7 +219,7 @@ impl LavmfxApp {
             super::signals_ui::button_target(
                 ui,
                 &tap,
-                super::shortcuts::LearnTarget::Address("/composition/tempocontroller/tempotap".into()),
+                LearnTarget::Address("/composition/tempocontroller/tempotap".into()),
             );
             if tap.clicked() {
                 bpm = self.clock.tap();
@@ -152,13 +236,14 @@ impl LavmfxApp {
                 None => "no steady beat detected yet".into(),
             };
             let before = self.prefs.audio.follow_tempo;
-            widgets::toggle_box(
+            let r = widgets::toggle_box(
                 ui,
                 &mut self.prefs.audio.follow_tempo,
                 "AUTO",
                 &format!("Follow the tempo detected on the External FFT input ({detected})"),
                 vec2(40.0, H),
             );
+            learn(ui, &r, TempoCmd::ToggleAuto);
             if self.prefs.audio.follow_tempo != before {
                 self.prefs_dirty = Some(Instant::now());
             }
@@ -166,19 +251,20 @@ impl LavmfxApp {
             super::signals_ui::button_target(
                 ui,
                 &rs,
-                super::shortcuts::LearnTarget::Address("/composition/tempocontroller/resync".into()),
+                LearnTarget::Address("/composition/tempocontroller/resync".into()),
             );
             if rs.clicked() {
                 self.resync();
             }
             let mut paused = self.clock.paused();
-            widgets::toggle_box(
+            let r = widgets::toggle_box(
                 ui,
                 &mut paused,
                 "PAUSE",
                 "Stop the beat clock (BPM-synced clips and animations hold)",
                 vec2(56.0, H),
             );
+            learn(ui, &r, TempoCmd::TogglePause);
             if paused != self.clock.paused() {
                 self.clock.set_paused(paused);
             }
@@ -191,7 +277,7 @@ impl LavmfxApp {
                 "Black picture on every output (sound keeps playing); also /composition/bypassed",
                 vec2(84.0, H),
             );
-            super::signals_ui::button_target(ui, &r, super::shortcuts::LearnTarget::Param(self.comp.bypassed.id));
+            super::signals_ui::button_target(ui, &r, LearnTarget::Param(self.comp.bypassed.id));
             if black != self.comp.bypassed.value {
                 self.comp.bypassed.value = black;
             }
@@ -207,7 +293,8 @@ impl LavmfxApp {
                 Some(n) => format!("Ableton Link on: {n} other apps in the session"),
                 None => "Ableton Link: share tempo and beat with other apps on the network".to_owned(),
             };
-            widgets::toggle_box(ui, &mut link, &label, &hover, vec2(60.0, H));
+            let r = widgets::toggle_box(ui, &mut link, &label, &hover, vec2(60.0, H));
+            learn(ui, &r, TempoCmd::ToggleLink);
             if link != self.prefs.ableton_link {
                 self.prefs.ableton_link = link;
                 self.prefs_dirty = Some(Instant::now());
@@ -226,13 +313,14 @@ impl LavmfxApp {
                 "Record the composition ({}). Click again to stop: the recording is added to the deck. Ctrl+R",
                 self.prefs.recording.preset
             );
-            widgets::toggle_box(
+            let r = widgets::toggle_box(
                 ui,
                 &mut rec,
                 &label,
                 &hover,
                 vec2(if self.recording() { 150.0 } else { 48.0 }, H),
             );
+            super::signals_ui::button_target(ui, &r, LearnTarget::Address("/composition/record".into()));
             if rec != self.recording() {
                 self.toggle_recording();
             }

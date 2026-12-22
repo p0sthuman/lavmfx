@@ -445,6 +445,8 @@ impl LavmfxApp {
                 }
             }
             Action::Resync => self.resync(),
+            Action::Tempo(c) => self.tempo_cmd(c),
+            Action::ToggleRecord => self.toggle_recording(),
             Action::RecallCue(t) => self.step_cue(t),
             Action::ToggleCueAuto => self.set_cue_auto(!self.cue_state.auto),
             Action::Timecode(c) => self.timecode_cmd(c),

@@ -119,6 +119,16 @@ const COMP_ACTIONS: &[&[&str]] = &[
     &["selectnextdeck"],
     &["tempocontroller", "tempotap"],
     &["tempocontroller", "resync"],
+    &["tempocontroller", "tempominus"],
+    &["tempocontroller", "tempoplus"],
+    &["tempocontroller", "tempohalve"],
+    &["tempocontroller", "tempodouble"],
+    &["tempocontroller", "tempopull"],
+    &["tempocontroller", "tempopush"],
+    &["tempocontroller", "autotempo"],
+    &["tempocontroller", "pause"],
+    &["tempocontroller", "link"],
+    &["record"],
 ];
 const LAYER_ACTIONS: &[&[&str]] = &[
     &["select"],

@@ -17,6 +17,14 @@ What changed in each LAVMFX release. Downloads are on the
   column, MIDI), the grid selects it and scrolls to it, as the Clip panel and
   the Media Bin do.
 
+### Added
+
+- The toolbar's −, +, <, >, /2, ×2, AUTO, PAUSE, LINK and REC buttons can be
+  mapped to keys, MIDI and OSC, and have control addresses
+  (`/composition/tempocontroller/tempominus`, `tempoplus`, `tempohalve`,
+  `tempodouble`, `tempopull`, `tempopush` (held), `autotempo`, `pause`, `link`,
+  and `/composition/record`).
+
 ## 0.4.0 (pre-release)
 
 Modular control: signals that move any parameter, control panels you build

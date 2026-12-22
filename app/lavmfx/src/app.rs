@@ -321,6 +321,8 @@ pub struct LavmfxApp {
     link: Option<lavmfx_io::link::Link>,
     /// Last tempo tap (the TAP button flashes).
     tap_flash: Option<Instant>,
+    /// Tempo nudge held by a key, MIDI or OSC: -1 back, 1 forward, 0 none.
+    held_nudge: f64,
     /// Beat detection: the input's onset count last frame; a beat this frame.
     beat_seen: u64,
     beat_now: bool,
@@ -529,6 +531,7 @@ impl LavmfxApp {
             learn: None,
             link: None,
             tap_flash: None,
+            held_nudge: 0.0,
             beat_seen: 0,
             beat_now: false,
             signal_frame: Default::default(),

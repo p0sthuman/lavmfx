@@ -254,9 +254,9 @@ pub fn learn_target(ui: &egui::Ui, rect: egui::Rect, t: LearnTarget) {
     ctx.data_mut(|d| d.get_temp_mut_or_default::<LearnFrame>(frame_id()).targets.push(target));
 }
 
-/// A control panel button: held from press to release.
+/// A control panel button or a tempo nudge: held from press to release.
 pub(super) fn holds(address: &str) -> bool {
-    address.ends_with("/press")
+    address.ends_with("/press") || lavmfx_core::control::is_held(address)
 }
 
 /// Addresses a release is sent to as well (clips: piano style).
