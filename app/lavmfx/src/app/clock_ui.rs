@@ -113,13 +113,9 @@ impl LavmfxApp {
             TempoCmd::Double => t.value * 2.0,
             TempoCmd::Pull(on) | TempoCmd::Push(on) => {
                 let dir = if matches!(c, TempoCmd::Pull(_)) { -1.0 } else { 1.0 };
-                if on {
-                    self.held_nudge = dir;
-                } else if self.held_nudge == dir {
-                    self.held_nudge = 0.0;
-                }
+                self.nudge.command(dir, on);
                 // At once, also when no frame is drawn soon; `apply_nudge` keeps it.
-                self.clock.set_nudge(self.held_nudge * self.prefs.defaults.tempo_nudge);
+                self.clock.set_nudge(self.nudge.dir() * self.prefs.defaults.tempo_nudge);
                 return;
             }
             TempoCmd::ToggleAuto => {
@@ -144,12 +140,7 @@ impl LavmfxApp {
     /// Once a frame, after the toolbar and the panels: the nudge held on a
     /// button there, else one held by a key, MIDI note or OSC message.
     pub(super) fn apply_nudge(&mut self) {
-        let dir = if self.nudge_on_screen != 0.0 {
-            self.nudge_on_screen
-        } else {
-            self.held_nudge
-        };
-        self.nudge_on_screen = 0.0;
+        let dir = self.nudge.end_frame();
         self.clock.set_nudge(dir * self.prefs.defaults.tempo_nudge);
     }
 
@@ -220,14 +211,22 @@ impl LavmfxApp {
     /// Defaults › Tempo nudge range).
     pub(super) fn nudge_button(&mut self, ui: &mut egui::Ui, dir: f64, size: Vec2) {
         let (text, hover, c) = if dir < 0.0 {
-            ("<", "Nudge back: slower while held", TempoCmd::Pull(true))
+            (
+                "<",
+                "Nudge back: slower while held. With Link or MIDI clock in, only this app's beat moves back",
+                TempoCmd::Pull(true),
+            )
         } else {
-            (">", "Nudge forward: faster while held", TempoCmd::Push(true))
+            (
+                ">",
+                "Nudge forward: faster while held. With Link or MIDI clock in, only this app's beat moves ahead",
+                TempoCmd::Push(true),
+            )
         };
         let r = button(ui, text, hover, size);
         learn(ui, &r, &tempo_address(c));
         if r.is_pointer_button_down_on() {
-            self.nudge_on_screen = dir;
+            self.nudge.on_screen(dir);
         }
     }
 

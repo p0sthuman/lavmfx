@@ -330,11 +330,9 @@ pub struct LavmfxApp {
     link: Option<lavmfx_io::link::Link>,
     /// Last tempo tap (the TAP button flashes).
     tap_flash: Option<Instant>,
-    /// Tempo nudge held by a key, MIDI or OSC: -1 back, 1 forward, 0 none.
-    held_nudge: f64,
-    /// A nudge button held on screen this frame (toolbar or Clock panel):
-    /// −1 / 1, 0 = none; `apply_nudge` uses it after the panels.
-    nudge_on_screen: f64,
+    /// Tempo nudge held: by a key, MIDI or OSC, or a button on screen this
+    /// frame (toolbar or Clock panel); `apply_nudge` uses it after the panels.
+    nudge: lavmfx_core::clock::NudgeHold,
     /// Beat detection: the input's onset count last frame; a beat this frame.
     beat_seen: u64,
     beat_now: bool,
@@ -546,8 +544,7 @@ impl LavmfxApp {
             learn: None,
             link: None,
             tap_flash: None,
-            held_nudge: 0.0,
-            nudge_on_screen: 0.0,
+            nudge: Default::default(),
             beat_seen: 0,
             beat_now: false,
             signal_frame: Default::default(),
@@ -6167,6 +6164,10 @@ impl eframe::App for LavmfxApp {
         self.tick_timeline();
         self.tick_timecode_out();
         self.tick_midi_clock();
+        if !self.prefs.ableton_link && !self.follows_midi_clock() {
+            // Our own beat again: nudges against another clock are forgotten.
+            self.clock.unfollow();
+        }
         prof::mark("timecode out/midi clock");
         prof::mark("timeline");
         self.tick_launches();

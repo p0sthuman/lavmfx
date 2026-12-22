@@ -648,7 +648,11 @@ impl LavmfxApp {
     /// Bar 1 now (with Link: for every app in the session).
     pub(super) fn resync(&mut self) {
         match self.link.as_mut().filter(|l| l.enabled()) {
-            Some(l) => l.restart_bar(),
+            Some(l) => {
+                l.restart_bar();
+                // In step with the session again.
+                self.clock.unfollow();
+            }
             None => {
                 self.resync_midi_clock();
                 self.clock.resync();
