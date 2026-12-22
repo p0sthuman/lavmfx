@@ -758,7 +758,15 @@ impl LavmfxApp {
                     let wait = waiting.contains(&clip.id);
                     let path = clip.video_path().filter(|_| !clip.is_missing());
                     let p = ui.painter_at(rect.expand(1.0));
-                    let fill = if r.hovered() { pal.button_hover } else { pal.button };
+                    // List rows that aren't playing sit back (the field colour), so the
+                    // playing / opening ones and the one under the pointer stand out.
+                    let fill = if r.hovered() {
+                        pal.button_hover
+                    } else if view.list && !on && !wait {
+                        pal.field
+                    } else {
+                        pal.button
+                    };
                     p.rect_filled(rect, 3.0, fill);
                     let strip = if view.list {
                         rect
