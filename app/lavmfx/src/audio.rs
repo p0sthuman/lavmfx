@@ -24,6 +24,10 @@ enum Decoded {
     Ready(Option<Arc<Pcm>>, Instant),
 }
 
+/// Fastest a clip's sound follows it (a Speed of 10 and a little timing
+/// slack); a bigger step in one frame is a jump.
+const MAX_RATE: f64 = 10.5;
+
 /// A playing clip, as the app sees it this frame.
 pub struct Want {
     pub key: u64,
@@ -33,7 +37,7 @@ pub struct Want {
     pub pos: f64,
     /// Length of the file (for wrap-around).
     pub duration: f64,
-    /// Random play mode: no audio (it jumps every frame).
+    /// Random play mode jumping too often to hear: no audio.
     pub random: bool,
     /// Gain into its layer's bus (clip volume × fade), pre-fader gain
     /// (Layer FFT), pre-composition gain (Composition FFT).
@@ -275,7 +279,7 @@ impl Audio {
                         d -= d.signum() * dur; // wrapped (loop)
                     }
                     let r = d / wall_dt;
-                    if r.abs() > 8.0 { r0 } else { r }
+                    if r.abs() > MAX_RATE { r0 } else { r }
                 }
                 _ => 1.0,
             };

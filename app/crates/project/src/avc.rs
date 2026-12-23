@@ -560,7 +560,8 @@ fn import_clip(
 /// Speed (+ animation), `PlayDirection` 0 < / 1 || / 2 >, `PlayMode` (our order),
 /// `PlayModeAway` 0 Restart / 1 Continue / 2 Relative. `TransportType` 1 = BPM
 /// Sync; its beats without `userDuration` = `Beats_double numManualBeats`.
-/// "Max Distance" / "Interval" (random mode) have no counterpart.
+/// Random mode: "Interval" (seconds, beats with BPM Sync) and "Max Distance"
+/// (its `phase` = the share of the clip).
 fn import_transport(cn: Node, clip: &mut Clip, ids: &mut lavmfx_core::IdGen, report: &mut ImportReport) {
     use lavmfx_core::Transport;
     let pos = child(cn, "Transport", None).and_then(|t| param_node(t, "Position"));
@@ -608,6 +609,27 @@ fn import_transport(cn: Node, clip: &mut Clip, ids: &mut lavmfx_core::IdGen, rep
     if param_node(ptt, "Speed").is_some() {
         import_range(ptt, "Speed", speed, report);
         changed = true;
+    }
+    let play_mode = match t {
+        Transport::Timeline(t) => &t.controls.playmode.value,
+        Transport::BpmSync(t) => &t.controls.playmode.value,
+    }
+    .clone();
+    if lavmfx_core::transport::PlayMode::from_option(&play_mode) == lavmfx_core::transport::PlayMode::Random {
+        let in_beats = matches!(t, Transport::BpmSync(_));
+        t.ensure_random(ids);
+        let r = t.random_mut();
+        if let Some(i) = &mut r.interval {
+            // Left out of the file at its default.
+            i.set(param_f64(ptt, "Interval").unwrap_or(if in_beats { 1.0 } else { 0.5 }));
+        }
+        let share = param_node(ptt, "Max Distance")
+            .and_then(|p| child(p, "PhaseSourceStatic", None))
+            .and_then(|p| num::<f64>(p, "phase"));
+        if let (Some(d), Some(share)) = (&mut r.distance, share) {
+            // Our jumps wrap round the clip's ends: half of it is the farthest.
+            d.set(share * 2.0);
+        }
     }
     if changed {
         report.transports += 1;
@@ -1058,6 +1080,31 @@ mod tests {
       <VideoTrack name="VideoTrack"><ChoosableMixer name="Blend"><RenderPass name="Mask50" type="Mask50"/></ChoosableMixer></VideoTrack></Clip>
   </Deck>
 </Composition>"#;
+
+    #[test]
+    fn random_mode_brings_its_interval_and_distance() {
+        let random = AVC.replacen(
+            r#"<ParamChoice name="PlayMode" T="INT32" default="0" value="1"/>"#,
+            r#"<ParamRange name="Interval" T="DOUBLE" default="0.5" value="2"/>
+               <ParamRange name="Max Distance" T="DOUBLE" default="3.5" value="0.35"><PhaseSourceStatic name="P" phase="0.1"/></ParamRange>
+               <ParamChoice name="PlayMode" T="INT32" default="0" value="2"/>"#,
+            1,
+        );
+        let settings = |text: &str| {
+            let mut r = PathResolver::with(None, HashMap::new(), vec![]);
+            let c = from_str(text, &mut r, "x").unwrap().composition;
+            lavmfx_core::transport::TransportSettings::for_clip(&c.layers[1].clips[1], 120.0)
+        };
+        let s = settings(&random);
+        assert_eq!(s.mode, lavmfx_core::transport::PlayMode::Random);
+        assert_eq!(
+            (s.random.interval, s.random.distance, s.random.randomness),
+            (2.0, 0.2, 1.0)
+        );
+        // Left out = the defaults: twice a second, the whole clip.
+        let s = settings(&random.replace("Interval", "-").replace("Max Distance", "-"));
+        assert_eq!((s.random.interval, s.random.distance), (0.5, 1.0));
+    }
 
     #[test]
     fn imports_structure_params_and_paths() {

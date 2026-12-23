@@ -5,6 +5,7 @@ use crate::defaults::*;
 use crate::mix::BLEND_MODE_KEY;
 use crate::model::*;
 use crate::param::{ChoiceParam, Param, ParameterCollection};
+use crate::showcues::CueValue;
 
 /// Old option name → current one.
 fn rename(old: &str) -> &str {
@@ -69,9 +70,41 @@ fn fix_clip(c: &mut Clip) {
 }
 
 impl Composition {
+    /// Files from when Speed ended at 100 %: give it today's range. What is
+    /// stored as a 0..1 position in the range (show cues, timeline keys,
+    /// signal inputs) shrinks with it, so everything plays as fast as before.
+    fn widen_speed(&mut self) {
+        let p = &mut self.speed;
+        let (old, new) = (p.max - p.min, MAX_COMPOSITION_SPEED - p.min);
+        if p.max >= MAX_COMPOSITION_SPEED || old <= 0.0 {
+            return;
+        }
+        let k = old / new;
+        p.max = MAX_COMPOSITION_SPEED;
+        for b in p.inputs.iter_mut().flat_map(|i| &mut i.bindings) {
+            b.transform.lo *= k;
+            b.transform.hi *= k;
+        }
+        let cues = self.cuelist.cues.iter_mut().flat_map(|c| &mut c.values);
+        let cues = cues.map(|e| (e.address.as_str(), &mut e.value));
+        let lanes = self.timeline.lanes.iter_mut();
+        let keys = lanes.flat_map(|l| {
+            let address = l.address.as_str();
+            l.keys.iter_mut().map(move |k| (address, &mut k.value))
+        });
+        for (address, value) in cues.chain(keys) {
+            if let CueValue::Float(v) = value
+                && address.trim_end_matches('/').eq_ignore_ascii_case("/composition/speed")
+            {
+                *v *= k;
+            }
+        }
+    }
+
     /// Realign every known choice param with its option list.
     /// Idempotent; cheap when nothing needs changing.
     pub fn align_options(&mut self) {
+        self.widen_speed();
         fix(&mut self.cliptarget, CLIP_TARGETS, "Own Layer");
         fix(&mut self.cliptriggerstyle, TRIGGER_STYLES, "Normal");
         fix(&mut self.clipbeatsnap, BEAT_SNAP, "None");
@@ -106,6 +139,43 @@ impl Composition {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn old_speed_range_widens_without_changing_the_show() {
+        use crate::control::{Selection, apply_many};
+        use crate::showcues::{CueEntry, Curve, ShowCue};
+        let mut c = Composition::new("t", 1, 1);
+        // As saved before: 0..100 %, at 50 %, animated over 20..80 %.
+        c.speed.max = 1.0;
+        c.speed.set(0.5);
+        let mut d = crate::drive::Drive::new(&c.speed, crate::drive::Source::Timeline);
+        (d.from, d.to) = (0.2, 0.8);
+        c.speed.drive = Some(Box::new(d));
+        c.cuelist.cues.push(ShowCue {
+            values: ["/composition/speed", "/composition/master"]
+                .map(|a| CueEntry {
+                    address: a.into(),
+                    value: CueValue::Float(0.5),
+                })
+                .to_vec(),
+            ..Default::default()
+        });
+        let i = c.timeline.add_lane("/composition/speed");
+        c.timeline.lanes[i].add_key(0.0, CueValue::Float(0.7), Curve::Linear);
+        c.align_options();
+        let once = c.clone();
+        c.align_options();
+        assert_eq!(c, once, "only the first time");
+        assert_eq!((c.speed.max, c.speed.value), (MAX_COMPOSITION_SPEED, 0.5));
+        let d = c.speed.drive.take().unwrap();
+        assert_eq!((d.from, d.to), (0.2, 0.8));
+        let cue = &c.cuelist.cues[0].values;
+        assert_eq!(cue[1].value, CueValue::Float(0.5), "others stay");
+        assert_eq!(cue[0].value, CueValue::Float(0.05));
+        let writes = c.timeline.lane_values(1.0);
+        apply_many(&mut c, &Selection::default(), &writes);
+        assert!((c.speed.value - 0.7).abs() < 1e-9, "{}", c.speed.value);
+    }
 
     #[test]
     fn old_names_are_mapped() {

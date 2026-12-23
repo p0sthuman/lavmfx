@@ -139,6 +139,8 @@ pub const DEFAULT_LAYER_BLEND: &str = "Add";
 pub const AUTOSIZE: &[&str] = &["Off", "Fill", "Fit", "Stretch"];
 pub const CLIP_RESIZE: &[&str] = &["Fill", "Fit", "Stretch", "Original"];
 pub const PLAY_DIRECTIONS: &[&str] = &["<", "||", ">"];
+/// Top of the composition's Speed, 1 = normal.
+pub const MAX_COMPOSITION_SPEED: f64 = 10.0;
 /// "Loop Crossfade" is our own addition, last so the REST indices stay put.
 pub const PLAY_MODES: &[&str] = &[
     "Loop",
@@ -229,7 +231,8 @@ impl Composition {
             selected: None,
             bypassed: BoolParam::new(ids.alloc(), false),
             master: percent(&mut ids, 1.0),
-            speed: percent(&mut ids, 1.0),
+            speed: RangeParam::new(ids.alloc(), 0.0, MAX_COMPOSITION_SPEED, 1.0)
+                .with_view(ParameterView::units(DisplayUnits::Percent)),
             cliptarget: choice(&mut ids, CLIP_TARGETS, "Own Layer"),
             cliptriggerstyle: ChoiceParam::new(ids.alloc(), TRIGGER_STYLES, 0),
             clipbeatsnap: ChoiceParam::new(ids.alloc(), BEAT_SNAP, 0),
@@ -442,6 +445,7 @@ impl TransportTimeline {
                 speed: RangeParam::new(ids.alloc(), 0.0, 10.0, 1.0),
                 smpteoffset: None,
                 crossfade: None,
+                random: Default::default(),
             },
         }
     }
@@ -457,6 +461,47 @@ impl BpmSyncControls {
 }
 
 impl crate::model::Transport {
+    /// Play mode "Random" needs its Interval, Distance and Randomness (added
+    /// on demand; the defaults jump anywhere in the clip every frame).
+    pub fn ensure_random(&mut self, ids: &mut IdGen) {
+        use crate::transport::{MAX_RANDOM_BEATS, MAX_RANDOM_SECONDS, PlayMode};
+        let (mode, r, interval) = match self {
+            Self::Timeline(t) => (
+                &t.controls.playmode,
+                &mut t.controls.random,
+                (MAX_RANDOM_SECONDS, DisplayUnits::Seconds),
+            ),
+            Self::BpmSync(t) => (
+                &t.controls.playmode,
+                &mut t.controls.random,
+                (MAX_RANDOM_BEATS, DisplayUnits::Beats),
+            ),
+        };
+        if PlayMode::from_option(&mode.value) != PlayMode::Random {
+            return;
+        }
+        r.interval.get_or_insert_with(|| {
+            RangeParam::new(ids.alloc(), 0.0, interval.0, 0.0).with_view(ParameterView::units(interval.1))
+        });
+        r.distance.get_or_insert_with(|| percent(ids, 1.0));
+        r.randomness.get_or_insert_with(|| percent(ids, 1.0));
+    }
+
+    /// The Random settings, whichever transport it is.
+    pub fn random(&self) -> &crate::model::RandomControls {
+        match self {
+            Self::Timeline(t) => &t.controls.random,
+            Self::BpmSync(t) => &t.controls.random,
+        }
+    }
+
+    pub fn random_mut(&mut self) -> &mut crate::model::RandomControls {
+        match self {
+            Self::Timeline(t) => &mut t.controls.random,
+            Self::BpmSync(t) => &mut t.controls.random,
+        }
+    }
+
     /// Play mode "Loop Crossfade" needs its overlap length (added on demand,
     /// [`crate::transport::DEFAULT_CROSSFADE`] seconds).
     pub fn ensure_crossfade(&mut self, ids: &mut IdGen) {
@@ -498,6 +543,7 @@ impl TransportBpmSync {
                 syncmode: choice(ids, SYNC_MODES, "Beats"),
                 beatloop: choice(ids, BEAT_LOOPS, "Off"),
                 crossfade: None,
+                random: Default::default(),
             },
         }
     }
@@ -666,6 +712,24 @@ impl Clip {
             d.select(dir as usize);
             m.select(mode as usize);
             a.select_value(&away);
+            // Random's settings come along; the interval changes its unit.
+            if let Some(old) = &self.transport {
+                let old = old.random().clone();
+                if let Some(secs_or_beats) = old.interval.as_ref().map(|i| i.value) {
+                    t.ensure_random(ids);
+                    let per_beat = 60.0 / bpm.max(1e-3);
+                    let r = t.random_mut();
+                    if let Some(i) = &mut r.interval {
+                        i.set(if want_bpm {
+                            secs_or_beats / per_beat
+                        } else {
+                            secs_or_beats * per_beat
+                        });
+                    }
+                    r.distance = old.distance;
+                    r.randomness = old.randomness;
+                }
+            }
             self.transport = Some(t);
         } else if self.transporttype.index as usize == index {
             return false;
