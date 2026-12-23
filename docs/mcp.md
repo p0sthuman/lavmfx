@@ -122,6 +122,21 @@ Grid clips can be picked by value too: `/composition/layers/<n>/clip` (and
 `/composition/selectedlayer/clip`) takes a column number from 1 or a clip's
 name, 0..1 sweeps over the layer's clips, playing each once as it passes, and
 a bare press plays the next. `/composition/column` does the same for columns.
+Layer groups are selected (shown in the Group panel) with
+`/composition/layergroups/<n>/select`, or by value with `/composition/group`
+(a number from 1, a name, 0..1 sweeps over the groups, a bare press selects
+the next); `/composition/selectnextgroup` and `/composition/selectprevgroup`
+step through them, wrapping round.
+`/composition/selectedgroup/…` stands for the selected group, as
+`selectedlayer` does for the layer. Groups are made and filled with presses:
+`/composition/newgroup` (with the selected layer when it's in no group, else
+with a new empty layer), `layergroups/<g>/ungroup` (its layers stay),
+`layergroups/<g>/delete` (with its layers), `layergroups/<g>/newlayer`,
+`layergroups/<g>/addlayer` (the selected layer moves in; already in: a new
+layer) and `layergroups/<g>/addlayer/<n>`. Per layer: `layers/<n>/newgroup`,
+`layers/<n>/ungroup`, and `layers/<n>/moveup` / `movedown` (inside its group,
+or past a whole group when it's in none). A layer joining or leaving a group
+moves next to it, so a group always stays one block in the grid.
 
 Two-channel mixers have theirs under `/composition/mixers/<mixer>/` (its
 number or name): `fader` (0 = A, 1 = B), `time`, `autofade`, `curvea`,

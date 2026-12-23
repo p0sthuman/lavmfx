@@ -311,6 +311,7 @@ impl LavmfxApp {
                 .or(self.focus_layer())
                 .or((!self.comp.layers.is_empty()).then_some(0)),
             clip: self.selected_clip,
+            group: self.selected_group,
         }
     }
 
@@ -426,6 +427,33 @@ impl LavmfxApp {
                     self.pick_layer(l);
                 }
             }
+            Action::SelectGroup(g) => {
+                if g < self.comp.layergroups.len() {
+                    self.selected_group = Some(g);
+                }
+            }
+            Action::SweepGroup(g) => {
+                let Some(id) = self.comp.layergroups.get(g).map(|g| g.id) else {
+                    return;
+                };
+                if self.swept_group.replace(id) != Some(id) {
+                    self.selected_group = Some(g);
+                }
+            }
+            Action::SelectPrevGroup | Action::SelectNextGroup => {
+                let n = self.comp.layergroups.len();
+                if n == 0 {
+                    return;
+                }
+                let next = a == Action::SelectNextGroup;
+                self.selected_group = Some(match self.selected_group.filter(|&g| g < n) {
+                    Some(g) if next => (g + 1) % n,
+                    Some(g) => (g + n - 1) % n,
+                    None if next => 0,
+                    None => n - 1,
+                });
+            }
+            Action::Group(c) => self.group_cmd(c),
             Action::SelectDeck(d) => self.select_deck(d),
             Action::SelectPrevDeck | Action::SelectNextDeck => {
                 let n = self.comp.decks.len().max(1);

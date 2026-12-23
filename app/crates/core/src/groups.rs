@@ -70,6 +70,53 @@ impl Composition {
         self.prune_groups();
     }
 
+    /// Lowest and highest layer index of group `gi` (bottom, top).
+    pub fn group_span(&self, gi: usize) -> Option<(usize, usize)> {
+        let m = self.group_members(gi);
+        Some((*m.first()?, *m.last()?))
+    }
+
+    /// Where layer `li` moves to join group `gi` next to it: right below
+    /// the group when it comes from below, right above when from above
+    /// (`Vec` remove + insert index). `None`: no move (already beside or
+    /// inside the group's span).
+    pub fn join_index(&self, li: usize, gi: usize) -> Option<usize> {
+        let (lo, top) = self.group_span(gi)?;
+        if li + 1 < lo {
+            Some(lo - 1)
+        } else if li > top + 1 {
+            Some(top + 1)
+        } else {
+            None
+        }
+    }
+
+    /// Where layer `li` moves to leave its group without splitting it: a
+    /// middle member goes right above the group; the top and bottom ones
+    /// stay where they are (`None`).
+    pub fn leave_index(&self, li: usize) -> Option<usize> {
+        let (lo, top) = self.group_span(self.group_of(li)?)?;
+        (li > lo && li < top).then_some(top)
+    }
+
+    /// Where layer `li` goes one step up (`up`) or down: inside its group
+    /// (`None` at the group's edge); a layer in no group passes a whole
+    /// group in one step, so it never lands inside one.
+    pub fn step_index(&self, li: usize, up: bool) -> Option<usize> {
+        let next = if up { li.checked_add(1)? } else { li.checked_sub(1)? };
+        let group = self.layers.get(li)?.group;
+        let beside = self.layers.get(next)?.group;
+        match (group, beside) {
+            (Some(g), Some(b)) if g == b => Some(next),
+            (Some(_), _) => None,
+            (None, None) => Some(next),
+            (None, Some(_)) => {
+                let (lo, top) = self.group_span(self.group_of(next)?)?;
+                Some(if up { top } else { lo })
+            }
+        }
+    }
+
     /// Drop groups without layers and memberships of groups that don't exist.
     pub fn prune_groups(&mut self) {
         let used: Vec<Id> = self.layers.iter().filter_map(|l| l.group).collect();
@@ -107,6 +154,36 @@ mod tests {
         let g = c.new_group(&[0], "A");
         c.remove_group(g);
         assert!(c.layergroups.is_empty() && c.layers.iter().all(|l| l.group.is_none()));
+    }
+
+    #[test]
+    fn join_and_leave_keep_a_group_together() {
+        let mut c = Composition::new("t", 7, 1);
+        let g = c.new_group(&[2, 3, 4], "G");
+        assert_eq!(c.group_span(g), Some((2, 4)));
+        // Beside it already: no move. Further away: to the near edge.
+        assert_eq!(c.join_index(1, g), None);
+        assert_eq!(c.join_index(5, g), None);
+        assert_eq!(c.join_index(0, g), Some(1), "from below: right under the group");
+        assert_eq!(c.join_index(6, g), Some(5), "from above: right over it");
+        // Leaving: edges stay, the middle goes over the top.
+        assert_eq!(c.leave_index(2), None);
+        assert_eq!(c.leave_index(4), None);
+        assert_eq!(c.leave_index(3), Some(4));
+        assert_eq!(c.leave_index(0), None, "not in a group");
+        // Steps: inside the group, or over it from outside.
+        assert_eq!(c.step_index(3, true), Some(4));
+        assert_eq!(c.step_index(4, true), None, "top of its group");
+        assert_eq!(c.step_index(2, false), None, "bottom of its group");
+        assert_eq!(c.step_index(1, true), Some(4), "over the group");
+        assert_eq!(c.step_index(5, false), Some(2), "under it");
+        assert_eq!(c.step_index(0, true), Some(1));
+        assert_eq!(c.step_index(6, true), None, "top of the stack");
+        assert_eq!(c.step_index(0, false), None);
+        // Moved there, the rest stays one block.
+        assert!(c.move_layer(3, 4));
+        c.ungroup_layer(4);
+        assert_eq!(c.group_members(g), [2, 3]);
     }
 
     #[test]

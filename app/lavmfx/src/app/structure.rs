@@ -28,14 +28,23 @@ pub(super) enum GridAction {
     ClearColumn(usize),
     SelectAllClips,
     ClearClips,
-    /// New group holding this layer.
+    /// New group holding this layer (taken out of its old group first).
     NewGroup(usize),
-    /// Put layer (first) into group (second).
+    /// New group holding a new empty layer on top of the stack.
+    NewGroupWithNewLayer,
+    /// Put layer (first) into group (second): it moves next to the group.
     AddToGroup(usize, usize),
-    /// Take this layer out of its group.
+    /// A new empty layer on top of this group, in it.
+    NewLayerInGroup(usize),
+    /// Take this layer out of its group (from the middle: it moves over the
+    /// group, so the group stays one block).
     Ungroup(usize),
     /// Dissolve this group (layers stay).
     RemoveGroup(usize),
+    /// Remove this group and its layers.
+    DeleteGroupAndLayers(usize),
+    /// Move layer `.0` to index `.1` (drag in a Group panel's list).
+    MoveLayer(usize, usize),
     /// Open the rename dialog.
     Rename(RenameTarget),
     /// Set this layer's autopilot (`None`: off).
@@ -261,15 +270,63 @@ impl LavmfxApp {
             }
             GridAction::ClearClips => self.eject_selection(),
             GridAction::NewGroup(li) => {
-                let n = self.comp.layergroups.len() + 1;
-                let gi = self.comp.new_group(&[li], &format!("Group {n}"));
-                self.selected_group = Some(gi);
+                let li = self.leave_group(li);
+                self.group_new(li);
             }
-            GridAction::AddToGroup(li, gi) => self.comp.add_to_group(li, gi),
+            GridAction::NewGroupWithNewLayer => {
+                self.insert_layer(self.comp.layers.len());
+                self.group_new(self.comp.layers.len() - 1);
+            }
+            GridAction::AddToGroup(li, gi) => {
+                let Some(id) = self.comp.layergroups.get(gi).map(|g| g.id) else {
+                    return;
+                };
+                let li = match self.comp.join_index(li, gi) {
+                    Some(to) => {
+                        self.move_layer(li, to);
+                        to
+                    }
+                    None => li,
+                };
+                self.comp.layers[li].group = Some(id);
+                self.comp.prune_groups();
+                self.select_group_id(id);
+            }
+            GridAction::NewLayerInGroup(gi) => {
+                let Some((id, (_, top))) = (self.comp.layergroups.get(gi).map(|g| g.id)).zip(self.comp.group_span(gi))
+                else {
+                    return;
+                };
+                self.insert_layer(top + 1);
+                self.comp.layers[top + 1].group = Some(id);
+            }
             GridAction::Ungroup(li) => {
-                self.comp.ungroup_layer(li);
+                // The selected group stays selected (its index may shift).
+                let sel = self
+                    .selected_group
+                    .and_then(|g| self.comp.layergroups.get(g))
+                    .map(|g| g.id);
+                self.leave_group(li);
                 self.selected_group = None;
+                if let Some(id) = sel {
+                    self.select_group_id(id);
+                }
             }
+            GridAction::DeleteGroupAndLayers(gi) => {
+                let members = self.comp.group_members(gi);
+                if members.is_empty() || members.len() >= self.comp.layers.len() {
+                    self.status = "A composition keeps at least one layer: ungroup instead".into();
+                    return;
+                }
+                let name = self.comp.layergroups[gi].name.value.clone();
+                for &l in members.iter().rev() {
+                    self.remove_layer(l);
+                }
+                self.comp.prune_groups();
+                self.selected_group = None;
+                self.status = format!("Removed {name} and its {} layers", members.len());
+            }
+            GridAction::MoveLayer(from, to) => self.move_layer(from, to),
             GridAction::Rename(t) => {
                 let name = match t {
                     RenameTarget::Layer(l) => self.comp.layers.get(l).map(|x| x.name.value.clone()),
@@ -285,6 +342,63 @@ impl LavmfxApp {
                 self.selected_group = None;
             }
         }
+    }
+
+    /// A group edit from a control (MIDI, OSC, a key, a signal) or a Group
+    /// panel button: the same steps as the grid's menu.
+    pub(super) fn group_cmd(&mut self, c: lavmfx_core::control::GroupCmd) {
+        use lavmfx_core::control::GroupCmd as C;
+        let layers = self.comp.layers.len();
+        let groups = self.comp.layergroups.len();
+        let sel = self.selected_layer.filter(|&l| l < layers);
+        let a = match c {
+            C::New => match sel {
+                Some(l) if self.comp.group_of(l).is_none() => GridAction::NewGroup(l),
+                _ => GridAction::NewGroupWithNewLayer,
+            },
+            C::NewWith(l) if l < layers => GridAction::NewGroup(l),
+            C::Ungroup(g) if g < groups => GridAction::RemoveGroup(g),
+            C::Delete(g) if g < groups => GridAction::DeleteGroupAndLayers(g),
+            C::NewLayer(g) if g < groups => GridAction::NewLayerInGroup(g),
+            C::AddLayer { group, layer: None } if group < groups => match sel {
+                Some(l) if self.comp.group_of(l) != Some(group) => GridAction::AddToGroup(l, group),
+                _ => GridAction::NewLayerInGroup(group),
+            },
+            C::AddLayer { group, layer: Some(l) } if group < groups && l < layers => GridAction::AddToGroup(l, group),
+            C::Leave(l) if self.comp.group_of(l).is_some() => GridAction::Ungroup(l),
+            C::Move { layer, up } => match self.comp.step_index(layer, up) {
+                Some(to) => GridAction::MoveLayer(layer, to),
+                None => return,
+            },
+            _ => return,
+        };
+        self.apply_grid(a);
+    }
+
+    /// Take layer `li` out of its group (see [`GridAction::Ungroup`]);
+    /// returns where it is now.
+    fn leave_group(&mut self, li: usize) -> usize {
+        let li = match self.comp.leave_index(li) {
+            Some(to) => {
+                self.move_layer(li, to);
+                to
+            }
+            None => li,
+        };
+        self.comp.ungroup_layer(li);
+        li
+    }
+
+    /// A new group holding layer `li`, selected.
+    fn group_new(&mut self, li: usize) {
+        let n = self.comp.layergroups.len() + 1;
+        let gi = self.comp.new_group(&[li], &format!("Group {n}"));
+        self.selected_group = Some(gi);
+    }
+
+    /// Select the group with this id (indices shift when a group goes).
+    fn select_group_id(&mut self, id: lavmfx_core::Id) {
+        self.selected_group = self.comp.layergroups.iter().position(|g| g.id == id);
     }
 
     fn playing_slot(&self, li: usize) -> Option<crate::playback::Slot> {

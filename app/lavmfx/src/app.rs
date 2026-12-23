@@ -163,6 +163,9 @@ pub struct LavmfxApp {
     /// and the same for columns (`…/layers/<l>/clip`, `…/column`).
     swept_clips: std::collections::HashMap<lavmfx_core::Id, lavmfx_core::Id>,
     swept_column: Option<lavmfx_core::Id>,
+    /// The layer group a fader or signal over the groups (`/composition/group`)
+    /// stood on last: it selects a group only when it moves to another one.
+    swept_group: Option<lavmfx_core::Id>,
     thumbs: Thumbs,
     /// Audio waveforms of clip files (grid slots, clip banner).
     waves: crate::waves::Waves,
@@ -473,6 +476,7 @@ impl LavmfxApp {
             launched_column: None,
             swept_clips: Default::default(),
             swept_column: None,
+            swept_group: None,
             thumbs: Thumbs::new(),
             waves: crate::waves::Waves::new(),
             clipboard: Default::default(),
@@ -5213,17 +5217,103 @@ impl LavmfxApp {
         }
     }
 
+    /// The layer groups as a strip of cells, the selected one lit: a click
+    /// selects one. The strip is a control of its own (`/composition/group`):
+    /// a signal dropped on it, or a fader / knob mapped to it, sweeps over
+    /// the groups; a mapped button or key steps to the next one.
+    fn group_select_strip(&mut self, ui: &mut egui::Ui) {
+        if self.comp.layergroups.is_empty() {
+            return;
+        }
+        let cells: Vec<_> = (self.comp.layergroups.iter().enumerate())
+            .map(|(i, g)| widgets::SlotCell {
+                name: &g.name.value,
+                empty: false,
+                on: self.selected_group == Some(i),
+            })
+            .collect();
+        let picked = widgets::slot_strip(
+            ui,
+            "Groups",
+            &cells,
+            "Click: select it. Drop a signal here, or map a fader (shortcut learn), to sweep over the \
+             groups; a mapped button steps to the next one",
+            LearnTarget::Address("/composition/group".into()),
+        );
+        if picked.is_some() {
+            self.selected_group = picked;
+        }
+    }
+
+    /// The Group panel's + and − (right to left: − first): a new group
+    /// (with the selected layer when it's in none, else with a new layer);
+    /// ungroup the shown one. Returns the control address a click sends:
+    /// a mapped key, MIDI note or signal sends the same.
+    fn group_buttons(&self, ui: &mut egui::Ui, base: Option<&str>) -> Option<String> {
+        let mut send = None;
+        if let Some(base) = base {
+            let a = format!("{base}/ungroup");
+            let r = ui.button("−").on_hover_text(
+                "Ungroup: dissolve the group, its layers stay (Delete with layers, below, removes them too)",
+            );
+            if r.clicked() {
+                send = Some(a.clone());
+            }
+            signals_ui::button_target(ui, &r, LearnTarget::Address(a));
+        }
+        let sel = self.selected_layer.filter(|&l| l < self.comp.layers.len());
+        let hover = match sel {
+            Some(l) if self.comp.group_of(l).is_none() => format!(
+                "New group with the selected layer ({})",
+                preview::numbered("Layer", l, Some(&self.comp.layers[l].name.value))
+            ),
+            _ => "New group with a new empty layer on top (with a layer selected that's in no group: with \
+                  that one)"
+                .to_owned(),
+        };
+        let a = "/composition/newgroup".to_owned();
+        let r = ui.button("+").on_hover_text(hover);
+        if r.clicked() {
+            send = Some(a.clone());
+        }
+        signals_ui::button_target(ui, &r, LearnTarget::Address(a));
+        send
+    }
+
     /// Group panel `m`: its layer group's name, blending, transition
     /// (applies to all its layers), transport (its playing clips) and layers.
     fn group_tab(&mut self, ui: &mut egui::Ui, m: usize) {
         let view_cf = self.view.crossfader;
         let view_audio = self.view.audio_controls;
-        self.panel_pin_picker(ui, m, true);
+        // Mapped from a panel that follows the selection, a control acts on
+        // whichever group is selected; from a pinned one, on that group.
+        let base = match (self.group_pin(m), self.group_of_panel(m)) {
+            (Some(g), _) => Some(format!("/composition/layergroups/{}", g + 1)),
+            (None, Some(_)) => Some("/composition/selectedgroup".to_owned()),
+            (None, None) => None,
+        };
+        let mut send = None;
+        ui.horizontal(|ui| {
+            // The picker left, as in the Layer panel; + and − at the right.
+            let room = (ui.available_width() - 64.0).max(80.0);
+            ui.allocate_ui(vec2(room, theme::ROW_H), |ui| self.panel_pin_picker(ui, m, true));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                send = self.group_buttons(ui, base.as_deref());
+            });
+        });
+        if let Some(a) = send {
+            self.control(&a, lavmfx_core::control::Value::Trigger);
+            return;
+        }
+        if self.group_pin(m).is_none() {
+            self.group_select_strip(ui);
+        }
         let Some(gi) = self.group_of_panel(m) else {
             ui.add(
                 egui::Label::new(
                     RichText::new(
-                        "Click a group's name in the grid (or Layer menu › Group › New Group) to see it here.",
+                        "No group selected: + makes one, or click a group's name in the grid (Layer menu › \
+                         Group › New Group groups a layer).",
                     )
                     .weak(),
                 )
@@ -5387,30 +5477,31 @@ impl LavmfxApp {
                 self.stop_layer(l);
             }
         }
+        let mut layer_act = GroupLayersAct::None;
+        let base = base.unwrap_or_else(|| format!("/composition/layergroups/{}", gi + 1));
         srt.item(ui, "Layers", |ui| {
-            section(ui, "Layers", |ui| {
-                for &l in members.iter().rev() {
-                    let name = self.comp.layers[l].name.value.clone();
-                    if ui
-                        .selectable_label(false, name)
-                        .on_hover_text("Show layer settings")
-                        .clicked()
-                    {
-                        self.pick_layer(l);
-                        self.focus_tab = Some(dock::Tab::Layer);
-                    }
-                }
-            });
+            layer_act = self.group_layers_section(ui, gi, &base, &members);
             ui.horizontal(|ui| {
                 if ui.button("Rename…").clicked() {
                     self.apply_grid(structure::GridAction::Rename(structure::RenameTarget::Group(gi)));
                 }
-                if ui
-                    .button("Ungroup")
-                    .on_hover_text("Dissolve the group; its layers stay")
-                    .clicked()
-                {
-                    self.apply_grid(structure::GridAction::RemoveGroup(gi));
+                let all = members.len() >= self.comp.layers.len();
+                for (text, seg, enabled, hover) in [
+                    ("Ungroup", "ungroup", true, "Dissolve the group; its layers stay"),
+                    (
+                        "Delete with layers",
+                        "delete",
+                        !all,
+                        "Remove the group and its layers (Ctrl+Z brings them back)",
+                    ),
+                ] {
+                    let a = format!("{base}/{seg}");
+                    let r = ui.add_enabled(enabled, egui::Button::new(text)).on_hover_text(hover);
+                    let r = r.on_disabled_hover_text("These are all the layers: a composition keeps at least one");
+                    if r.clicked() {
+                        layer_act = GroupLayersAct::Send(a.clone());
+                    }
+                    signals_ui::button_target(ui, &r, LearnTarget::Address(a));
                 }
             });
         });
@@ -5418,6 +5509,164 @@ impl LavmfxApp {
             effects_ui::effects_section(ui, &mut self.comp, FxTarget::Group(gi))
         });
         srt.end(ui);
+        match layer_act {
+            GroupLayersAct::None => {}
+            GroupLayersAct::Send(a) => {
+                self.control(&a, lavmfx_core::control::Value::Trigger);
+            }
+            GroupLayersAct::Move(from, to) => self.apply_grid(structure::GridAction::MoveLayer(from, to)),
+            GroupLayersAct::Open(l) => {
+                self.pick_layer(l);
+                self.focus_tab = Some(dock::Tab::Layer);
+            }
+        }
+    }
+
+    /// A Group panel's Layers section: its layers top first, as in the grid.
+    /// Click: select one; double-click: its Layer panel; drag the grip:
+    /// reorder. In the band (all mappable): ▲ ▼ move the selected layer, −
+    /// takes it out, + brings it in (or a new layer), ▾ lists the others.
+    /// Returns the control address to send, or a drag's move.
+    fn group_layers_section(&mut self, ui: &mut egui::Ui, gi: usize, base: &str, members: &[usize]) -> GroupLayersAct {
+        /// A layer row being dragged (its layer index).
+        #[derive(Clone, Copy)]
+        struct RowDrag(usize);
+        let mut act = GroupLayersAct::None;
+        let sec = widgets::section_header(ui, "Layers", "Layers", true, false);
+        let sel = self.selected_layer.filter(|&l| l < self.comp.layers.len());
+        let member = sel.filter(|l| members.contains(l));
+        {
+            let mut right = widgets::band_right(ui, sec.header, 140.0);
+            let id = self.comp.layergroups[gi].id;
+            let others: Vec<usize> = (0..self.comp.layers.len())
+                .rev()
+                .filter(|&l| self.comp.layers[l].group != Some(id))
+                .collect();
+            right
+                .add_enabled_ui(!others.is_empty(), |ui| {
+                    ui.menu_button("▾", |ui| {
+                        ui.label(RichText::new("Move into the group").weak().small());
+                        for &l in &others {
+                            let layer = &self.comp.layers[l];
+                            let mut text = preview::numbered("Layer", l, Some(&layer.name.value));
+                            if let Some(g) = self.comp.group_of(l) {
+                                text += &format!("  (from {})", self.comp.layergroups[g].name.value);
+                            }
+                            let r = ui.button(text).on_hover_text(format!(
+                                "It moves next to the group. Map it: {base}/addlayer/{}",
+                                l + 1
+                            ));
+                            if r.clicked() {
+                                act = GroupLayersAct::Send(format!("{base}/addlayer/{}", l + 1));
+                                ui.close();
+                            }
+                        }
+                    })
+                })
+                .response
+                .on_hover_text("Move another layer into the group");
+            let mut button = |ui: &mut egui::Ui, text: &str, address: String, enabled: bool, hover: &str| {
+                let r = ui.add_enabled(enabled, egui::Button::new(text)).on_hover_text(hover);
+                if r.clicked() {
+                    act = GroupLayersAct::Send(address.clone());
+                }
+                signals_ui::button_target(ui, &r, LearnTarget::Address(address));
+            };
+            let add_hover = match sel {
+                Some(l) if member.is_none() => format!(
+                    "Move the selected layer ({}) into the group, next to it",
+                    preview::numbered("Layer", l, Some(&self.comp.layers[l].name.value))
+                ),
+                _ => "A new empty layer on top of the group (with a layer selected that isn't in it: that one \
+                      moves in)"
+                    .to_owned(),
+            };
+            button(&mut right, "+", format!("{base}/addlayer"), true, &add_hover);
+            let on_sel = |seg: &str| format!("/composition/selectedlayer/{seg}");
+            button(
+                &mut right,
+                "−",
+                on_sel("ungroup"),
+                member.is_some(),
+                "Take the selected layer out of the group (from the middle it moves above the group)",
+            );
+            let step = |up| member.and_then(|l| self.comp.step_index(l, up)).is_some();
+            button(
+                &mut right,
+                "▼",
+                on_sel("movedown"),
+                step(false),
+                "Move the selected layer down",
+            );
+            button(
+                &mut right,
+                "▲",
+                on_sel("moveup"),
+                step(true),
+                "Move the selected layer up",
+            );
+        }
+        if !sec.open {
+            return act;
+        }
+        ui.add_space(2.0);
+        let pal = theme::pal(ui);
+        let dragging = egui::DragAndDrop::payload::<RowDrag>(ui.ctx()).map(|d| d.0);
+        for &l in members.iter().rev() {
+            let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), theme::ROW_H), egui::Sense::hover());
+            let grip = egui::Rect::from_min_size(row.min, vec2(16.0, row.height()));
+            let handle = ui.interact(
+                grip,
+                egui::Id::unique(("group-layer-grip", self.comp.layers[l].id)),
+                egui::Sense::drag(),
+            );
+            handle.dnd_set_drag_payload(RowDrag(l));
+            let lit = handle.hovered() || handle.dragged();
+            widgets::drag_grip(
+                ui.painter(),
+                grip.center(),
+                if lit { pal.text_strong } else { pal.text_weak },
+            );
+            if handle.dragged() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+            } else {
+                handle
+                    .on_hover_cursor(egui::CursorIcon::Grab)
+                    .on_hover_text("Drag: move the layer up or down in the group (the grid follows)");
+            }
+            let rest = row.with_min_x(grip.right() + 2.0);
+            let name = &self.comp.layers[l].name.value;
+            // An empty right text takes the spare width: the name sits left.
+            let button = egui::Button::selectable(self.selected_layer == Some(l), format!("L{}  {name}", l + 1));
+            let r = ui
+                .put(rest, button.truncate().right_text(""))
+                .on_hover_text(format!("{name}\nClick: select it. Double-click: its Layer panel"));
+            if r.double_clicked() {
+                act = GroupLayersAct::Open(l);
+            } else if r.clicked() {
+                act = GroupLayersAct::Send(format!("/composition/layers/{}/select", l + 1));
+            }
+            signals_ui::button_target(
+                ui,
+                &r,
+                LearnTarget::Address(format!("/composition/layers/{}/select", l + 1)),
+            );
+            // A dragged row over this one: a line where it lands.
+            if let Some(from) = dragging.filter(|&f| f != l)
+                && ui.ctx().pointer_hover_pos().is_some_and(|p| row.contains(p))
+            {
+                // Rows are top first: going up lands above this row.
+                let y = if from < l { row.top() } else { row.bottom() };
+                ui.painter().hline(row.x_range(), y, egui::Stroke::new(2.0, pal.drop));
+                if ui.input(|i| i.pointer.any_released())
+                    && egui::DragAndDrop::take_payload::<RowDrag>(ui.ctx()).is_some()
+                {
+                    act = GroupLayersAct::Move(from, l);
+                }
+            }
+        }
+        ui.add_space(2.0);
+        act
     }
 
     /// Layer panel `m`: settings of its layer (pinned, or the selected one).
@@ -7932,6 +8181,17 @@ fn load_media(
     if info.is_still {
         clip.set_still_transport(ids, bpm);
     }
+}
+
+/// What a Group panel's Layers section asks for.
+enum GroupLayersAct {
+    None,
+    /// Send this control address (a click does what a mapped control does).
+    Send(String),
+    /// Move layer `.0` to index `.1` (a dragged row).
+    Move(usize, usize),
+    /// Select this layer and show its Layer panel.
+    Open(usize),
 }
 
 #[cfg(test)]
