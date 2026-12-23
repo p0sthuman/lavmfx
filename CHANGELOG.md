@@ -3,7 +3,12 @@
 What changed in each LAVMFX release. Downloads are on the
 [Releases](https://github.com/p0sthuman/lavmfx/releases) page.
 
-## Unreleased
+## 0.5.0 (pre-release)
+
+One controller for whichever layer is selected, the composition on any
+preview monitor, richer control panels, and fixes for a blackout and for
+stutters with full Media Bins.
+From 0.3.5, this update installs from the app.
 
 ### Changed
 
@@ -36,6 +41,9 @@ What changed in each LAVMFX release. Downloads are on the
 
 ### Fixed
 
+- The Windows program held the build machine's user folder in a few
+  strings (from a bundled C library); it no longer does, and the package
+  build now checks for it.
 - The output went black and stayed black when a control panel button, a link, OSC, MIDI or REST changed a composition-level control (an effect's bypass on the composition, master, tempo…) while a Media Bin clip or timeline clip was playing: the change rebuilt the composition and dropped the clips staged for playback. Pressing the same button in the app was fine.
 - OSC / MIDI / REST control of composition-level parameters (master, bypass, tempo buttons, the composition's effects) serialised every Media Bin each time: ~25 ms per message in a show with full bins. It now leaves the bins out (~1 ms).
 - Playback stuttered once a second in compositions with signal links (a 24 MB composition with 24 links: a ~190 ms frame every second). The app looked up every link's parameter again on a timer; it now does so only when layers, clips, effects or signals change.
