@@ -145,8 +145,8 @@ pub enum Action {
 /// and the Group panel's buttons.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GroupCmd {
-    /// A new group: with the selected layer when it's in no group, else
-    /// with a new empty layer on top (`/composition/newgroup`).
+    /// A new group with the selected layer (out of its old group); with
+    /// none selected, with a new empty layer on top (`/composition/newgroup`).
     New,
     /// A new group with this layer, out of its old group (`…/layers/<n>/newgroup`).
     NewWith(usize),

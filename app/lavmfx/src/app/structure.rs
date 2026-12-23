@@ -360,9 +360,10 @@ impl LavmfxApp {
         let groups = self.comp.layergroups.len();
         let sel = self.selected_layer.filter(|&l| l < layers);
         let a = match c {
+            // A layer only when there is none to group.
             C::New => match sel {
-                Some(l) if self.comp.group_of(l).is_none() => GridAction::NewGroup(l),
-                _ => GridAction::NewGroupWithNewLayer,
+                Some(l) => GridAction::NewGroup(l),
+                None => GridAction::NewGroupWithNewLayer,
             },
             C::NewWith(l) if l < layers => GridAction::NewGroup(l),
             C::Ungroup(g) if g < groups => GridAction::RemoveGroup(g),

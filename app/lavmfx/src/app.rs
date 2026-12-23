@@ -5160,7 +5160,8 @@ impl LavmfxApp {
                 "+",
                 "/composition/newgroup",
                 true,
-                "A new group: with the selected layer when it's in no group, else with a new empty layer",
+                "A new group with the selected layer (it leaves its group); with none selected, with a new \
+                 empty layer",
             );
             button(
                 &mut right,
@@ -5443,9 +5444,11 @@ impl LavmfxApp {
                 "New group with the selected layer ({})",
                 preview::numbered("Layer", l, Some(&self.comp.layers[l].name.value))
             ),
-            _ => "New group with a new empty layer on top (with a layer selected that's in no group: with \
-                  that one)"
-                .to_owned(),
+            Some(l) => format!(
+                "New group with the selected layer ({}): it leaves its group",
+                preview::numbered("Layer", l, Some(&self.comp.layers[l].name.value))
+            ),
+            None => "New group with a new empty layer on top (no layer is selected)".to_owned(),
         };
         let a = "/composition/newgroup".to_owned();
         let r = ui.button("+").on_hover_text(hover);

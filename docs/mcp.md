@@ -131,8 +131,8 @@ the next); `/composition/selectnextgroup` and `/composition/selectprevgroup`
 step through them, wrapping round.
 `/composition/selectedgroup/…` stands for the selected group, as
 `selectedlayer` does for the layer. Groups are made and filled with presses:
-`/composition/newgroup` (with the selected layer when it's in no group, else
-with a new empty layer), `layergroups/<g>/ungroup` (its layers stay),
+`/composition/newgroup` (with the selected layer, which leaves its old group;
+with none selected, with a new empty layer), `layergroups/<g>/ungroup` (its layers stay),
 `layergroups/<g>/delete` (with its layers), `layergroups/<g>/newlayer`,
 `layergroups/<g>/addlayer` (the selected layer moves in; already in: a new
 layer) and `layergroups/<g>/addlayer/<n>`. Per layer: `layers/<n>/newgroup`,
