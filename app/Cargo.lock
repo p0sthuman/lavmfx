@@ -2045,7 +2045,7 @@ dependencies = [
 
 [[package]]
 name = "lavmfx"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "ab_glyph",
  "anyhow",
@@ -2072,7 +2072,7 @@ dependencies = [
 
 [[package]]
 name = "lavmfx-audio"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "cpal",
  "lavmfx-core",
@@ -2083,7 +2083,7 @@ dependencies = [
 
 [[package]]
 name = "lavmfx-core"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "indexmap",
  "jiff",
@@ -2093,7 +2093,7 @@ dependencies = [
 
 [[package]]
 name = "lavmfx-io"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "gilrs",
  "glow",
@@ -2116,14 +2116,14 @@ dependencies = [
 
 [[package]]
 name = "lavmfx-mcp"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "lavmfx-media"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "ffmpeg-next",
  "libloading 0.8.9",
@@ -2136,7 +2136,7 @@ dependencies = [
 
 [[package]]
 name = "lavmfx-project"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "lavmfx-core",
  "roxmltree 0.20.0",
@@ -2148,7 +2148,7 @@ dependencies = [
 
 [[package]]
 name = "lavmfx-render"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "bytemuck",
  "lavmfx-core",
@@ -2162,7 +2162,7 @@ dependencies = [
 
 [[package]]
 name = "lavmfx-update"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "log",
  "minisign",

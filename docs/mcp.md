@@ -69,7 +69,7 @@ says so.
 
 | Tool | What it does |
 |---|---|
-| `get_overview` | Composition name, file, resolution, BPM, decks, number of columns, groups, selection; per layer the playing clip, opacity, bypass and the number of filled slots (`layer` lists one layer's slots) |
+| `get_overview` | Composition name, file, resolution, BPM, decks, number of columns, groups, selection; per layer the playing clip, opacity, bypass and the number of filled slots (`layer` lists one layer's slots); `performance`: hitches (UI frame steps over `hitch_ms`, which also stall the outputs) since the app started, and the slowest step |
 | `get_object` | Full REST JSON of the composition, a layer, clip, column, deck or group |
 | `list_parameters` | Control addresses of all parameters, filtered by a substring |
 | `get_parameters` | Parameters by address: value in its own units, range, options |
@@ -145,7 +145,8 @@ case, spaces and `_`. What `edit_signals` can set, by type:
 
 Multi sliders take `horizontal`. A slider takes `orientation`: `"auto"`
 (the default: it stands up when its cells are taller than wide), `"vertical"`
-or `"horizontal"`. Multi toggles and multi selects take
+or `"horizontal"`, and `snap`: how many positions it snaps to, evenly from
+0 to 1 (e.g. one per option of a list it picks from; 0 = smooth). Multi toggles and multi selects take
 `labels`; a multi select also takes `layers`: toggle n then selects layer n,
 and the one that is on is the selected layer.
 

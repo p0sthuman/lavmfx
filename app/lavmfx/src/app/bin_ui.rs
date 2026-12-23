@@ -491,6 +491,7 @@ impl LavmfxApp {
         let bin = &self.comp.bins[n];
         let selected = self.launch_layer().and_then(|i| self.comp.layers.get(i)).map(|l| l.id);
         let layers: Vec<(Id, String)> = self.comp.layers.iter().map(|l| (l.id, l.name.value.clone())).collect();
+        let layer_controls = self.comp.signals.has_layer_toggles();
         ui.horizontal_wrapped(|ui| {
             // The layer it plays on: the selected one, as in the clip grid,
             // unless the bin is fixed to one.
@@ -533,10 +534,26 @@ impl LavmfxApp {
                         .add_enabled(current.is_some(), egui::Checkbox::new(&mut on, "Keep this bin on it"))
                         .on_hover_text(
                             "On: this bin always plays on this layer, whatever is selected (another bin can \
-                             have another one). Off: it plays on the selected layer",
+                             have another one), also by a control panel's Select layers. Off: it plays on the \
+                             selected layer",
                         );
                     if let (true, Some(id)) = (r.changed(), current) {
                         acts.push(Act::Layer(id, on));
+                    }
+                    // A layer select control (multi select › Select layers)
+                    // moves the selection, which a kept bin doesn't follow.
+                    if fixed && layer_controls {
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(
+                                    "Kept on this layer: a control panel's Select layers doesn't move it. \
+                                     Untick to have it follow the selected layer.",
+                                )
+                                .small()
+                                .weak(),
+                            )
+                            .wrap(),
+                        );
                     }
                 })
                 .response

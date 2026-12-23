@@ -3,6 +3,58 @@
 What changed in each LAVMFX release. Downloads are on the
 [Releases](https://github.com/p0sthuman/lavmfx/releases) page.
 
+## 0.5.0 (pre-release)
+
+One controller for whichever layer is selected, the composition on any
+preview monitor, richer control panels, and fixes for a blackout and for
+stutters with full Media Bins.
+From 0.3.5, this update installs from the app.
+
+### Changed
+
+- **The composition is a choice of the preview monitors**: the separate
+  Composition Monitor is gone. Pick Composition at the top of any preview
+  monitor instead. Layouts saved with the Composition Monitor open with a
+  preview monitor on the composition in its place.
+- **Colour themes in a drop-down** (Preferences › Appearance) instead of a
+  button each; it shows the theme the colours match, or Custom.
+
+### Added
+
+- Dashboards: double-click a knob's name to rename it (Enter keeps it, Esc cancels, empty goes back to "Link n"); double-clicking the knob itself still resets its value.
+- An effect's opacity slider in its header band (any chain) takes a signal or control panel control dropped on it, can be learnt for MIDI / keys / OSC, shows its link mark, and right-click unlinks.
+- The log names every step of a frame that takes over 50 ms ("hitch: 'publish signals' took 155 ms"), at most once every 5 s with a count of the rest, and the REST / MCP overview gives `performance`: the number of hitches since the start and the slowest step. `tools/mcp-check.py` checks 10 s of playback for hitches, and `--only <text>` runs just the matching checks.
+- "Link to the selected layer" (Signals panel, a control panel's settings while editing, the Edit … Shortcuts window): a layer's buttons, switches and lists (Autopilot, dashboard switches…) that you then link a signal or control panel control to, or map a shortcut to, are saved as `/composition/selectedlayer/…`, so one controller button or panel button works on whichever layer is selected. Sliders a signal is dropped on still follow on their own layer.
+- **Blend mode on the preview monitor**: a monitor showing a layer or group
+  has its blend mode in the top right corner. It is the same setting as the
+  one in the layer header, so both always agree.
+- **Selected layer on the preview monitor**: a monitor can show whichever
+  layer is selected, and changes with the selection (the layer a Media Bin
+  plays on).
+- **Steps for control panel sliders**: a slider can snap to a number of
+  positions, e.g. one per entry of a Media Bin's layer list.
+- **Mouse wheel on control panels**: the wheel moves the fader under the
+  pointer of a multi-slider and an XY pad (Y; Shift: X), as it already did
+  sliders; on a slider with steps, one step per notch.
+- **Delete removes the selected control** while a control panel is being
+  edited (with the pointer over the panel).
+
+### Fixed
+
+- The Windows program held the build machine's user folder in a few
+  strings (from a bundled C library); it no longer does, and the package
+  build now checks for it.
+- The output went black and stayed black when a control panel button, a link, OSC, MIDI or REST changed a composition-level control (an effect's bypass on the composition, master, tempo…) while a Media Bin clip or timeline clip was playing: the change rebuilt the composition and dropped the clips staged for playback. Pressing the same button in the app was fine.
+- OSC / MIDI / REST control of composition-level parameters (master, bypass, tempo buttons, the composition's effects) serialised every Media Bin each time: ~25 ms per message in a show with full bins. It now leaves the bins out (~1 ms).
+- Playback stuttered once a second in compositions with signal links (a 24 MB composition with 24 links: a ~190 ms frame every second). The app looked up every link's parameter again on a timer; it now does so only when layers, clips, effects or signals change.
+- Control panels' web page on phones: touching a control no longer draws the browser's blue highlight box around it (or around a whole multi-slider).
+- The Layer panel's Autopilot buttons (◀ Prev, Off, Next ▶, Random, On beat) could not be linked to a signal or a control panel control, nor learnt. Each now can, and has its own address: `/composition/layers/N/autopilot/previous`, `off`, `next`, `random` (a press picks it) and `onbeat` (on / off).
+- Linux: a display plugged in while the app runs now shows up in the Output menu and Advanced Output within about 2 s, and output windows can go full screen on it. Before, it needed a restart.
+- Right-click › Unlink and Remove all inputs did nothing on lists (a Media
+  Bin's layer, other drop-downs) that a signal drives.
+- A toggle or button linked to a list (a Media Bin's layer) only reached its
+  first and last entry; it now steps one entry per press.
+
 ## 0.4.1 (pre-release)
 
 Modular control: signals that move any parameter, control panels you build

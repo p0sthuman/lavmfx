@@ -956,6 +956,38 @@ def output_windows(t):
     expect(not bad, "\n".join(bad[:10]))
 
 
+@check("Steady frames while playing (10 s, no hitch)")
+def steady(t):
+    """Playback with signals and links running: no UI frame step over the
+    app's hitch limit (it stalls the outputs too)."""
+    m = t.fresh()
+    t.play(1, 1, file=t.media.video())
+    t.play(2, 1, source=PLASMA)
+    t.wait("the playhead moves", lambda: t.position(1, 1) > 0)
+    m("edit_signals", action="add", type="lfo", name="sway", wave="sine", unit="seconds", length=0.7)
+    m("edit_signals", action="bind", address="/composition/layers/2/video/opacity", signal="sway")
+    m("edit_signals", action="add", type="panel", name="pads")
+    for n, address in enumerate(
+        [
+            "/composition/layers/1/autopilot/next",
+            "/composition/selectedlayer/autopilot/off",
+            "/composition/tempocontroller/resync",
+            "/composition/connectnextcolumn",
+            "/composition/bypassed",
+        ]
+    ):
+        m("edit_signals", action="add", type="control", panel="pads", kind="button", name=f"pad{n}")
+        m("edit_signals", action="bind", address=address, signal=f"pad{n}")
+    time.sleep(2)  # loading and first frames may be slow; not counted
+    before = m("get_overview")["performance"]
+    time.sleep(10)
+    after = m("get_overview")["performance"]
+    new = after["hitches"] - before["hitches"]
+    expect(new == 0, f"{new} hitch(es) over {after['hitch_ms']:g} ms; the slowest so far: "
+           f"'{after['worst_step']}' {after['worst_ms']} ms (the app's log names each)")
+    return f"no step over {after['hitch_ms']:g} ms"
+
+
 @check("Many quick clip changes (10 s)")
 def stress(t):
     videos = []
@@ -1116,7 +1148,9 @@ def log(t):
     bad = [l for l in t.app.log().splitlines() if re.search(r"\bERROR\b|panicked|crash in thread|watchdog:", l)]
     expect(not bad, "\n".join(bad[:20]))
     warnings = [l for l in t.app.log().splitlines() if re.search(r"\bWARN\b", l)]
-    return f"{len(warnings)} warnings (app.log)" if warnings else None
+    # Slow steps outside the steady check (loading, effects compiling): told, not failed.
+    hitches = sum("hitch:" in l for l in warnings)
+    return f"{len(warnings)} warnings, {hitches} of them hitches (app.log)" if warnings else None
 
 
 # --- Report -----------------------------------------------------------------
@@ -1203,6 +1237,8 @@ def run(o):
     try:
         if one("The app starts and answers", lambda t: f"in {t.start():.1f} s") == "PASS":
             for name, f in CHECKS:
+                if t.o.only and t.o.only.lower() not in name.lower():
+                    continue
                 if f not in (closed, again, every_tool, log) and not t.app.answers():
                     results[-1]["result"] = "FAIL"
                     results[-1]["detail"] += " (after this the app had crashed or hung: see app.log)"
@@ -1308,6 +1344,7 @@ def main():
     p.add_argument("--outputs", action="store_true", help="also open output windows with the test card, for a few seconds")
     p.add_argument("--claude", action="store_true", help="also let Claude Code do a task (uses the signed-in account)")
     p.add_argument("--model", default="sonnet", help="model for --claude (default: %(default)s)")
+    p.add_argument("--only", help="run only the checks whose name contains this text, e.g. 'steady'")
     p.add_argument("--keep", action="store_true", help="keep the test folder (settings, media, compositions)")
     sub = p.add_subparsers(dest="mode")
     s = sub.add_parser("serve", help="start the app and leave it open")

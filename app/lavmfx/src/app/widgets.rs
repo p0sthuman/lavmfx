@@ -57,26 +57,43 @@ pub fn toggle(ui: &mut egui::Ui, value: &mut bool, label: &str, hover: &str) {
 }
 
 /// Layer Autopilot buttons: Previous · Off · Next · Random (one lit), and On
-/// beat.
+/// beat, for layer `li` (from 0). Each can be linked to a signal or learnt
+/// (`/composition/layers/{l}/autopilot/next` …).
 /// Returns true on change.
-pub fn autopilot_buttons(ui: &mut egui::Ui, layer: &mut lavmfx_core::Layer, ids: &mut lavmfx_core::IdGen) -> bool {
+pub fn autopilot_buttons(
+    ui: &mut egui::Ui,
+    li: usize,
+    layer: &mut lavmfx_core::Layer,
+    ids: &mut lavmfx_core::IdGen,
+) -> bool {
     use lavmfx_core::autopilot::Step;
     let cur = layer.autopilot_step();
     let mut changed = false;
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = vec2(2.0, 2.0);
-        for (label, step, hover) in [
+        let target = |cmd: &str| {
+            super::shortcuts::LearnTarget::Address(format!("/composition/layers/{}/autopilot/{cmd}", li + 1))
+        };
+        for (label, step, cmd, hover) in [
             (
                 "◀ Prev",
                 Some(Step::Previous),
+                "previous",
                 "Play the layer's clips in reverse order",
             ),
-            ("Off", None, "Autopilot off: you're in command"),
-            ("Next ▶", Some(Step::Next), "Play the layer's clips in order"),
-            ("Random", Some(Step::Random), "Play the layer's clips in random order"),
+            ("Off", None, "off", "Autopilot off: you're in command"),
+            ("Next ▶", Some(Step::Next), "next", "Play the layer's clips in order"),
+            (
+                "Random",
+                Some(Step::Random),
+                "random",
+                "Play the layer's clips in random order",
+            ),
         ] {
             let mut on = cur == step;
-            if toggle_box(ui, &mut on, label, hover, vec2(52.0, 20.0)).clicked() && cur != step {
+            let r = toggle_box(ui, &mut on, label, hover, vec2(52.0, 20.0));
+            super::signals_ui::button_target(ui, &r, target(cmd));
+            if r.clicked() && cur != step {
                 layer.set_autopilot(ids, step);
                 changed = true;
             }
@@ -85,7 +102,9 @@ pub fn autopilot_buttons(ui: &mut egui::Ui, layer: &mut lavmfx_core::Layer, ids:
         let mut on_beat = layer.autopilot_on_beat();
         let hover = "Change on the next beat detected on the External FFT input instead of the next bar \
                      (without a beat within a bar it changes anyway)";
-        if toggle_box(ui, &mut on_beat, "On beat", hover, vec2(52.0, 20.0)).clicked() {
+        let r = toggle_box(ui, &mut on_beat, "On beat", hover, vec2(52.0, 20.0));
+        super::signals_ui::button_target(ui, &r, target("onbeat"));
+        if r.clicked() {
             layer.set_autopilot_on_beat(ids, on_beat);
             changed = true;
         }
@@ -1598,6 +1617,23 @@ fn popup_field(ui: &mut egui::Ui, first: bool, field: egui::DragValue) -> egui::
         ui.ctx().request_repaint();
     }
     r
+}
+
+/// The mouse wheel over `rect`, for controls drawn by hand (a control
+/// panel's multi-slider, XY pad): `rect` takes the wheel like a slider does,
+/// and this frame's turn is answered as (notches, Shift held); up is
+/// positive. (0, _) when the pointer isn't there or a panel is scrolling.
+pub fn wheel_turn(ui: &egui::Ui, rect: egui::Rect) -> (f64, bool) {
+    wheel_zone(ui, rect);
+    if !ui.rect_contains_pointer(rect) || wheel_latched(ui.ctx()) {
+        return (0.0, false);
+    }
+    take_wheel(ui)
+}
+
+/// How far a notch moves a 0..1 value (Shift: finely).
+pub fn wheel_amount(notches: f64, fine: bool) -> f64 {
+    notches * if fine { WHEEL_FINE } else { WHEEL_STEP }
 }
 
 /// Take this frame's mouse-wheel events (they don't reach the panels then):
@@ -3632,6 +3668,9 @@ pub fn section<R>(ui: &mut egui::Ui, title: &str, body: impl FnOnce(&mut egui::U
 // ------------------------------------------------------------ dashboard
 
 /// Rotary knob (dashboard links): drag up/down or wheel, double-click = default.
+/// Where a [`knob`]'s name starts, from its top.
+pub const KNOB_NAME_Y: f32 = 31.0;
+
 pub fn knob(ui: &mut egui::Ui, label: &str, p: &mut lavmfx_core::RangeParam) -> egui::Response {
     let size = vec2(44.0, 46.0);
     let (rect, r) = ui.allocate_exact_size(size, egui::Sense::click_and_drag());
@@ -3650,7 +3689,9 @@ pub fn knob(ui: &mut egui::Ui, label: &str, p: &mut lavmfx_core::RangeParam) -> 
             p.set(p.value + notches * if fine { WHEEL_FINE } else { WHEEL_STEP } * span);
         }
     }
+    // Double-click the knob: reset (the name below it is the caller's).
     if r.double_clicked()
+        && !r.interact_pointer_pos().is_some_and(|q| q.y > rect.top() + KNOB_NAME_Y)
         && let Some(d) = p.default
     {
         p.set(d);
@@ -3750,14 +3791,43 @@ pub fn dashboard_section(
     open: bool,
 ) {
     use lavmfx_core::drive::{LINKS, ensure_links, link_key, link_label};
-    if section_header(ui, ("dashboard", salt), "Dashboard", open, false).open {
+    // `&salt` hashes as `salt`: the section keeps its id (and saved folding).
+    if section_header(ui, ("dashboard", &salt), "Dashboard", open, false).open {
         ensure_links(dash, ids);
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
             for i in 0..LINKS {
                 let label = link_label(dash, i);
                 if let Some(lavmfx_core::Param::Range(p)) = dash.get_mut(&link_key(i)) {
-                    knob(ui, &label, p);
+                    let id = egui::Id::unique(("dashboard-rename", &salt, i));
+                    let r = knob(ui, &label, p);
+                    let name = egui::Rect::from_min_max(r.rect.min + vec2(0.0, KNOB_NAME_Y), r.rect.max);
+                    // Double-click the name: rename it (Enter or a click away
+                    // keeps it, Esc cancels, empty = back to "Link n").
+                    if r.double_clicked() && r.interact_pointer_pos().is_some_and(|q| name.contains(q)) {
+                        ui.data_mut(|d| d.insert_temp(id, label.clone()));
+                    }
+                    let Some(mut text) = ui.data(|d| d.get_temp::<String>(id)) else {
+                        r.on_hover_text(format!("{label} (double-click the name: rename)"));
+                        continue;
+                    };
+                    let edit = ui.put(
+                        name.expand2(vec2(4.0, 1.0)),
+                        egui::TextEdit::singleline(&mut text).font(egui::TextStyle::Small),
+                    );
+                    edit.request_focus();
+                    let (enter, esc) =
+                        ui.input(|i| (i.key_pressed(egui::Key::Enter), i.key_pressed(egui::Key::Escape)));
+                    if esc {
+                        ui.data_mut(|d| d.remove_temp::<String>(id));
+                    } else if enter || edit.lost_focus() {
+                        ui.data_mut(|d| d.remove_temp::<String>(id));
+                        let t = text.trim();
+                        p.view.get_or_insert_with(Default::default).alternative_name =
+                            (!t.is_empty()).then(|| t.to_owned());
+                    } else {
+                        ui.data_mut(|d| d.insert_temp(id, text));
+                    }
                 }
             }
         });

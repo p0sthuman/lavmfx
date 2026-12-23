@@ -590,6 +590,18 @@ pub enum Outcome {
     Unknown,
 }
 
+/// `address` of a layer's own control (not one of its clips') written for
+/// whichever layer is selected: `/composition/layers/2/autopilot/next` →
+/// `/composition/selectedlayer/autopilot/next`. `None` for other addresses.
+pub fn on_selected_layer(address: &str) -> Option<String> {
+    let rest = address.strip_prefix("/composition/layers/")?;
+    let (n, tail) = rest.split_once('/')?;
+    if index(n).is_none() || tail.is_empty() || norm(tail.split('/').next()?) == "clips" {
+        return None;
+    }
+    Some(format!("/composition/selectedlayer/{tail}"))
+}
+
 /// Address segment as compared: lowercase letters and digits only.
 pub fn norm(s: &str) -> String {
     s.chars()
@@ -717,6 +729,9 @@ pub fn apply(comp: &mut Composition, sel: &Selection, address: &str, v: &Value) 
         crate::mixer::command(&mut comp.mixers[i], cmd);
         return Outcome::Changed;
     }
+    if let Some(out) = layer_autopilot(comp, &refs, v) {
+        return out;
+    }
     if let Some(mut a) = action(&refs) {
         let pressed = v.pressed();
         if let Action::ConnectClip { on, .. } | Action::Tempo(TempoCmd::Pull(on) | TempoCmd::Push(on)) = &mut a {
@@ -736,6 +751,43 @@ pub fn apply(comp: &mut Composition, sel: &Selection, address: &str, v: &Value) 
         Some(false) => Outcome::Ignored,
         None => Outcome::Unknown,
     }
+}
+
+/// A layer's Autopilot buttons: `…/layers/{l}/autopilot/previous` (`prev`),
+/// `off`, `next` and `random` pick that way on a press; `onbeat` switches
+/// changing on the beat (made when the layer has no such setting yet).
+/// `…/autopilot/target` stays the plain parameter.
+fn layer_autopilot(comp: &mut Composition, refs: &[&str], v: &Value) -> Option<Outcome> {
+    use crate::autopilot::Step;
+    let ["layers", l, "autopilot", cmd] = refs else {
+        return None;
+    };
+    let step = match *cmd {
+        "previous" | "prev" => Some(Some(Step::Previous)),
+        "off" => Some(None),
+        "next" => Some(Some(Step::Next)),
+        "random" => Some(Some(Step::Random)),
+        "onbeat" => None,
+        _ => return None,
+    };
+    let ids = &mut comp.ids;
+    let Some(layer) = index(l).and_then(|l| comp.layers.get_mut(l)) else {
+        return Some(Outcome::Unknown);
+    };
+    Some(match step {
+        Some(step) if v.pressed() && layer.autopilot_step() != step => {
+            layer.set_autopilot(ids, step);
+            Outcome::Changed
+        }
+        Some(_) => Outcome::Ignored,
+        None => match switch_value(layer.autopilot_on_beat(), v) {
+            Some(on) if on != layer.autopilot_on_beat() => {
+                layer.set_autopilot_on_beat(ids, on);
+                Outcome::Changed
+            }
+            _ => Outcome::Ignored,
+        },
+    })
 }
 
 /// `f` on the range parameter at `address` as a [`crate::RangeParam`]
@@ -1241,6 +1293,46 @@ pub fn param_addresses(comp: &Composition) -> std::collections::HashMap<crate::I
     out
 }
 
+/// A cheap fingerprint of what moves parameters to other addresses: the
+/// order of layers, groups and clips, the effect chains, the columns, bins
+/// and signals. Equal keys: an address still names the same parameter.
+/// Hashes ids only, nothing is serialised (a large composition takes
+/// ~8 ms to serialise per lookup, so looking addresses up again on a timer
+/// stuttered playback).
+pub fn shape_key(comp: &Composition) -> u64 {
+    use crate::effects::FxTarget;
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    let chain = |h: &mut std::collections::hash_map::DefaultHasher, t: FxTarget| {
+        comp.effects(t)
+            .map(|e| e.iter().map(|x| x.id).collect::<Vec<_>>())
+            .hash(h);
+        comp.audio_effects(t)
+            .map(|e| e.iter().map(|x| x.id).collect::<Vec<_>>())
+            .hash(h);
+    };
+    chain(&mut h, FxTarget::Composition);
+    for (g, group) in comp.layergroups.iter().enumerate() {
+        group.id.hash(&mut h);
+        chain(&mut h, FxTarget::Group(g));
+    }
+    for (l, layer) in comp.layers.iter().enumerate() {
+        layer.id.hash(&mut h);
+        chain(&mut h, FxTarget::Layer(l));
+        for (c, clip) in layer.clips.iter().enumerate() {
+            clip.id.hash(&mut h);
+            chain(&mut h, FxTarget::Clip(l, c));
+        }
+    }
+    comp.columns.len().hash(&mut h);
+    comp.bins.len().hash(&mut h);
+    comp.mixers.len().hash(&mut h);
+    for o in comp.signals.outputs() {
+        (o.id, o.name).hash(&mut h);
+    }
+    h.finish()
+}
+
 /// [`param_addresses`] of one effect chain only: cheap enough for every
 /// second (the full map serialises the whole composition, ~100 ms for a
 /// 10 000-slot `.avc`).
@@ -1396,8 +1488,9 @@ fn with_param<R>(
 }
 
 /// `g` on the JSON of the object owning `path`, with the rest of the path
-/// (see [`owner_len`]). The composition goes without its child lists and cue
-/// list (they'd make every write cost as much as the whole show).
+/// (see [`owner_len`]). The composition goes without its child lists, cue
+/// list and (unless `path` is in one) Media Bins: they'd make every write
+/// cost as much as the whole show.
 fn with_owner<R>(
     comp: &mut Composition,
     path: &[&str],
@@ -1421,13 +1514,60 @@ fn with_owner<R>(
         }
         ["columns", c, rest @ ..] => round_trip_json(comp.columns.get_mut(index(c)?)?, write_back, |j| g(j, rest)),
         ["decks", d, rest @ ..] => round_trip_json(comp.decks.get_mut(index(d)?)?, write_back, |j| g(j, rest)),
+        // A Media Bin's clip, or the bin without its pages: a bin holds every
+        // staged clip, megabytes in a big show.
+        ["bins", b, "pages", p, "clips", c, rest @ ..] if index(b).is_some() => {
+            let clip = comp
+                .bins
+                .get_mut(index(b)?)?
+                .pages
+                .get_mut(index(p)?)?
+                .clips
+                .get_mut(index(c)?)?;
+            round_trip_json(clip, write_back, |j| g(j, rest))
+        }
+        ["bins", b, rest @ ..] if index(b).is_some() && rest.first() != Some(&"pages") => {
+            let bin = comp.bins.get_mut(index(b)?)?;
+            let pages = std::mem::take(&mut bin.pages);
+            let cycle = bin.cycle; // runtime: where Cycle sends the next clip
+            let r = round_trip_json(bin, write_back, |j| g(j, rest));
+            bin.pages = pages;
+            bin.cycle = cycle;
+            r
+        }
         _ => {
             let decks = std::mem::take(&mut comp.decks);
             let layers = std::mem::take(&mut comp.layers);
             let columns = std::mem::take(&mut comp.columns);
             let groups = std::mem::take(&mut comp.layergroups);
             let cues = std::mem::take(&mut comp.cuelist);
+            // Media Bins hold every staged clip (megabytes in a big show):
+            // only an address inside one needs them.
+            let bins = if path.first() == Some(&"bins") {
+                Vec::new()
+            } else {
+                std::mem::take(&mut comp.bins)
+            };
+            // Signals keep runtime state (FFT levels, compiled formulas) a
+            // rebuild from JSON would reset: only their own addresses need them.
+            let in_signals = path.first() == Some(&"signals");
+            let signals = if in_signals {
+                Default::default()
+            } else {
+                std::mem::take(&mut comp.signals)
+            };
+            // The clips Media Bins and the timeline play are staged here and
+            // never saved: rebuilt from JSON they'd be gone and their layers
+            // black.
+            let staged = std::mem::take(&mut comp.timeline.staged);
             let r = round_trip_json(comp, write_back, |j| g(j, path));
+            comp.timeline.staged = staged;
+            if !in_signals {
+                comp.signals = signals;
+            }
+            if path.first() != Some(&"bins") {
+                comp.bins = bins;
+            }
             comp.decks = decks;
             comp.layers = layers;
             comp.columns = columns;
@@ -1788,6 +1928,87 @@ mod tests {
         assert_eq!(c.signals.value_of(id), Some(0.5));
     }
 
+    #[test]
+    fn shape_key_follows_what_moves_addresses() {
+        let mut c = Composition::new("T", 2, 2);
+        let k = shape_key(&c);
+        c.layers[0].master.set(0.3);
+        assert_eq!(shape_key(&c), k, "a value isn't a shape");
+        c.layers.swap(0, 1);
+        let swapped = shape_key(&c);
+        assert_ne!(swapped, k, "layers moved");
+        let id = c.signals.add_value(&mut c.ids, 0.0);
+        assert_ne!(shape_key(&c), swapped, "a new signal");
+        c.signals.rename(id, "Fader").unwrap();
+        let named = shape_key(&c);
+        c.signals.rename(id, "Other").unwrap();
+        assert_ne!(shape_key(&c), named, "signals are addressed by name");
+    }
+
+    #[test]
+    fn layer_controls_on_the_selected_layer() {
+        let f = on_selected_layer;
+        assert_eq!(
+            f("/composition/layers/2/autopilot/next").as_deref(),
+            Some("/composition/selectedlayer/autopilot/next")
+        );
+        assert_eq!(
+            f("/composition/layers/12/dashboard/link1").as_deref(),
+            Some("/composition/selectedlayer/dashboard/link1")
+        );
+        assert_eq!(
+            f("/composition/layers/2/clips/3/connect"),
+            None,
+            "a clip stays where it is"
+        );
+        assert_eq!(f("/composition/layers/2"), None);
+        assert_eq!(f("/composition/master"), None);
+        // The rewritten address reaches the selected layer.
+        let mut c = Composition::new("T", 3, 1);
+        let s = Selection {
+            layer: Some(2),
+            ..sel()
+        };
+        let a = f("/composition/layers/1/autopilot/next").unwrap();
+        assert_eq!(apply(&mut c, &s, &a, &Value::Trigger), Outcome::Changed);
+        assert!(c.layers[2].autopilot_step().is_some() && c.layers[0].autopilot_step().is_none());
+    }
+
+    #[test]
+    fn layer_autopilot_buttons() {
+        use crate::autopilot::Step;
+        let mut c = Composition::new("T", 2, 1);
+        let go = |c: &mut Composition, end: &str, v: Value| {
+            apply(c, &sel(), &format!("/composition/layers/2/autopilot/{end}"), &v)
+        };
+        assert_eq!(go(&mut c, "next", Value::Trigger), Outcome::Changed);
+        assert_eq!(c.layers[1].autopilot_step(), Some(Step::Next));
+        assert_eq!(go(&mut c, "next", Value::Bool(false)), Outcome::Ignored, "a release");
+        assert_eq!(go(&mut c, "next", Value::Trigger), Outcome::Ignored, "already on");
+        go(&mut c, "prev", Value::Float(1.0));
+        assert_eq!(c.layers[1].autopilot_step(), Some(Step::Previous));
+        go(&mut c, "random", Value::Trigger);
+        assert_eq!(c.layers[1].autopilot_step(), Some(Step::Random));
+        go(&mut c, "off", Value::Trigger);
+        assert_eq!(c.layers[1].autopilot_step(), None);
+        assert!(!c.layers[1].autopilot_on_beat());
+        assert_eq!(go(&mut c, "onbeat", Value::Bool(true)), Outcome::Changed);
+        assert!(c.layers[1].autopilot_on_beat());
+        go(&mut c, "onbeat", Value::Trigger);
+        assert!(!c.layers[1].autopilot_on_beat(), "a press flips it");
+        assert_eq!(go(&mut c, "sideways", Value::Trigger), Outcome::Unknown);
+        assert_eq!(
+            apply(&mut c, &sel(), "/composition/layers/9/autopilot/next", &Value::Trigger),
+            Outcome::Unknown
+        );
+        // The setting itself is still a plain parameter.
+        assert_eq!(
+            read(&mut c, &sel(), "/composition/layers/2/autopilot/target"),
+            Some(Value::Int(1)),
+            "Off"
+        );
+    }
+
     fn sel() -> Selection {
         Selection {
             layer: Some(1),
@@ -1939,6 +2160,75 @@ mod tests {
         assert_eq!(go("preload", Value::Str("off".into())), bin(Preload(false)));
         assert_eq!(go("clickpreview", Value::Trigger), bin(ClickPreviews(true)));
         assert_eq!(go("clickpreview", Value::Float(0.2)), bin(ClickPreviews(false)));
+    }
+
+    #[test]
+    fn composition_writes_keep_staged_clips_and_signals() {
+        let mut c = Composition::new("T", 1, 1);
+        let staged = crate::model::Clip::empty(&mut c.ids);
+        c.timeline.staged.push(staged.clone());
+        let fader = c.signals.add_value(&mut c.ids, 0.25);
+        c.signals.rename(fader, "Fader").unwrap();
+        let s = Selection::default();
+        for (a, v) in [
+            ("/composition/bypassed", Value::Bool(true)),
+            ("/composition/master", Value::Float(0.5)),
+        ] {
+            assert_eq!(apply(&mut c, &s, a, &v), Outcome::Changed, "{a}");
+            assert_eq!(
+                c.timeline.staged,
+                std::slice::from_ref(&staged),
+                "{a}: a playing bin clip is staged here"
+            );
+        }
+        assert!(c.bypassed.value);
+        assert_eq!(c.signals.value_of(fader), Some(0.25));
+        // A signal's own address still writes it.
+        assert_eq!(
+            apply(&mut c, &s, "/composition/signals/fader", &Value::Float(0.75)),
+            Outcome::Changed
+        );
+        assert_eq!(c.signals.value_of(fader), Some(0.75));
+        assert_eq!(c.timeline.staged.len(), 1);
+    }
+
+    #[test]
+    fn bin_clip_parameters_and_composition_ones_skip_the_bins() {
+        let mut c = Composition::new("T", 1, 1);
+        let id = c.add_bin("Bin 1");
+        let mut clip = crate::model::Clip::empty(&mut c.ids);
+        let info = crate::model::VideoFileInfo {
+            path: "/m/a.mov".into(),
+            exists: true,
+            duration: String::new(),
+            duration_ms: 1000.0,
+            framerate: crate::model::FrameRate { num: 30, denom: 1 },
+            width: 1,
+            height: 1,
+        };
+        clip.load_video(&mut c.ids, "c", info);
+        c.bin_mut(id).unwrap().insert(0, usize::MAX, clip);
+        let s = Selection::default();
+        let a = "/composition/bins/1/pages/1/clips/1/video/opacity";
+        let before = read(&mut c, &s, a);
+        assert!(
+            matches!(before, Some(Value::Float(_))),
+            "read through the clip alone: {before:?}"
+        );
+        assert!(param_id(&mut c, &s, a).is_some());
+        assert_eq!(
+            param_id(&mut c, &s, "/composition/bins/1/connectnextclip"),
+            None,
+            "a command"
+        );
+        // A composition parameter written with the bins left out keeps them.
+        assert_eq!(
+            apply(&mut c, &s, "/composition/master", &Value::Float(0.5)),
+            Outcome::Changed
+        );
+        assert_eq!(c.bins.len(), 1);
+        assert_eq!(c.bins[0].pages[0].clips.len(), 1, "the bin's clips are back");
+        assert_eq!(read(&mut c, &s, a), before);
     }
 
     #[test]

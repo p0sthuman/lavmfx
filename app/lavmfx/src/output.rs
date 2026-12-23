@@ -80,11 +80,11 @@ fn file() -> PathBuf {
 
 /// Per-frame state an output window draws (shared with its viewport).
 /// Where the mouse points on the main window this frame (Output › Show
-/// Mouse Pointer): set while the Composition Monitor or the Advanced Output
+/// Mouse Pointer): set while a preview monitor on the composition or the Advanced Output
 /// editor is hovered, consumed by [`Outputs::show`].
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Pointer {
-    /// Composition pixels (Composition Monitor, editor Input Selection).
+    /// Composition pixels (a preview monitor on the composition, editor Input Selection).
     Comp([f32; 2]),
     /// Pixels of the screen with this id (editor Output Transformation).
     Screen(u64, [f32; 2]),
@@ -279,6 +279,7 @@ impl Outputs {
 
     /// Refresh the display list (call with the root winit window).
     pub fn poll_monitors(&mut self, frame: &eframe::Frame) {
+        crate::display_events::listen(frame);
         let Some(w) = frame.winit_window() else { return };
         let before = std::mem::take(&mut self.monitors);
         self.monitors = w

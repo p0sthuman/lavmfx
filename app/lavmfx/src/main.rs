@@ -4,6 +4,7 @@
 mod app;
 mod audio;
 mod dirs;
+mod display_events;
 mod dmx;
 mod drop_pos;
 mod live_out;

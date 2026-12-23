@@ -600,6 +600,18 @@ impl Signals {
         })
     }
 
+    /// Signal `id` is a panel button or toggle (one of a group's too): it is
+    /// only ever off or on.
+    pub fn is_on_off(&self, id: Id) -> bool {
+        use panel::Kind;
+        self.control(id).is_some_and(|(_, c)| {
+            matches!(
+                c.body.kind(),
+                Kind::Button | Kind::Toggle | Kind::Toggles | Kind::Select
+            )
+        })
+    }
+
     pub fn control_mut(&mut self, id: Id) -> Option<&mut panel::Control> {
         self.nodes.iter_mut().find_map(|n| match &mut n.kind {
             NodeKind::Panel(p) => p.control_mut(id),

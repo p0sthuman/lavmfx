@@ -152,7 +152,10 @@ Status words used below:
   onto a parameter, use it in a formula, or give it a formula of its own.
   Several panels, more than one view at once, duplicate, and export / import
   as a JSON file. OSC, MIDI, DMX, gamepads and keys reach every control.
-  *new*
+  A slider can snap to a number of **Steps** (e.g. one per layer of a Media
+  Bin's layer list). The mouse wheel moves sliders, the fader under the
+  pointer of a multi-slider, and an XY pad (Y; Shift: X). While editing,
+  Delete removes the selected control. *new*
 - **Multi Toggle and Multi Select** controls: 2 to 32 on / off buttons with
   your own labels, each a signal. In a multi select, turning one on turns the
   others off. With Select layers its buttons select the layers and the lit
@@ -164,7 +167,8 @@ Status words used below:
 - **Drop a signal on any control**: drag a signal's ≡ onto a fader, button,
   clip, column, deck or list and it drives it. Faders follow it, switches turn
   on and off with it, buttons and clips are pressed when it rises. Everything
-  that takes a drop is outlined while you drag; right-click unlinks. *new*
+  that takes a drop is outlined while you drag; right-click unlinks (on lists
+  too). A button or toggle steps a list one option per press. *new*
 - **BPM Rate** drive: the value follows the tempo between a minimum and a
   maximum BPM. *new*
 - **Low / Mid / High tracks** on the spectrum (External FFT panel): drag one
@@ -322,9 +326,13 @@ Status words used below:
   wheel scrolls tab bars sideways. *new*
 - **Preview monitors**: View › Panels › New Preview Monitor adds up to
   seven more. Each picks what it shows at its top: the clip preview (a
-  clicked thumbnail), or a layer or group as it plays, after its effects,
-  e.g. the layer a Media Bin plays on. The choice is saved with the
-  layout. *new*
+  clicked thumbnail), the whole composition, the selected layer (follows the
+  selection), or a layer or group as it plays, after its effects, e.g. the layer a Media Bin plays on. On a layer
+  or group, the button in the top right corner sets its blend mode (how it
+  mixes into the composition), the same setting as in the layer header and
+  the Layer / Group panel. The choice is saved with the layout. The
+  Composition Monitor is now a preview monitor set to Composition: layouts
+  saved with it open that way. *new*
 - **More Layer and Group panels**: View › Panels › New Layer Panel / New
   Group Panel add up to seven more of each. A picker at the top of every
   Layer / Group panel shows the selected layer (group), or always the one

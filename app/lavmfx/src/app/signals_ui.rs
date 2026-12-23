@@ -59,14 +59,51 @@ struct LinkRegistry(Arc<Links>);
 struct Links {
     list: Vec<SignalLink>,
     params: HashMap<Id, String>,
+    /// The selected layer (from 0) when they were looked up: links to
+    /// `/composition/selectedlayer/…` show on its controls.
+    layer: Option<usize>,
 }
 
-/// The ids of linked parameters, looked up again when the links change and
-/// now and then (a layer may have moved to another address).
+/// The ids of linked parameters. An address is looked up once and kept
+/// until the composition's shape changes ([`lavmfx_core::control::shape_key`]:
+/// a layer moved, an effect was added…); `selectedlayer` ones also when
+/// another layer is selected. Lookups serialise part of the composition, so
+/// they are never repeated on a timer.
 #[derive(Default)]
 pub struct LinkParams {
     links: Arc<Links>,
-    at: Option<Instant>,
+    cache: HashMap<String, Option<Id>>,
+    shape: u64,
+    checked: Option<Instant>,
+}
+
+fn any_layer_id() -> egui::Id {
+    egui::Id::unique("lavmfx-link-any-layer")
+}
+
+/// The "Selected layer" switch (Signals menu, control panel edit mode,
+/// learn window): new links and shortcuts to a layer's controls go to
+/// whichever layer is selected.
+pub(super) fn any_layer(ctx: &egui::Context) -> bool {
+    ctx.data(|d| d.get_temp(any_layer_id())).unwrap_or(false)
+}
+
+pub(super) fn set_any_layer(ctx: &egui::Context, on: bool) {
+    ctx.data_mut(|d| d.insert_temp(any_layer_id(), on));
+}
+
+/// The switch as a checkbox, with its explanation on hover.
+pub(super) fn any_layer_checkbox(ui: &mut egui::Ui) {
+    let mut on = any_layer(ui.ctx());
+    let r = ui.checkbox(&mut on, "Link to the selected layer").on_hover_text(
+        "Buttons, switches and lists of a layer (Autopilot, dashboard switches…) that you link a signal or a \
+         control panel control to, or map a shortcut to, then act on whichever layer is selected, so one \
+         control works for every layer. Sliders a signal is dropped on keep following on their own layer; \
+         clip slots keep their own address.",
+    );
+    if r.changed() {
+        set_any_layer(ui.ctx(), on);
+    }
 }
 
 /// Link edits widgets ask for; the app makes them after the panels.
@@ -178,25 +215,33 @@ fn links(ctx: &egui::Context) -> Arc<Links> {
     ctx.data(|d| d.get_temp::<LinkRegistry>(link_registry_id()).unwrap_or_default().0)
 }
 
-/// The address of control `t` and its links, if it has any.
-fn links_to(ctx: &egui::Context, t: &LearnTarget) -> Option<(String, Vec<(Id, LinkMode)>)> {
+/// The links to control `t`: (signal, mode, the link's address). On the
+/// selected layer's controls these include links to
+/// `/composition/selectedlayer/…`.
+fn links_to(ctx: &egui::Context, t: &LearnTarget) -> Vec<(Id, LinkMode, String)> {
     let links = links(ctx);
     if links.list.is_empty() {
-        return None;
+        return Vec::new();
     }
     let address = match t {
         LearnTarget::Address(a) => a,
-        LearnTarget::Param(id) => links.params.get(id)?,
+        LearnTarget::Param(id) => match links.params.get(id) {
+            Some(a) => a,
+            None => return Vec::new(),
+        },
         // Not shown: a mark's address isn't looked up every frame.
-        LearnTarget::Mark(..) => return None,
+        LearnTarget::Mark(..) => return Vec::new(),
     };
-    let mine: Vec<_> = links
+    let on_selected = links
+        .layer
+        .filter(|l| address.starts_with(&format!("/composition/layers/{}/", l + 1)))
+        .and_then(|_| lavmfx_core::control::on_selected_layer(address));
+    links
         .list
         .iter()
-        .filter(|l| l.address == *address)
-        .map(|l| (l.signal, l.mode))
-        .collect();
-    (!mine.is_empty()).then(|| (address.clone(), mine))
+        .filter(|l| l.address == *address || on_selected.as_ref() == Some(&l.address))
+        .map(|l| (l.signal, l.mode, l.address.clone()))
+        .collect()
 }
 
 fn signal_name(ctx: &egui::Context, id: Id) -> String {
@@ -217,23 +262,31 @@ fn mark(ui: &egui::Ui, rect: egui::Rect) {
 
 /// Mark control `t` when a signal is linked to it.
 pub(super) fn link_mark(ui: &egui::Ui, rect: egui::Rect, t: &LearnTarget) {
-    if ui.is_rect_visible(rect) && links_to(ui.ctx(), t).is_some() {
+    if ui.is_rect_visible(rect) && !links_to(ui.ctx(), t).is_empty() {
         mark(ui, rect);
     }
 }
 
 /// "Unlink …" menu entries for the signals linked to `t`.
 pub(super) fn unlink_items(ui: &mut egui::Ui, t: &LearnTarget) {
-    let Some((address, mine)) = links_to(ui.ctx(), t) else {
-        return;
-    };
+    let mine = links_to(ui.ctx(), t);
     if mine.len() > 1 && ui.button("Remove all inputs").clicked() {
-        push_link_edit(ui.ctx(), LinkEdit::Unlink(address.clone(), None));
+        for (id, _, address) in &mine {
+            push_link_edit(ui.ctx(), LinkEdit::Unlink(address.clone(), Some(*id)));
+        }
         ui.close();
     }
-    for (id, _) in mine {
-        if ui.button(format!("Unlink {}", signal_name(ui.ctx(), id))).clicked() {
-            push_link_edit(ui.ctx(), LinkEdit::Unlink(address.clone(), Some(id)));
+    for (id, _, address) in mine {
+        let any = if address.starts_with("/composition/selectedlayer/") {
+            " (any selected layer)"
+        } else {
+            ""
+        };
+        if ui
+            .button(format!("Unlink {}{any}", signal_name(ui.ctx(), id)))
+            .clicked()
+        {
+            push_link_edit(ui.ctx(), LinkEdit::Unlink(address, Some(id)));
             ui.close();
         }
     }
@@ -242,10 +295,13 @@ pub(super) fn unlink_items(ui: &mut egui::Ui, t: &LearnTarget) {
 /// While signals are linked to `t`: `r` names them on hover and unlinks
 /// them by right-click.
 fn link_menu(ui: &egui::Ui, r: &egui::Response, t: &LearnTarget) {
-    let Some((_, mine)) = links_to(ui.ctx(), t) else { return };
+    let mine = links_to(ui.ctx(), t);
+    if mine.is_empty() {
+        return;
+    }
     let names: Vec<String> = mine
         .iter()
-        .map(|&(id, mode)| {
+        .map(|&(id, mode, _)| {
             let what = match mode {
                 LinkMode::Press => "presses it",
                 LinkMode::Switch => "switches it on and off",
@@ -256,7 +312,7 @@ fn link_menu(ui: &egui::Ui, r: &egui::Response, t: &LearnTarget) {
         .collect();
     r.clone()
         .on_hover_text(format!("← {} (right-click: unlink)", names.join(", ")));
-    r.context_menu(|ui| unlink_items(ui, t));
+    right_click_menu(r, |ui| unlink_items(ui, t));
 }
 
 /// A button or switch without a right-click menu of its own as a mappable
@@ -1177,6 +1233,7 @@ impl LavmfxApp {
             {
                 self.edit_dock(super::dock::open_signal_editor);
             }
+            any_layer_checkbox(ui);
         });
         if add_kind == Some(1) {
             let on = self
@@ -1661,20 +1718,39 @@ impl LavmfxApp {
 impl LavmfxApp {
     /// Before the panels: the signals and links widgets show.
     pub(super) fn publish_signals(&mut self, ctx: &egui::Context) {
+        let sel = self.control_selection();
         let c = &mut self.link_params;
-        let changed = c.links.list != self.comp.signal_links;
-        let old = !c.links.list.is_empty() && c.at.is_none_or(|t| t.elapsed().as_secs_f32() > 1.0);
-        if changed || old {
+        let mut dirty = c.links.list != self.comp.signal_links;
+        if !self.comp.signal_links.is_empty() && c.checked.is_none_or(|t| t.elapsed().as_secs_f32() > 0.25) {
+            c.checked = Some(Instant::now());
+            let shape = lavmfx_core::control::shape_key(&self.comp);
+            if shape != c.shape {
+                c.shape = shape;
+                c.cache.clear();
+                dirty = true;
+            }
+        }
+        if c.links.layer != sel.layer {
+            c.cache.retain(|a, _| !a.starts_with("/composition/selectedlayer/"));
+            dirty = true;
+        }
+        if dirty {
             let list = self.comp.signal_links.clone();
-            let sel = lavmfx_core::control::Selection::default();
             let mut params = HashMap::new();
             for l in &list {
-                if let Some(id) = lavmfx_core::control::param_id(&mut self.comp, &sel, &l.address) {
+                let id = *c
+                    .cache
+                    .entry(l.address.clone())
+                    .or_insert_with(|| lavmfx_core::control::param_id(&mut self.comp, &sel, &l.address));
+                if let Some(id) = id {
                     params.insert(id, l.address.clone());
                 }
             }
-            c.links = Arc::new(Links { list, params });
-            c.at = Some(Instant::now());
+            c.links = Arc::new(Links {
+                list,
+                params,
+                layer: sel.layer,
+            });
         }
         publish(ctx, &self.comp.signals, c.links.clone());
         super::fft_ui::publish(ctx, self.comp.fft_tracks.clone().unwrap_or_default());
@@ -1734,6 +1810,7 @@ impl LavmfxApp {
             self.status = "This control has no address, so a signal can't drive it".into();
             return;
         };
+        let address = self.link_address(ctx, address);
         let sel = self.control_selection();
         let name = self.comp.signals.name_of(d.0).unwrap_or_else(|| "signal".into());
         self.status = match lavmfx_core::signal::api::connect(&mut self.comp, &sel, &address, d.0) {
@@ -1759,6 +1836,22 @@ impl LavmfxApp {
         self.status = format!("{name} drives the colour: edit its steps in the Signal Editor");
     }
 
+    /// Where a new link to `address` goes: with "Link to the selected layer"
+    /// on, a layer's button, switch or list becomes its
+    /// `/composition/selectedlayer/…` form. A slider stays: a signal it
+    /// follows is bound inside that layer's parameter.
+    fn link_address(&mut self, ctx: &egui::Context, address: String) -> String {
+        if !any_layer(ctx) {
+            return address;
+        }
+        let Some(any) = lavmfx_core::control::on_selected_layer(&address) else {
+            return address;
+        };
+        let sel = self.control_selection();
+        let slider = lavmfx_core::control::with_range(&mut self.comp, &sel, &any, |_| ((), false)).is_some();
+        if slider { address } else { any }
+    }
+
     /// After the panels: the link edits widgets asked for.
     pub(super) fn signal_link_edits(&mut self, ctx: &egui::Context) {
         let Some(LinkEdits(edits)) = ctx.data_mut(|d| d.remove_temp::<LinkEdits>(link_edits_id())) else {
@@ -1768,6 +1861,8 @@ impl LavmfxApp {
         for e in edits {
             match e {
                 LinkEdit::Link(signal, address, mode) => {
+                    let address = self.link_address(ctx, address);
+                    let mode = links::suited_mode(&self.comp.signals, signal, mode);
                     if links::link(&mut self.comp.signal_links, signal, &address, mode) {
                         let name = self.comp.signals.name_of(signal).unwrap_or_else(|| "signal".into());
                         self.status = format!("{name} → {address}");
@@ -3692,5 +3787,117 @@ mod tests {
         assert_eq!(inputs_hover(&p).as_deref(), Some("2 signal inputs (Last Changed)"));
         p.inputs.as_mut().unwrap().bindings[0].enabled = false;
         assert_eq!(inputs_hover(&p).as_deref(), Some("1 signal input (Last Changed)"));
+    }
+}
+
+/// A right-click menu on `r` that works on lists too: a combo box or menu
+/// button keeps its own popup under the id `Response::context_menu` would
+/// use, so that menu opened but its items never took a click.
+fn right_click_menu(r: &egui::Response, add: impl FnOnce(&mut egui::Ui)) {
+    egui::Popup::context_menu(r)
+        .id(r.id.with("lavmfx-right-click"))
+        .show(add);
+}
+
+#[cfg(test)]
+mod unlink_menu_tests {
+    use super::*;
+    use std::cell::Cell;
+
+    #[test]
+    fn selected_layer_links_show_on_the_selected_layer() {
+        let ctx = egui::Context::default();
+        let links = Links {
+            list: vec![SignalLink {
+                signal: 7,
+                address: "/composition/selectedlayer/autopilot/next".into(),
+                mode: LinkMode::Press,
+            }],
+            params: HashMap::new(),
+            layer: Some(1),
+        };
+        ctx.data_mut(|d| d.insert_temp(link_registry_id(), LinkRegistry(Arc::new(links))));
+        let on = |a: &str| links_to(&ctx, &LearnTarget::Address(a.into()));
+        let mine = on("/composition/layers/2/autopilot/next");
+        assert_eq!(mine.len(), 1, "layer 2 is selected");
+        assert_eq!(
+            mine[0].2, "/composition/selectedlayer/autopilot/next",
+            "unlinks that address"
+        );
+        assert!(on("/composition/layers/1/autopilot/next").is_empty());
+        assert!(on("/composition/layers/2/autopilot/random").is_empty());
+    }
+
+    /// Draw a list (combo box) or a button linked to "/x", with its unlink
+    /// menu; where its "Unlink …" item is, and the edits asked for.
+    fn frame(ctx: &egui::Context, list: bool, events: Vec<egui::Event>, at: &Cell<egui::Rect>) -> Vec<LinkEdit> {
+        let links = Links {
+            list: vec![SignalLink {
+                signal: 7,
+                address: "/x".into(),
+                mode: LinkMode::Follow,
+            }],
+            params: HashMap::new(),
+            layer: None,
+        };
+        ctx.data_mut(|d| d.insert_temp(link_registry_id(), LinkRegistry(Arc::new(links))));
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(600.0, 400.0))),
+            events,
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input, |ui| {
+            let r = if list {
+                egui::ComboBox::from_id_salt("list")
+                    .selected_text("Layer 3")
+                    .show_ui(ui, |ui| {
+                        let _ = ui.selectable_label(false, "Mask");
+                    })
+                    .response
+            } else {
+                ui.button("Press")
+            };
+            at.set(r.rect);
+            link_menu(ui, &r, &LearnTarget::Address("/x".into()));
+        });
+        out.textures_delta.clear();
+        ctx.data_mut(|d| d.remove_temp::<LinkEdits>(link_edits_id()))
+            .map(|e| e.0)
+            .unwrap_or_default()
+    }
+
+    fn click(at: egui::Pos2, button: egui::PointerButton) -> [Vec<egui::Event>; 3] {
+        let ev = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button,
+            pressed,
+            modifiers: Default::default(),
+        };
+        [vec![egui::Event::PointerMoved(at)], vec![ev(true)], vec![ev(false)]]
+    }
+
+    /// Right-click the control, then click the menu's item.
+    fn unlink(list: bool) -> bool {
+        let ctx = egui::Context::default();
+        let at = Cell::new(egui::Rect::NOTHING);
+        frame(&ctx, list, vec![], &at);
+        for e in click(at.get().center(), egui::PointerButton::Secondary) {
+            frame(&ctx, list, e, &at);
+        }
+        // The menu opens at the pointer; its only item is just below it.
+        let item = at.get().center() + vec2(20.0, 12.0);
+        let mut edits = Vec::new();
+        for e in click(item, egui::PointerButton::Primary) {
+            edits.extend(frame(&ctx, list, e, &at));
+        }
+        edits
+            .iter()
+            .any(|e| matches!(e, LinkEdit::Unlink(a, Some(7)) if a == "/x"))
+    }
+
+    #[test]
+    fn linked_lists_and_buttons_unlink_by_right_click() {
+        assert!(unlink(false), "a button");
+        assert!(unlink(true), "a list");
     }
 }

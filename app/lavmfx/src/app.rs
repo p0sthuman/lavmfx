@@ -580,8 +580,10 @@ impl LavmfxApp {
             fft_panel_shown: false,
             layer_rows: Vec::new(),
         };
-        if let Some(l) = dock::load_current() {
-            app.apply_layout(l);
+        match dock::load_current() {
+            Some(l) => app.apply_layout(l),
+            // No saved layout: the default one's composition monitor.
+            None => app.apply_preset("Default"),
         }
         app.layout_saved = dock::to_json(&app.dock, app.view);
         if show_output && !app.outputs.is_on() {
@@ -666,7 +668,7 @@ impl LavmfxApp {
                     // XDG_CONFIG_HOME: the setup is saved.
                     // Debug: `LAVMFX_SCREENSHOT_POINTER=1` turns on Output › Show Mouse
                     // Pointer with the output windows embedded (in the screenshot);
-                    // with `LAVMFX_SCREENSHOT_WHEEL=x,y` over the Composition Monitor.
+                    // with `LAVMFX_SCREENSHOT_WHEEL=x,y` over the composition monitor (a preview monitor set to Composition).
                     if std::env::var_os("LAVMFX_SCREENSHOT_POINTER").is_some() {
                         cc.egui_ctx.set_embed_viewports(true);
                         app.outputs.show_pointer = true;
@@ -760,10 +762,16 @@ impl LavmfxApp {
                             app.comp.view_state.folds.extend([open.clone()]);
                             widgets::load_folds(&cc.egui_ctx, &[open].into());
                         }
-                        // `=previews`: a second preview monitor showing layer 1.
-                        Ok("previews") => {
+                        // `=previews`: a second preview monitor showing layer 1;
+                        // `=previews-selected`: the selected layer (layer 2 selected).
+                        Ok(v @ ("previews" | "previews-selected")) => {
                             dock::open_new_preview(&mut app.dock);
-                            app.view.preview_sources[1] = dock::PreviewSource::Layer(0);
+                            app.view.preview_sources[1] = if v == "previews" {
+                                dock::PreviewSource::Layer(0)
+                            } else {
+                                app.selected_layer = Some(1.min(app.comp.layers.len().saturating_sub(1)));
+                                dock::PreviewSource::SelectedLayer
+                            };
                         }
                         // `=control-in` / `=control-mappings` / `=control-addresses`: the
                         // Control Monitor in that view (addresses filtered to "opacity").
@@ -2991,7 +2999,8 @@ impl LavmfxApp {
 
     /// A built-in layout, with the view switches and colours it comes with.
     fn apply_preset(&mut self, name: &str) {
-        self.dock = dock::preset(name);
+        let comp_monitor;
+        (self.dock, comp_monitor) = dock::preset_and_monitor(name);
         let (view, theme) = dock::preset_extras(name);
         if let Some(v) = view {
             self.view.set_switches(&v);
@@ -3002,6 +3011,9 @@ impl LavmfxApp {
                     self.view.preview_sources[i] = v.preview_sources[i];
                 }
             }
+        }
+        if let Some(m) = comp_monitor {
+            self.view.preview_sources[m] = dock::PreviewSource::Composition;
         }
         if let Some(t) = theme.and_then(|n| themes::builtin().into_iter().find(|t| t.name == n)) {
             self.set_look(&t.look);
@@ -3023,6 +3035,11 @@ impl LavmfxApp {
             self.set_look(look);
         }
         dock::add_preview(&mut self.dock);
+        // Layouts saved with the Composition Monitor: a preview monitor on
+        // the composition in its place.
+        if let Some(m) = dock::fold_monitor(&mut self.dock) {
+            self.view.preview_sources[m] = dock::PreviewSource::Composition;
+        }
         dock::add_group_tab(&mut self.dock);
         dock::add_effects_tab(&mut self.dock);
         dock::add_sources_tab(&mut self.dock);
@@ -5545,7 +5562,7 @@ impl LavmfxApp {
         }
         srt.item(ui, "Autopilot", |ui| {
             section(ui, "Autopilot", |ui| {
-                widgets::autopilot_buttons(ui, layer, ids);
+                widgets::autopilot_buttons(ui, li, layer, ids);
                 ui.label(
                     RichText::new("Moves on when a clip has played its Loops (Clip panel › Autopilot).")
                         .weak()
@@ -5565,7 +5582,9 @@ impl LavmfxApp {
         }
     }
 
-    fn preview(&mut self, ui: &mut egui::Ui) {
+    /// The composition as the outputs get it (a preview monitor set to
+    /// Composition).
+    pub(super) fn composition_view(&mut self, ui: &mut egui::Ui) {
         let (cw, ch) = self.compositor.size();
         let aspect = cw as f32 / ch as f32;
         let w = ui.available_width();
@@ -5987,6 +6006,8 @@ impl LavmfxApp {
         if ctx.egui_wants_keyboard_input() {
             return;
         }
+        // Delete over a control panel being edited: its selected control.
+        self.surface_delete_key(ctx);
         self.clipboard_shortcuts(ctx);
         self.structure_shortcuts(ctx);
         // Arrows, Enter and Alt+Enter move in / play / preview a Media Bin's
@@ -6031,7 +6052,9 @@ impl eframe::App for LavmfxApp {
 
     /// Debug: `LAVMFX_SCREENSHOT_WHEEL="x,y"` keeps the pointer at x,y and scrolls down
     /// (with `LAVMFX_SCREENSHOT`), to check panel scrolling in self-screenshots;
-    /// `LAVMFX_SCREENSHOT_WHEEL_RIGHT` scrolls right instead.
+    /// `LAVMFX_SCREENSHOT_WHEEL_RIGHT` scrolls right instead;
+    /// `LAVMFX_SCREENSHOT_WHEEL_FROM=<seconds>` starts it that late (the pointer
+    /// rests there first, as a hand would).
     fn raw_input_hook(&mut self, _ctx: &egui::Context, raw: &mut egui::RawInput) {
         if std::env::var_os("LAVMFX_SCREENSHOT").is_some() {
             live::probe_keys(self.started, raw);
@@ -6048,6 +6071,13 @@ impl eframe::App for LavmfxApp {
         };
         let pos = egui::pos2(x, y);
         raw.events.push(egui::Event::PointerMoved(pos));
+        let from = std::env::var("LAVMFX_SCREENSHOT_WHEEL_FROM")
+            .ok()
+            .and_then(|v| v.parse::<f64>().ok())
+            .unwrap_or(0.0);
+        if self.started.elapsed().as_secs_f64() < from {
+            return;
+        }
         raw.events.push(egui::Event::MouseWheel {
             unit: egui::MouseWheelUnit::Line,
             delta: if std::env::var_os("LAVMFX_SCREENSHOT_WHEEL_RIGHT").is_some() {
@@ -6086,10 +6116,12 @@ impl eframe::App for LavmfxApp {
             }
         }
         widgets::guard_wheel(&ctx);
+        prof::mark("before display check");
         if self.monitors_polled.is_none_or(|t| t.elapsed().as_secs_f32() > 2.0) {
             self.monitors_polled = Some(Instant::now());
             self.outputs.poll_monitors(frame);
         }
+        prof::mark("display check");
         self.fps.tick();
         let (hovering, dropping) = ctx.input(|i| (i.raw.hovered_files.len(), !i.raw.dropped_files.is_empty()));
         self.drag = if hovering > 0 || dropping {
@@ -6346,7 +6378,9 @@ impl eframe::App for LavmfxApp {
         self.preview_fx_keep = false;
         prof::mark("menu/toolbar/status");
         self.math_request(&ctx);
+        prof::mark("math request");
         self.publish_signals(&ctx);
+        prof::mark("publish signals");
         self.publish_takeover(&ctx);
         self.bin_drops.new_frame();
         self.tick_surfaces(ui.ctx());
