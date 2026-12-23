@@ -53,10 +53,14 @@ sep=$'\x1f'
 export CARGO_ENCODED_RUSTFLAGS="--remap-path-prefix=$(cygpath -w "$HOME")=~"
 CARGO_ENCODED_RUSTFLAGS+="${sep}--remap-path-prefix=$(cygpath -w "$root")=lavmfx"
 CARGO_ENCODED_RUSTFLAGS+="${sep}-Clink-arg=/PDBALTPATH:%_PDB%"
-# Same for the C++ code (Ableton Link's asserts keep __FILE__): cl.exe reads
-# `_CL_`, and /d1trimfile cuts the prefix from __FILE__. Cargo doesn't track
-# this variable, so remove target/windows-msvc after changing it.
-export _CL_="\"/d1trimfile:$(cygpath -w "$HOME")\""
+# Same for the C / C++ code (Ableton Link's asserts and aws-lc keep __FILE__):
+# cl.exe reads `_CL_`, and /d1trimfile cuts the prefix from __FILE__. Some
+# sources arrive by their 8.3 short path (C:\Users\ABCDEF~1\...), so trim that
+# spelling too. Cargo doesn't track this variable, so remove
+# target/windows-msvc after changing it.
+home_long=$(cygpath -w "$HOME")
+home_short=$(cygpath -d "$HOME" 2>/dev/null || echo "$home_long")
+export _CL_="\"/d1trimfile:$home_long\" \"/d1trimfile:$home_short\""
 export MSYS2_ENV_CONV_EXCL='CARGO_ENCODED_RUSTFLAGS;_CL_'
 (cd "$app" && cargo build --release --locked -p lavmfx -p lavmfx-mcp --target $target --target-dir target/windows-msvc)
 
@@ -84,15 +88,22 @@ missing=$(while read -r d; do
     [[ -e "$system32/$d" && ! "${d,,}" =~ ^(msvcp|vcruntime|concrt|vcomp) ]] || echo "$d"
 done <<<"$imports")
 [[ -z "$missing" ]] || fail "DLLs not in the package: $missing"
-# No build-machine paths in the program.
+# No build-machine paths in the programs: the home folder (long and 8.3 short
+# spelling), the checkout, and any other path into a user folder.
 # (Not `grep -iF`: Git Bash's grep can abort on it, which would pass the check.)
-"$PYTHON" - "$(cygpath -w "$out/lavmfx.exe")" "$(cygpath -w "$HOME")" "$(cygpath -w "$root")" <<'EOF' ||
-import sys
-data = open(sys.argv[1], "rb").read().lower().replace(b"\\", b"/")
-found = [p for p in sys.argv[2:]
-         for enc in ("utf-8", "utf-16-le")
-         if p.replace("\\", "/").lower().encode(enc) in data]
-sys.exit(f"lavmfx.exe contains build paths: {sorted(set(found))}" if found else 0)
+"$PYTHON" - "$home_long" "$home_short" "$(cygpath -w "$root")" -- \
+    "$(cygpath -w "$out/lavmfx.exe")" "$(cygpath -w "$out/lavmfx-mcp.exe")" <<'EOF' ||
+import re, sys
+args = sys.argv[1:]
+paths, exes = args[:args.index("--")], args[args.index("--") + 1:]
+bad = set()
+for exe in exes:
+    raw = open(exe, "rb").read()
+    for text in (raw.decode("latin-1"), raw.decode("utf-16-le", "replace"), raw[1:].decode("utf-16-le", "replace")):
+        text = text.lower().replace("\\", "/")
+        bad |= {f"{exe}: {p}" for p in paths if p.replace("\\", "/").lower() in text}
+        bad |= {f"{exe}: {m}" for m in re.findall(r"[a-z]:/users/[^/\x00]{1,40}/", text)}
+sys.exit("build paths in the programs:\n  " + "\n  ".join(sorted(bad)) if bad else 0)
 EOF
     fail "build-path check failed"
 
