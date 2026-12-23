@@ -117,6 +117,45 @@ impl Composition {
         }
     }
 
+    /// The block group `gi` steps over to move one up (`up`) or down: the
+    /// group or the single layer right beside it, as (bottom, top) layer
+    /// indices. `None` at the top or bottom of the grid.
+    pub fn group_step(&self, gi: usize, up: bool) -> Option<(usize, usize)> {
+        let (lo, top) = self.group_span(gi)?;
+        let next = if up { top.checked_add(1)? } else { lo.checked_sub(1)? };
+        let layer = self.layers.get(next)?;
+        match layer.group {
+            Some(_) => self.group_span(self.group_of(next)?),
+            None => Some((next, next)),
+        }
+    }
+
+    /// The layer moves (`Vec` remove + insert, in order) that take group
+    /// `gi` one step up or down: the block beside it ([`Self::group_step`])
+    /// goes to its other side, keeping its own order. Empty: no step.
+    pub fn group_move(&self, gi: usize, up: bool) -> Vec<(usize, usize)> {
+        let (Some((lo, top)), Some((blo, btop))) = (self.group_span(gi), self.group_step(gi, up)) else {
+            return Vec::new();
+        };
+        let n = btop - blo + 1;
+        if up {
+            // The block above goes under the group.
+            (0..n).map(|k| (blo + k, lo + k)).collect()
+        } else {
+            // The block below goes over it, its bottom layer first.
+            vec![(blo, top); n]
+        }
+    }
+
+    /// The groups in the grid's order, top first (as the grid shows them).
+    pub fn groups_top_first(&self) -> Vec<usize> {
+        let mut g: Vec<(usize, usize)> = (0..self.layergroups.len())
+            .filter_map(|gi| Some((gi, self.group_span(gi)?.1)))
+            .collect();
+        g.sort_by_key(|&(_, top)| std::cmp::Reverse(top));
+        g.into_iter().map(|(gi, _)| gi).collect()
+    }
+
     /// Drop groups without layers and memberships of groups that don't exist.
     pub fn prune_groups(&mut self) {
         let used: Vec<Id> = self.layers.iter().filter_map(|l| l.group).collect();
@@ -133,6 +172,57 @@ impl Composition {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn group_steps_and_order() {
+        let mut c = Composition::new("t", 5, 1);
+        let a = c.new_group(&[0, 1], "A");
+        let b = c.new_group(&[3, 4], "B");
+        // A steps up over layer 2 (no group), B down over it too.
+        assert_eq!(c.group_step(a, true), Some((2, 2)));
+        assert_eq!(c.group_step(a, false), None, "at the bottom");
+        assert_eq!(c.group_step(b, true), None, "at the top");
+        assert_eq!(c.group_step(b, false), Some((2, 2)));
+        assert_eq!(c.groups_top_first(), [b, a]);
+        c.layers[2].group = c.layers[3].group;
+        assert_eq!(c.group_step(a, true), Some((2, 4)), "a whole group in one step");
+    }
+
+    #[test]
+    fn group_moves_keep_blocks_whole() {
+        // Layers named by their start place: A = 0, 1; B = 2, 3; layer 4 free.
+        let mut c = Composition::new("t", 5, 1);
+        for (i, l) in c.layers.iter_mut().enumerate() {
+            l.name.value = i.to_string();
+        }
+        let a = c.new_group(&[0, 1], "A");
+        let b = c.new_group(&[2, 3], "B");
+        let names = |c: &Composition| {
+            c.layers
+                .iter()
+                .map(|l| l.name.value.clone())
+                .collect::<Vec<_>>()
+                .join("")
+        };
+        let run = |c: &mut Composition, g, up| {
+            for (from, to) in c.group_move(g, up) {
+                assert!(c.move_layer(from, to));
+            }
+        };
+        run(&mut c, a, true);
+        assert_eq!(names(&c), "23014", "A over B, each in its order");
+        assert_eq!(c.group_span(a), Some((2, 3)));
+        run(&mut c, a, true);
+        assert_eq!(names(&c), "23401", "A over the free layer");
+        assert!(c.group_move(a, true).is_empty(), "at the top");
+        run(&mut c, b, false);
+        assert!(c.group_move(b, false).is_empty(), "at the bottom");
+        run(&mut c, a, false);
+        assert_eq!(names(&c), "23014");
+        run(&mut c, a, false);
+        assert_eq!(names(&c), "01234", "back where it began");
+        assert_eq!((c.group_span(a), c.group_span(b)), (Some((0, 1)), Some((2, 3))));
+    }
 
     #[test]
     fn group_lifecycle() {

@@ -45,6 +45,9 @@ pub(super) enum GridAction {
     DeleteGroupAndLayers(usize),
     /// Move layer `.0` to index `.1` (drag in a Group panel's list).
     MoveLayer(usize, usize),
+    /// Move this group's block of layers one up (true) or down in the grid,
+    /// past the group or layer beside it.
+    MoveGroup(usize, bool),
     /// Open the rename dialog.
     Rename(RenameTarget),
     /// Set this layer's autopilot (`None`: off).
@@ -327,6 +330,11 @@ impl LavmfxApp {
                 self.status = format!("Removed {name} and its {} layers", members.len());
             }
             GridAction::MoveLayer(from, to) => self.move_layer(from, to),
+            GridAction::MoveGroup(gi, up) => {
+                for (from, to) in self.comp.group_move(gi, up) {
+                    self.move_layer(from, to);
+                }
+            }
             GridAction::Rename(t) => {
                 let name = match t {
                     RenameTarget::Layer(l) => self.comp.layers.get(l).map(|x| x.name.value.clone()),
@@ -366,6 +374,9 @@ impl LavmfxApp {
             },
             C::AddLayer { group, layer: Some(l) } if group < groups && l < layers => GridAction::AddToGroup(l, group),
             C::Leave(l) if self.comp.group_of(l).is_some() => GridAction::Ungroup(l),
+            C::MoveGroup { group, up } if group < groups && self.comp.group_step(group, up).is_some() => {
+                GridAction::MoveGroup(group, up)
+            }
             C::Move { layer, up } => match self.comp.step_index(layer, up) {
                 Some(to) => GridAction::MoveLayer(layer, to),
                 None => return,

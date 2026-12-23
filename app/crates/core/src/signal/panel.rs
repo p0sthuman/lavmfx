@@ -15,8 +15,9 @@
 //! least one frame, so a fast tap is never lost and no press is an edit.
 //!
 //! In a multi select one toggle at most is on: the one that turns on, from
-//! wherever, turns the others off. It can stand for the layers: then the lit
-//! toggle is the selected layer ([`super::Signals::sync_layers`]).
+//! wherever, turns the others off. It can stand for the layers or the layer
+//! groups: then the lit toggle is the selected one and the toggles carry
+//! their names ([`super::Signals::sync_layers`], [`super::Signals::sync_groups`]).
 //!
 //! A control can carry a formula ([`super::expr`]): `$VAL` is its hand-set
 //! value (0..1) and other signals are read by name; the signal is then the
@@ -136,7 +137,17 @@ pub enum Body {
         /// `exclusive`.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         layers: bool,
+        /// Toggle n is layer group n, as `layers` (never both).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        groups: bool,
     },
+}
+
+/// What a multi select's toggles can stand for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stands {
+    Layers,
+    Groups,
 }
 
 /// Which way a slider moves.
@@ -221,6 +232,7 @@ impl Body {
                 exclusive: kind == Kind::Select,
                 labels: Vec::new(),
                 layers: false,
+                groups: false,
             },
         }
     }
@@ -366,7 +378,8 @@ pub struct Control {
     /// on since (runtime; empty: not looked yet).
     #[serde(default, rename = "rt_seen", skip_serializing_if = "skip_runtime")]
     pub(super) seen: Vec<bool>,
-    /// The layers' names, for toggles that stand for layers (runtime).
+    /// The layers' or groups' names, for toggles that stand for them
+    /// (runtime).
     #[serde(skip)]
     pub(super) layer_names: Vec<String>,
     #[serde(skip)]
@@ -464,11 +477,11 @@ impl Control {
     /// Toggle `k` of a group is pressed: it flips, but the selected layer
     /// stays selected.
     pub fn press(&mut self, k: usize) {
-        let Body::Toggles { toggles, layers, .. } = &self.body else {
+        let Body::Toggles { toggles, .. } = &self.body else {
             return;
         };
         if let Some(on) = toggles.get(k).map(|t| t.value) {
-            self.put(k, !on || *layers);
+            self.put(k, !on || self.stands().is_some());
         }
     }
 
@@ -481,21 +494,16 @@ impl Control {
     }
 
     /// A multi select with several on (turned on over OSC, MIDI, a cue…):
-    /// the newest stays on. Layer toggles are [`super::Signals::sync_layers`]' business.
+    /// the newest stays on. Layer and group toggles are
+    /// [`super::Signals::sync_layers`]' business.
     fn settle(&mut self) {
         let new = self.turned_on();
-        let Body::Toggles {
-            toggles,
-            exclusive,
-            layers,
-            ..
-        } = &self.body
-        else {
-            return;
-        };
-        if *layers {
+        if self.stands().is_some() {
             return;
         }
+        let Body::Toggles { toggles, exclusive, .. } = &self.body else {
+            return;
+        };
         if *exclusive
             && toggles.iter().filter(|t| t.value).count() > 1
             && let Some(k) = new.or_else(|| toggles.iter().position(|t| t.value))
@@ -515,17 +523,33 @@ impl Control {
 
     /// Its toggles stand for the layers.
     pub fn is_layers(&self) -> bool {
-        matches!(&self.body, Body::Toggles { layers: true, .. })
+        self.stands() == Some(Stands::Layers)
     }
 
-    /// The layer a layer toggle picked since the last frame.
-    pub(super) fn picked_layer(&self) -> Option<usize> {
-        self.is_layers().then(|| self.turned_on()).flatten()
+    /// Its toggles stand for the layer groups.
+    pub fn is_groups(&self) -> bool {
+        self.stands() == Some(Stands::Groups)
     }
 
-    /// Light the toggle of `selected`, and take the layers' names.
-    pub(super) fn show_layer(&mut self, selected: Option<usize>, names: &[&str]) {
-        if !self.is_layers() {
+    /// What its toggles stand for, if anything.
+    pub fn stands(&self) -> Option<Stands> {
+        match &self.body {
+            Body::Toggles { layers: true, .. } => Some(Stands::Layers),
+            Body::Toggles { groups: true, .. } => Some(Stands::Groups),
+            _ => None,
+        }
+    }
+
+    /// The layer (or group) a toggle standing for `what` picked since the
+    /// last frame.
+    pub(super) fn picked(&self, what: Stands) -> Option<usize> {
+        (self.stands() == Some(what)).then(|| self.turned_on()).flatten()
+    }
+
+    /// Light the toggle of `selected`, and take the names (of what the
+    /// toggles stand for, when that is `what`).
+    pub(super) fn show(&mut self, what: Stands, selected: Option<usize>, names: &[&str]) {
+        if self.stands() != Some(what) {
             return;
         }
         if let Body::Toggles { toggles, .. } = &mut self.body {
@@ -542,10 +566,10 @@ impl Control {
     /// What is written on toggle `k` of a group. `None`: it stands for a
     /// layer there isn't.
     pub fn label(&self, k: usize) -> Option<String> {
-        let Body::Toggles { labels, layers, .. } = &self.body else {
+        let Body::Toggles { labels, .. } = &self.body else {
             return None;
         };
-        if *layers {
+        if self.stands().is_some() {
             return self.layer_names.get(k).cloned();
         }
         let own = labels.get(k).filter(|l| !l.trim().is_empty());
@@ -571,20 +595,51 @@ impl Control {
 
     /// Have the toggles stand for the layers, or not any more.
     pub fn set_layers(&mut self, on: bool) {
-        if let Body::Toggles { layers, exclusive, .. } = &mut self.body {
-            *layers = on;
-            *exclusive |= on;
-            // What is lit now was no pick of a layer.
+        self.set_stands(
+            on.then_some(Stands::Layers)
+                .or(self.stands().filter(|s| *s != Stands::Layers)),
+        );
+    }
+
+    /// Have the toggles stand for the layer groups, or not any more.
+    pub fn set_groups(&mut self, on: bool) {
+        self.set_stands(
+            on.then_some(Stands::Groups)
+                .or(self.stands().filter(|s| *s != Stands::Groups)),
+        );
+    }
+
+    /// What the toggles stand for (`None`: just themselves).
+    pub fn set_stands(&mut self, what: Option<Stands>) {
+        if let Body::Toggles {
+            layers,
+            groups,
+            exclusive,
+            ..
+        } = &mut self.body
+        {
+            *layers = what == Some(Stands::Layers);
+            *groups = what == Some(Stands::Groups);
+            *exclusive |= what.is_some();
+            // What is lit now was no pick of a layer or group.
             self.seen.clear();
+            self.layer_names.clear();
         }
     }
 
-    /// One toggle at most on, or each on its own (layers are always the
-    /// first).
+    /// One toggle at most on, or each on its own (layers and groups are
+    /// always the first).
     pub fn set_exclusive(&mut self, on: bool) {
-        if let Body::Toggles { layers, exclusive, .. } = &mut self.body {
+        if let Body::Toggles {
+            layers,
+            groups,
+            exclusive,
+            ..
+        } = &mut self.body
+        {
             *exclusive = on;
             *layers &= on;
+            *groups &= on;
             self.settle();
         }
     }
@@ -1135,6 +1190,41 @@ mod tests {
         let mut back: Composition = serde_json::from_str(&text).unwrap();
         back.signals.step(&SignalCtx::default());
         assert_eq!(on(&back, t), [0]);
+    }
+
+    #[test]
+    fn toggles_show_and_pick_the_group() {
+        let (mut c, p) = comp();
+        let s = add(&mut c, p, Kind::Select);
+        let ctl = c.signals.control_mut(s).unwrap();
+        ctl.set_groups(true);
+        assert!(ctl.is_groups() && !ctl.is_layers());
+        let names = ["BG", "FG"];
+        // Layer toggles don't follow the groups, nor group toggles the layers.
+        assert_eq!(c.signals.sync_layers(Some(0), &["L1", "L2", "L3"]), None);
+        assert_eq!(c.signals.sync_groups(Some(1), &names), None);
+        c.signals.step(&SignalCtx::default());
+        assert_eq!(on(&c, s), [1]);
+        let ctl = c.signals.control_mut(s).unwrap();
+        assert_eq!(
+            (ctl.label(0).as_deref(), ctl.label(2)),
+            (Some("BG"), None),
+            "the groups' names"
+        );
+        // Pressed: that group.
+        turn(&mut c, "/composition/signals/panel1/select1/toggles/1", true);
+        assert_eq!(c.signals.sync_groups(Some(1), &names), Some(0));
+        // A third group with a new name: its toggle takes it.
+        assert_eq!(c.signals.sync_groups(Some(0), &["BG", "FG", "FX"]), None);
+        assert_eq!(c.signals.control(s).unwrap().1.label(2).as_deref(), Some("FX"));
+        // Layers and groups are one or the other.
+        let ctl = c.signals.control_mut(s).unwrap();
+        ctl.set_layers(true);
+        assert!(ctl.is_layers() && !ctl.is_groups());
+        ctl.set_groups(false);
+        assert!(ctl.is_layers(), "switching groups off leaves layers alone");
+        ctl.set_exclusive(false);
+        assert_eq!(ctl.stands(), None, "several on: stands for nothing");
     }
 
     #[test]

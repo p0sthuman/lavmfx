@@ -277,6 +277,13 @@ fn frame_id() -> egui::Id {
 /// dragged signal can be dropped on it. Linked ones get their line here.
 pub fn learn_target(ui: &egui::Ui, rect: egui::Rect, t: LearnTarget) {
     super::signals_ui::link_mark(ui, rect, &t);
+    learn_area(ui, rect, t);
+}
+
+/// More room for a control already registered with [`learn_target`] (its
+/// name beside it): learn mode and signal drops take it too, without a
+/// second link mark.
+pub fn learn_area(ui: &egui::Ui, rect: egui::Rect, t: LearnTarget) {
     // Ask egui before taking its memory lock (it needs the same lock).
     let ctx = ui.ctx();
     if !ctx.data(|d| d.get_temp::<LearnFrame>(frame_id()).is_some_and(|f| f.active)) || !ui.is_rect_visible(rect) {

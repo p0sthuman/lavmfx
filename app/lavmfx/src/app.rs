@@ -746,8 +746,9 @@ impl LavmfxApp {
                         }
                         Ok("layer") => dock::focus_tab(&mut app.dock, dock::Tab::Layer),
                         // `=panels`: the Layer, Group, Composition and Clip panels as four tall
-                        // columns, with layers 1 and 2 grouped; `=panels-fx`: Effects on top in the Layer panel.
-                        Ok(v @ ("panels" | "panels-fx")) => {
+                        // columns, with layers 1 and 2 grouped; `=panels-fx`: Effects on top in the Layer panel;
+                        // `=panels-groups`: layers 3 and 4 a second group.
+                        Ok(v @ ("panels" | "panels-fx" | "panels-groups")) => {
                             if v == "panels-fx" {
                                 let order = ["Effects", "Dashboard", "Layer", "Audio"];
                                 let order = order.map(str::to_owned).to_vec();
@@ -755,6 +756,9 @@ impl LavmfxApp {
                                 app.restore_view = true;
                             }
                             app.selected_group = Some(app.comp.new_group(&[0, 1], "Group 1"));
+                            if v == "panels-groups" && app.comp.layers.len() >= 4 {
+                                app.comp.new_group(&[2, 3], "Foreground");
+                            }
                             app.dock = dock::columns(&[
                                 dock::Tab::Layer,
                                 dock::Tab::Group,
@@ -5058,8 +5062,10 @@ impl LavmfxApp {
                     ui,
                     "Columns",
                     &cells,
-                    "Click: launch it. Drop a signal here, or map a fader (shortcut learn), to sweep over the columns",
+                    "Click: launch it. Map a pad to a cell to launch that column; drop a signal on the row, or map \
+                     a fader to its name, to sweep over the columns",
                     LearnTarget::Address("/composition/column".into()),
+                    |i| Some(LearnTarget::Address(format!("/composition/columns/{}/connect", i + 1))),
                 );
             })
         });
@@ -5091,6 +5097,8 @@ impl LavmfxApp {
                 })
             });
         }
+        let mut groups_act = GroupsAct::None;
+        srt.item(ui, "Groups", |ui| groups_act = self.comp_groups_section(ui));
         srt.item(ui, "Effects", |ui| {
             effects_ui::effects_section(ui, &mut self.comp, FxTarget::Composition)
         });
@@ -5098,6 +5106,160 @@ impl LavmfxApp {
         if let Some(ci) = launch {
             self.launch_column(ci);
         }
+        match groups_act {
+            GroupsAct::None => {}
+            GroupsAct::Send(a) => {
+                self.control(&a, lavmfx_core::control::Value::Trigger);
+            }
+            GroupsAct::Drag(from, to) => self.drag_group(from, to),
+            GroupsAct::Open(g) => {
+                self.selected_group = Some(g);
+                self.focus_tab = Some(dock::Tab::Group);
+            }
+        }
+    }
+
+    /// Group `from` dragged onto group `to`'s row: it steps up or down
+    /// until it stands where `to` stood, the grid following each step.
+    fn drag_group(&mut self, from: usize, to: usize) {
+        let place = |c: &lavmfx_core::Composition, g| c.groups_top_first().iter().position(|&x| x == g);
+        let (Some(a), Some(b)) = (place(&self.comp, from), place(&self.comp, to)) else {
+            return;
+        };
+        // Top first: a smaller place is higher in the grid.
+        let up = b < a;
+        for _ in 0..self.comp.layers.len() {
+            if place(&self.comp, from) == Some(b) || self.comp.group_step(from, up).is_none() {
+                break;
+            }
+            self.apply_grid(structure::GridAction::MoveGroup(from, up));
+        }
+    }
+
+    /// The Composition panel's Groups section: the layer groups top first,
+    /// as in the grid. Click: select one; double-click: its Group panel;
+    /// drag the grip, or ▲ ▼, to move a group (its layers) in the grid.
+    fn comp_groups_section(&mut self, ui: &mut egui::Ui) -> GroupsAct {
+        /// A group row being dragged (its group index).
+        #[derive(Clone, Copy)]
+        struct GroupDrag(usize);
+        let mut act = GroupsAct::None;
+        let sec = widgets::section_header(ui, "Groups", "Groups", true, false);
+        let sel = self.selected_group.filter(|&g| g < self.comp.layergroups.len());
+        {
+            let mut right = widgets::band_right(ui, sec.header, 120.0);
+            let mut button = |ui: &mut egui::Ui, text: &str, address: &str, enabled: bool, hover: &str| {
+                let r = ui.add_enabled(enabled, egui::Button::new(text)).on_hover_text(hover);
+                if r.clicked() {
+                    act = GroupsAct::Send(address.to_owned());
+                }
+                signals_ui::button_target(ui, &r, LearnTarget::Address(address.to_owned()));
+            };
+            button(
+                &mut right,
+                "+",
+                "/composition/newgroup",
+                true,
+                "A new group: with the selected layer when it's in no group, else with a new empty layer",
+            );
+            button(
+                &mut right,
+                "−",
+                "/composition/selectedgroup/ungroup",
+                sel.is_some(),
+                "Ungroup the selected group (its layers stay)",
+            );
+            let step = |up| sel.and_then(|g| self.comp.group_step(g, up)).is_some();
+            button(
+                &mut right,
+                "▼",
+                "/composition/selectedgroup/movedown",
+                step(false),
+                "Move the selected group down in the grid, past the group or layer below it",
+            );
+            button(
+                &mut right,
+                "▲",
+                "/composition/selectedgroup/moveup",
+                step(true),
+                "Move the selected group up in the grid, past the group or layer above it",
+            );
+        }
+        if !sec.open {
+            return act;
+        }
+        ui.add_space(2.0);
+        let order = self.comp.groups_top_first();
+        if order.is_empty() {
+            ui.label(RichText::new("No groups: + makes one").weak());
+        }
+        let pal = theme::pal(ui);
+        let dragging = egui::DragAndDrop::payload::<GroupDrag>(ui.ctx()).map(|d| d.0);
+        for (place, &g) in order.iter().enumerate() {
+            let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), theme::ROW_H), egui::Sense::hover());
+            let grip = egui::Rect::from_min_size(row.min, vec2(16.0, row.height()));
+            let handle = ui.interact(
+                grip,
+                egui::Id::unique(("comp-group-grip", self.comp.layergroups[g].id)),
+                egui::Sense::drag(),
+            );
+            handle.dnd_set_drag_payload(GroupDrag(g));
+            let lit = handle.hovered() || handle.dragged();
+            widgets::drag_grip(
+                ui.painter(),
+                grip.center(),
+                if lit { pal.text_strong } else { pal.text_weak },
+            );
+            if handle.dragged() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+            } else {
+                handle
+                    .on_hover_cursor(egui::CursorIcon::Grab)
+                    .on_hover_text("Drag: move the group up or down in the grid, with its layers");
+            }
+            let rest = row.with_min_x(grip.right() + 2.0);
+            let own = self.comp.layergroups[g].name.value.trim();
+            let name = if own.is_empty() {
+                format!("Group {}", g + 1)
+            } else {
+                own.to_owned()
+            };
+            // Its layers in the grid at the right, small and dim.
+            let span = match self.comp.group_span(g) {
+                Some((lo, top)) if lo == top => format!("L{}", lo + 1),
+                Some((lo, top)) => format!("L{}–L{}", lo + 1, top + 1),
+                None => String::new(),
+            };
+            let address = format!("/composition/layergroups/{}/select", g + 1);
+            let button = egui::Button::selectable(sel == Some(g), name.as_str());
+            let right = RichText::new(span.as_str()).small().color(pal.text_weak);
+            let r = ui.put(rest, button.truncate().right_text(right)).on_hover_text(format!(
+                "{name} (group {}, layers {span})\nClick: select it. Double-click: its Group panel",
+                g + 1
+            ));
+            if r.double_clicked() {
+                act = GroupsAct::Open(g);
+            } else if r.clicked() {
+                act = GroupsAct::Send(address.clone());
+            }
+            signals_ui::button_target(ui, &r, LearnTarget::Address(address));
+            // A dragged row over this one: a line where it lands.
+            if let Some(from) = dragging.filter(|&f| f != g)
+                && ui.ctx().pointer_hover_pos().is_some_and(|p| row.contains(p))
+            {
+                let from_place = order.iter().position(|&x| x == from).unwrap_or(place);
+                // Rows are top first: going up lands above this row.
+                let y = if from_place > place { row.top() } else { row.bottom() };
+                ui.painter().hline(row.x_range(), y, egui::Stroke::new(2.0, pal.drop));
+                if ui.input(|i| i.pointer.any_released())
+                    && egui::DragAndDrop::take_payload::<GroupDrag>(ui.ctx()).is_some()
+                {
+                    act = GroupsAct::Drag(from, g);
+                }
+            }
+        }
+        ui.add_space(2.0);
+        act
     }
 
     /// "Rename…" dialog for a layer, group or deck.
@@ -5244,9 +5406,15 @@ impl LavmfxApp {
             ui,
             "Groups",
             &cells,
-            "Click: select it. Drop a signal here, or map a fader (shortcut learn), to sweep over the \
-             groups; a mapped button steps to the next one",
+            "Click: select it. Map a pad to a cell to select that group; drop a signal on the row, or map a \
+             fader to its name, to sweep over the groups (a button mapped there steps to the next one)",
             LearnTarget::Address("/composition/group".into()),
+            |i| {
+                Some(LearnTarget::Address(format!(
+                    "/composition/layergroups/{}/select",
+                    i + 1
+                )))
+            },
         );
         if picked.is_some() {
             self.selected_group = picked;
@@ -5651,9 +5819,11 @@ impl LavmfxApp {
             } else {
                 own.to_owned()
             };
-            // An empty right text takes the spare width: the name sits left.
+            // The grid position at the right, small and dim; it takes the
+            // spare width, so the name sits left.
             let button = egui::Button::selectable(self.selected_layer == Some(l), name.as_str());
-            let r = ui.put(rest, button.truncate().right_text("")).on_hover_text(format!(
+            let pos = RichText::new((l + 1).to_string()).small().color(pal.text_weak);
+            let r = ui.put(rest, button.truncate().right_text(pos)).on_hover_text(format!(
                 "{name} (layer {} in the grid)\nClick: select it. Double-click: its Layer panel",
                 l + 1
             ));
@@ -5770,9 +5940,16 @@ impl LavmfxApp {
                         ui,
                         "Clips",
                         &cells,
-                        "Click: play it. Drop a signal here, or map a fader (shortcut learn), to sweep over this \
-                         layer's clips",
+                        "Click: play it. Map a pad to a cell to play that clip; drop a signal on the row, or map a \
+                         fader to its name, to sweep over this layer's clips",
                         LearnTarget::Address(format!("/composition/layers/{}/clip", li + 1)),
+                        |i| {
+                            Some(LearnTarget::Address(format!(
+                                "/composition/layers/{}/clips/{}/connect",
+                                li + 1,
+                                i + 1
+                            )))
+                        },
                     );
                 }
                 // Video opacity: the V fader in the grid.
@@ -8202,6 +8379,17 @@ fn load_media(
     if info.is_still {
         clip.set_still_transport(ids, bpm);
     }
+}
+
+/// What the Composition panel's Groups section asks for.
+enum GroupsAct {
+    None,
+    /// Send this control address (a click does what a mapped control does).
+    Send(String),
+    /// Group `.0` dragged onto group `.1`'s row.
+    Drag(usize, usize),
+    /// Select this group and show its Group panel.
+    Open(usize),
 }
 
 /// What a Group panel's Layers section asks for.
