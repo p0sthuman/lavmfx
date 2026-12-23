@@ -139,6 +139,10 @@ fn fill_defaults(c: &mut Composition) {
             if !k.is_empty() {
                 k.autopilot_mut(ids); // created when the Clip panel shows it
             }
+            if let Some(t) = &mut k.transport {
+                t.ensure_crossfade(ids);
+                t.ensure_random(ids); // created when it plays or its panel shows
+            }
         }
     }
 }
@@ -203,6 +207,24 @@ fn strip(v: &mut J) {
 mod tests {
     use super::*;
     use crate::drive::Source;
+
+    #[test]
+    fn play_mode_settings_appear_without_a_step() {
+        let mut c = Composition::new("T", 1, 1);
+        let mut t = crate::Transport::Timeline(crate::TransportTimeline::new(&mut c.ids, 4.0));
+        if let crate::Transport::Timeline(t) = &mut t {
+            t.controls.playmode.select_value("Random");
+        }
+        c.layers[0].clips[0].transport = Some(t);
+        let mut h = History::default();
+        h.reset(&c);
+        let t = c.layers[0].clips[0].transport.as_mut().unwrap();
+        t.ensure_random(&mut c.ids);
+        assert!(!h.commit(&c));
+        let t = c.layers[0].clips[0].transport.as_mut().unwrap();
+        t.random_mut().distance.as_mut().unwrap().set(0.3);
+        assert!(h.commit(&c), "changing one is an edit");
+    }
 
     #[test]
     fn steps_only_for_edits() {

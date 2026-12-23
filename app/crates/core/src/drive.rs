@@ -930,10 +930,18 @@ fn drive_clip(c: &mut crate::model::Clip, i: &Inputs) {
         }
         drive_fx(&mut v.track.effects, &i);
     }
-    match &mut c.transport {
-        Some(Transport::Timeline(t)) => t.controls.speed.drive_step(&i),
-        Some(Transport::BpmSync(t)) => t.controls.speed.drive_step(&i),
-        None => {}
+    if let Some(t) = &mut c.transport {
+        match t {
+            Transport::Timeline(t) => t.controls.speed.drive_step(&i),
+            Transport::BpmSync(t) => t.controls.speed.drive_step(&i),
+        }
+        let r = t.random_mut();
+        for p in [&mut r.interval, &mut r.distance, &mut r.randomness]
+            .into_iter()
+            .flatten()
+        {
+            p.drive_step(&i);
+        }
     }
 }
 

@@ -31,6 +31,10 @@ Status words used below:
   *stable*
 - **Loop Crossfade** play mode: the end of the clip fades into its start, for
   both picture and sound, so loops have no visible cut. *new*
+- **Random** play mode with settings: how often the clip jumps (seconds, or
+  beats with BPM Sync), how far, and how random the jumps are. It plays on
+  between them, with sound. *new*
+- Composition speed from 0 to 1000 %. *new*
 - **Cue points** in a clip: named marks on the timeline. You can jump to the
   previous or next mark, set a mark at the playhead, and learn marks to MIDI,
   keys, OSC, REST and MCP. *new*

@@ -268,6 +268,9 @@ pub struct LavmfxApp {
     preview_opening: Option<Opening>,
     /// Composition-time step of the last tick (for the preview).
     last_dt: f64,
+    /// Composition time: the steps so far, each at the speed of its moment
+    /// (what sources and effects animate by; a new speed doesn't make it jump).
+    comp_secs: f64,
     /// The audio input's spectrum this frame (before the threshold), mixed and per channel.
     fft_external: lavmfx_core::fft::Spectrum,
     fft_channels: lavmfx_core::fft::ChannelSpectra,
@@ -578,6 +581,7 @@ impl LavmfxApp {
             preview: None,
             preview_opening: None,
             last_dt: 0.0,
+            comp_secs: 0.0,
             fft_external: lavmfx_core::fft::SILENT,
             fft_channels: [lavmfx_core::fft::SILENT; lavmfx_core::fft::MAX_CHANNELS],
             fft_levels: Default::default(),
@@ -2660,6 +2664,7 @@ impl LavmfxApp {
         self.last_wall_dt = wall;
         let dt = wall * self.comp.speed.value;
         self.last_dt = dt;
+        self.comp_secs += dt;
         self.last_tick = now;
         self.tick_transitions(dt);
         let log_stats = now.duration_since(self.last_stats).as_secs() >= 5;
@@ -2671,6 +2676,17 @@ impl LavmfxApp {
             let Some(pb) = &mut self.playing[li] else { continue };
             pb.connect_live(); // live clips: reconnect until the source is there
             let s = pb.slot;
+            // Random set by OSC / MIDI / REST: its settings are there to
+            // control even if no panel has shown the clip.
+            let mut ids = std::mem::take(&mut self.comp.ids);
+            if let Some(t) = self
+                .comp
+                .clip_mut(s.deck, s.layer, s.col)
+                .and_then(|c| c.transport.as_mut())
+            {
+                t.ensure_random(&mut ids);
+            }
+            self.comp.ids = ids;
             // Settings follow the clip's params; a clip that was ejected stops.
             let ended = match self.comp.clip(s.deck, s.layer, s.col) {
                 Some(c) if c.id == s.clip => {
@@ -2746,7 +2762,6 @@ impl LavmfxApp {
     fn tick_audio(&mut self) {
         use lavmfx_audio::mixer::Bus;
         use lavmfx_core::audiofx::chain;
-        use lavmfx_core::transport::PlayMode;
         let mix = self.comp.audio_mix();
         // Buses: composition, groups, layers (parents first).
         let fx_of = |t: Option<&lavmfx_core::AudioTrack>| t.map(|t| chain(&t.effects)).unwrap_or_default();
@@ -2850,7 +2865,7 @@ impl LavmfxApp {
                         layer: li,
                         pos,
                         duration: pb.duration(),
-                        random: pb.settings.mode == PlayMode::Random,
+                        random: pb.settings.muted_by_jumps(),
                         gains: [g, g, m.layer * g],
                         pan: cp,
                         bus: first_layer + li,
@@ -3439,7 +3454,7 @@ impl LavmfxApp {
         use effects_ui::draws;
         let comp = &self.comp;
         let (w, h) = comp.resolution();
-        text::set_frame(w, h, self.clock.seconds() * comp.speed.value);
+        text::set_frame(w, h, self.comp_secs);
         let clip_fx = |s: Option<Slot>| effects_ui::clip_draws(s.and_then(|s| comp.clip(s.deck, s.layer, s.col)));
         let n = comp.layers.len();
         let mut f = lavmfx_render::FxFrame::default();
@@ -3722,6 +3737,7 @@ impl LavmfxApp {
             }
             if let Some(t) = clip.transport.as_mut() {
                 t.ensure_crossfade(&mut self.comp.ids);
+                t.ensure_random(&mut self.comp.ids);
             }
             // Transport SMPTE 1 / 2: input, its timecode now, its frame rate.
             let smpte_k = match clip.transporttype.index {
@@ -3735,7 +3751,8 @@ impl LavmfxApp {
             }
             let Some(t) = clip.transport.as_mut() else { return };
             let file_dur = file_s;
-            let (dir, mode, away, speed, sync, smpte_offset, crossfade) = transport_controls_mut(t);
+            let played_s = clip.trim.and_then(|t| t.span(file_s)).map_or(file_s, |(_, len)| len);
+            let (dir, mode, away, speed, sync, smpte_offset, crossfade, random) = transport_controls_mut(t);
             let _ = open.open.then(|| {
                 // Time (top right), then the timeline.
                 let (pos, dur) = pb.as_ref().map_or((0.0, file_dur), |p| (p.offset(), p.duration()));
@@ -3830,6 +3847,13 @@ impl LavmfxApp {
                             ..Default::default()
                         },
                     );
+                }
+                // Under SMPTE the timecode says where the clip is: nothing jumps.
+                if smpte_k.is_none()
+                    && lavmfx_core::transport::PlayMode::from_option(&mode.value)
+                        == lavmfx_core::transport::PlayMode::Random
+                {
+                    random_rows(ui, random, played_s);
                 }
                 if grid_clip {
                     choice_row(ui, "Beat Snap", ("beatsnap", clip_id), &mut clip.beatsnap, |_| true);
@@ -5033,7 +5057,7 @@ impl LavmfxApp {
                     &mut self.comp.speed,
                     RowOpts {
                         animate: true,
-                        hover: "Playback speed of every clip",
+                        hover: "Playback speed of every clip, up to 10 times (right-click: 100 %)",
                         ..Default::default()
                     },
                 );
@@ -6794,7 +6818,7 @@ impl eframe::App for LavmfxApp {
             &self.gpu.device,
             &self.gpu.queue,
             FrameInput {
-                time: (self.clock.seconds() * self.comp.speed.value) as f32,
+                time: self.comp_secs as f32,
                 beat: self.clock.beats() as f32,
                 // Blackout (composition bypassed): black picture, sound goes on.
                 master: if self.comp.bypassed.value {
@@ -8059,6 +8083,7 @@ fn transport_controls_mut(
     Length<'_>,
     Option<&mut lavmfx_core::RangeParam>,
     Option<&mut lavmfx_core::RangeParam>,
+    &mut lavmfx_core::model::RandomControls,
 ) {
     match t {
         lavmfx_core::Transport::Timeline(t) => {
@@ -8071,6 +8096,7 @@ fn transport_controls_mut(
                 Length::Seconds(&mut c.duration),
                 c.smpteoffset.as_mut(),
                 c.crossfade.as_mut(),
+                &mut c.random,
             )
         }
         lavmfx_core::Transport::BpmSync(t) => {
@@ -8088,9 +8114,66 @@ fn transport_controls_mut(
                 }),
                 None,
                 c.crossfade.as_mut(),
+                &mut c.random,
             )
         }
     }
+}
+
+/// Play mode Random: how often it jumps, how far, and how unevenly.
+/// `len` = seconds of file the clip plays.
+fn random_rows(ui: &mut egui::Ui, r: &mut lavmfx_core::model::RandomControls, len: f64) {
+    let (Some(interval), Some(distance), Some(randomness)) = (&mut r.interval, &mut r.distance, &mut r.randomness)
+    else {
+        return;
+    };
+    let beats = interval.view.as_ref().and_then(|v| v.display_units) == Some(lavmfx_core::DisplayUnits::Beats);
+    let note = match interval.value {
+        v if v <= 0.0 => "every frame",
+        _ if beats => "beats",
+        _ => "",
+    };
+    param_row(
+        ui,
+        "Interval",
+        interval,
+        RowOpts {
+            animate: true,
+            hover: "Time from one jump to the next; the clip plays on in between. 0 jumps every frame, \
+                    without sound",
+            halves: true,
+            note,
+            ..Default::default()
+        },
+    );
+    let note = if len > 0.0 {
+        format!("{:.2} s", distance.value * len * 0.5)
+    } else {
+        String::new()
+    };
+    param_row(
+        ui,
+        "Distance",
+        distance,
+        RowOpts {
+            animate: true,
+            hover: "How far it jumps from where it is. 100 % reaches the whole clip: half of it either way, \
+                    going round at its ends",
+            note: &note,
+            ..Default::default()
+        },
+    );
+    param_row(
+        ui,
+        "Random",
+        randomness,
+        RowOpts {
+            animate: true,
+            hover: "0 %: every jump is the full Distance onward. 50 %: any length up to it, onward. \
+                    100 %: any length, onward or back",
+            ..Default::default()
+        },
+    );
 }
 
 /// BPM Sync rows: Beats (− + /2 *2, resulting loop time and speed) or the

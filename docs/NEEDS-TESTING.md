@@ -73,6 +73,12 @@ When a check needs sound, start at a low volume.
 
 ## New features to try
 
+- **Random play mode** (Clip panel › Play mode › Random): Interval, Distance
+  and Random, on Timeline and BPM Sync clips, with long-GOP files (H.264)
+  as well as HAP.
+- **Composition speed above 100 %:** 4K and long-GOP clips at 500–1000 %, and
+  shows saved with an older version (their speed should be as before).
+
 - **Folder and stack clips:**
   - Drop a folder on a slot: files play in natural name order with no black
     gap. New files join within a few seconds, and deleting the playing file
