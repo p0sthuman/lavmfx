@@ -148,7 +148,15 @@ const LAYER_ACTIONS: &[&[&str]] = &[
 const CLIP_ACTIONS: &[&[&str]] = &[&["connect"], &["select"], &["clear"]];
 const COLUMN_ACTIONS: &[&[&str]] = &[&["connect"]];
 const DECK_ACTIONS: &[&[&str]] = &[&["select"]];
-const GROUP_ACTIONS: &[&[&str]] = &[&["select"], &["ungroup"], &["delete"], &["newlayer"], &["addlayer"]];
+const GROUP_ACTIONS: &[&[&str]] = &[
+    &["select"],
+    &["ungroup"],
+    &["delete"],
+    &["newlayer"],
+    &["addlayer"],
+    &["moveup"],
+    &["movedown"],
+];
 
 /// The concrete addresses (`/composition/…`, numbers for list items) that the
 /// pattern `address` names in `comp`, each once, in composition order.

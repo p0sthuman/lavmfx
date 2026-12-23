@@ -122,6 +122,8 @@ pub fn tree(comp: &Composition) -> J {
         for (seg, what) in [
             ("select", "Select this layer group"),
             ("ungroup", "Dissolve this group (its layers stay)"),
+            ("moveup", "Move this group one up in the grid"),
+            ("movedown", "Move this group one down in the grid"),
             ("delete", "Remove this group and its layers"),
             ("newlayer", "A new empty layer on top of this group"),
             (

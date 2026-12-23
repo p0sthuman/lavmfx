@@ -621,14 +621,18 @@ pub struct SlotCell<'a> {
 }
 
 /// `name · strip` row: a row of slots drawn as cells as wide as the panel
-/// (thin ones when there are many); a click picks one. The strip is a control
-/// of its own (`target`): a fader or signal sweeps over the slots.
+/// (thin ones when there are many), each with its name when it fits; a
+/// click picks one. The strip is a control of its own (`target`, learned
+/// from its name at the left): a fader or signal sweeps over the slots.
+/// Each cell is one too (`cell(i)`, learned from the cell): a pad mapped
+/// there picks that slot.
 pub fn slot_strip(
     ui: &mut egui::Ui,
     label: &str,
     cells: &[SlotCell],
     hover: &str,
     target: super::shortcuts::LearnTarget,
+    cell: impl Fn(usize) -> Option<super::shortcuts::LearnTarget>,
 ) -> Option<usize> {
     let mut picked = None;
     label_row(ui, label, |ui| {
@@ -639,16 +643,31 @@ pub fn slot_strip(
         let gap = if w > 6.0 { 1.0 } else { 0.0 };
         let at = |p: egui::Pos2| (((p.x - rect.left()) / w).max(0.0) as usize).min(cells.len().saturating_sub(1));
         let over = r.hover_pos().map(at).filter(|&i| i < cells.len());
+        let font = egui::FontId::proportional(11.0);
         for (i, c) in cells.iter().enumerate() {
             let x = rect.left() + w * i as f32;
-            let cell = egui::Rect::from_min_max(egui::pos2(x, rect.top()), egui::pos2(x + w - gap, rect.bottom()));
+            let place = egui::Rect::from_min_max(egui::pos2(x, rect.top()), egui::pos2(x + w - gap, rect.bottom()));
             let fill = match (c.on, c.empty) {
                 (true, _) => pal.accent,
                 (_, true) => pal.button.gamma_multiply(0.35),
                 _ if over == Some(i) => pal.button.gamma_multiply(1.5),
                 _ => pal.button,
             };
-            ui.painter().rect_filled(cell, 2.0, fill);
+            ui.painter().rect_filled(place, 2.0, fill);
+            // The name when the cell has room for a few letters.
+            if !c.empty && place.width() > 28.0 && !c.name.trim().is_empty() {
+                let color = if c.on { pal.text_strong } else { pal.text };
+                let mut job = egui::text::LayoutJob::simple_singleline(c.name.trim().into(), font.clone(), color);
+                job.wrap = egui::text::TextWrapping::truncate_at_width(place.width() - 6.0);
+                let galley = ui.painter().layout_job(job);
+                let pos = place.center() - galley.size() / 2.0;
+                ui.painter().with_clip_rect(place).galley(pos, galley, color);
+            }
+            if !c.empty
+                && let Some(t) = cell(i)
+            {
+                super::shortcuts::learn_target(ui, place, t);
+            }
         }
         let r = match over.map(|i| (i, &cells[i])) {
             Some((i, c)) if !c.empty => r.on_hover_text(format!("{}: {}\n{hover}", i + 1, c.name)),
@@ -658,7 +677,10 @@ pub fn slot_strip(
         if r.clicked() {
             picked = over.filter(|&i| !cells[i].empty);
         }
-        super::signals_ui::button_target(ui, &r, target);
+        // The whole row (its name too) is the strip's own control; the
+        // cells, smaller, win where they are.
+        super::signals_ui::button_target(ui, &r, target.clone());
+        super::shortcuts::learn_area(ui, ui.min_rect(), target);
     });
     picked
 }

@@ -210,12 +210,18 @@ impl LavmfxApp {
     /// show the selected one, and select the one that was pressed (here, over
     /// OSC / MIDI, on the web page).
     pub(super) fn sync_layer_toggles(&mut self) {
-        if !self.comp.signals.has_layer_toggles() {
-            return;
+        if self.comp.signals.has_layer_toggles() {
+            let names: Vec<&str> = self.comp.layers.iter().map(|l| l.name.value.as_str()).collect();
+            if let Some(l) = self.comp.signals.sync_layers(self.selected_layer, &names) {
+                self.pick_layer(l);
+            }
         }
-        let names: Vec<&str> = self.comp.layers.iter().map(|l| l.name.value.as_str()).collect();
-        if let Some(l) = self.comp.signals.sync_layers(self.selected_layer, &names) {
-            self.pick_layer(l);
+        // Group toggles: the same with the groups.
+        if self.comp.signals.has_group_toggles() {
+            let names: Vec<&str> = self.comp.layergroups.iter().map(|g| g.name.value.as_str()).collect();
+            if let Some(g) = self.comp.signals.sync_groups(self.selected_group, &names) {
+                self.selected_group = Some(g);
+            }
         }
     }
 
@@ -999,11 +1005,12 @@ fn toggle_settings(ui: &mut egui::Ui, c: &mut Control, acts: &mut Vec<Act>) {
         exclusive,
         labels,
         layers,
+        groups,
     } = &c.body
     else {
         return;
     };
-    let (len, exclusive, layers) = (toggles.len(), *exclusive, *layers);
+    let (len, exclusive, layers, groups) = (toggles.len(), *exclusive, *layers, *groups);
     let mut texts: Vec<String> = (0..len).map(|k| labels.get(k).cloned().unwrap_or_default()).collect();
     ui.horizontal_wrapped(|ui| {
         let mut n = len as u32;
@@ -1034,8 +1041,18 @@ fn toggle_settings(ui: &mut egui::Ui, c: &mut Control, acts: &mut Vec<Act>) {
         {
             c.set_layers(!layers);
         }
+        if ui
+            .selectable_label(groups, "Select groups")
+            .on_hover_text(
+                "Toggle 1 selects layer group 1, and so on, with the groups' names. The lit one is the selected \
+                 group, wherever you selected it",
+            )
+            .clicked()
+        {
+            c.set_groups(!groups);
+        }
     });
-    if layers {
+    if layers || groups {
         return;
     }
     for (k, text) in texts.iter_mut().enumerate() {
@@ -1102,10 +1119,11 @@ fn play_control(ui: &mut egui::Ui, rect: Rect, c: &mut Control, address: &str, h
             }
             learn_target(ui, at, LearnTarget::Param(id));
             signals_ui::address_link(ui, &r, &format!("{address}/toggles/{}", k + 1), LinkMode::Follow);
-            let what = match (&label, c.is_layers()) {
-                (Some(text), true) => format!(" · selects {text}"),
+            let what = match (&label, c.stands()) {
+                (Some(text), Some(_)) => format!(" · selects {text}"),
+                (None, Some(lavmfx_core::signal::panel::Stands::Groups)) => format!(" · there is no group {}", k + 1),
                 (None, _) => format!(" · there is no layer {}", k + 1),
-                (Some(text), false) => format!(" · {text}"),
+                (Some(text), None) => format!(" · {text}"),
             };
             tip(r, format!("{}/toggles/{}", hover(&what), k + 1));
         }

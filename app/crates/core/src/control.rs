@@ -165,6 +165,9 @@ pub enum GroupCmd {
     /// Move the layer one up / down: inside its group, or over a whole
     /// group when it's in none (`…/layers/<n>/moveup`, `…/movedown`).
     Move { layer: usize, up: bool },
+    /// Move the group's block of layers one up / down in the grid: past the
+    /// group or layer next to it (`…/layergroups/<g>/moveup`, `…/movedown`).
+    MoveGroup { group: usize, up: bool },
 }
 
 /// Media Bin commands. Slots and pages are 0-based; a slot keeps its number
@@ -742,6 +745,14 @@ fn action(segs: &[&str]) -> Option<Action> {
         ["layergroups" | "groups", g, "addlayer", n] => Group(GroupCmd::AddLayer {
             group: index(g)?,
             layer: Some(index(n)?),
+        }),
+        ["layergroups" | "groups", g, "moveup"] => Group(GroupCmd::MoveGroup {
+            group: index(g)?,
+            up: true,
+        }),
+        ["layergroups" | "groups", g, "movedown"] => Group(GroupCmd::MoveGroup {
+            group: index(g)?,
+            up: false,
         }),
         ["layers", n, "newgroup"] => Group(GroupCmd::NewWith(index(n)?)),
         ["layers", n, "ungroup"] => Group(GroupCmd::Leave(index(n)?)),
@@ -2249,6 +2260,9 @@ mod tests {
         let up = |up| cmd(G::Move { layer: 1, up });
         assert_eq!(go("/composition/layers/2/moveup", Value::Trigger), up(true));
         assert_eq!(go("/composition/layers/2/movedown", Value::Trigger), up(false));
+        let g = |up| cmd(G::MoveGroup { group: 1, up });
+        assert_eq!(go("/composition/layergroups/2/moveup", Value::Trigger), g(true));
+        assert_eq!(go("/composition/layergroups/2/movedown", Value::Trigger), g(false));
         // `selectedgroup`: the group the selection names; none selected: unknown.
         let s = Selection {
             group: Some(1),

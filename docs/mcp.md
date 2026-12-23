@@ -137,7 +137,8 @@ with a new empty layer), `layergroups/<g>/ungroup` (its layers stay),
 `layergroups/<g>/addlayer` (the selected layer moves in; already in: a new
 layer) and `layergroups/<g>/addlayer/<n>`. Per layer: `layers/<n>/newgroup`,
 `layers/<n>/ungroup`, and `layers/<n>/moveup` / `movedown` (inside its group,
-or past a whole group when it's in none). A layer joining or leaving a group
+or past a whole group when it's in none); `layergroups/<g>/moveup` /
+`movedown` move a whole group past the group or layer beside it. A layer joining or leaving a group
 moves next to it, so a group always stays one block in the grid.
 
 Dropdowns take a value the same way: a number from 1 or an option's name
@@ -189,7 +190,8 @@ Multi sliders take `horizontal`. A slider takes `orientation`: `"auto"`
 or `"horizontal"`, and `snap`: how many positions it snaps to, evenly from
 0 to 1 (e.g. one per option of a list it picks from; 0 = smooth). Multi toggles and multi selects take
 `labels`; a multi select also takes `layers`: toggle n then selects layer n,
-and the one that is on is the selected layer.
+and the one that is on is the selected layer; or `groups`, the same with the
+layer groups (the toggles then carry the groups' names).
 
 `bind` ties a signal to an address. A range parameter takes `combine` (Last
 Changed, Add, Multiply, Max, Min) and `transform`; a colour parameter takes a
