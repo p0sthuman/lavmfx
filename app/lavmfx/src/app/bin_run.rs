@@ -227,9 +227,10 @@ impl LavmfxApp {
             cmd => {
                 use lavmfx_core::bin::Voice;
                 use lavmfx_core::control::TargetSet;
+                let selected = self.bin_selected_layer();
                 let Some(b) = self.comp.bin_mut(bin_id) else { return };
                 match cmd {
-                    BinCmd::Voice(v) => b.voice = v,
+                    BinCmd::Voice(v) => b.set_voice(v, selected),
                     BinCmd::Trigger(o) => {
                         b.set_quantise(o);
                     }
@@ -433,6 +434,22 @@ impl LavmfxApp {
             b.voice = bin::Voice::Cycle;
             b.set_targets(&layer.into_iter().collect::<Vec<_>>());
             b.preload = true;
+        }
+        // `LAVMFX_SCREENSHOT_BIN_LAYERS=1`: the bin's layer menu open, playing
+        // on the selected layer; `=cycle`: Cycle over layers 1 and 3.
+        match std::env::var("LAVMFX_SCREENSHOT_BIN_LAYERS").as_deref() {
+            Ok("cycle") => {
+                let ticked: Vec<Id> = (self.comp.layers.iter().step_by(2).take(2)).map(|l| l.id).collect();
+                if let Some(b) = self.comp.bin_mut(id) {
+                    b.set_targets(&ticked);
+                }
+            }
+            Ok(_) => {
+                if let Some(b) = self.comp.bin_mut(id) {
+                    b.set_voice(bin::Voice::Selected, None);
+                }
+            }
+            Err(_) => {}
         }
         // `LAVMFX_SCREENSHOT_BIN_AUTOPILOT=1`: autopilot Next.
         if std::env::var_os("LAVMFX_SCREENSHOT_BIN_AUTOPILOT").is_some() {
