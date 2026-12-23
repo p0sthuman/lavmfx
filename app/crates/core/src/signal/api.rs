@@ -1177,10 +1177,36 @@ fn drop_mode(comp: &mut Composition, sel: &Selection, address: &str) -> super::l
         None if last == "press" => LinkMode::Switch,
         // A bin's page and layer lists: swept (the bin's own picker links them so too).
         None if address.starts_with("/composition/bins/") && matches!(last, "page" | "layer") => LinkMode::Follow,
+        // The app's own lists (what a monitor or panel shows): swept.
+        None if address.starts_with("/lavmfx/") => LinkMode::Follow,
+        // The show's other lists (the app picks from them): swept.
+        None if is_list(address) => LinkMode::Follow,
+        // A parameter's animation lists (`…/drive/mode`): swept.
+        None if address.contains("/drive/") && !matches!(last, "backward" | "pause" | "forward") => LinkMode::Follow,
         // A slot of a bin's page or a layer, a column, the selected group: swept.
         None if matches!(last, "clip" | "column") || address == "/composition/group" => LinkMode::Follow,
         None => LinkMode::Press,
     }
+}
+
+/// The lists of the show the app answers to (`choices` there): a signal's
+/// own lists, Timecode out's, the cue list's and the timeline's.
+fn is_list(address: &str) -> bool {
+    let segs: Vec<String> = address.split('/').filter(|s| !s.is_empty()).map(norm).collect();
+    let refs: Vec<&str> = segs.iter().map(String::as_str).collect();
+    matches!(
+        refs.as_slice(),
+        [
+            "composition",
+            "signals",
+            _,
+            "wave" | "unit" | "mode" | "advance" | "direction" | "glide" | "source" | "bars" | "quantise"
+        ] | ["composition", "timecode", "source" | "fps"]
+            | ["composition", "cuelist", "autoorder"]
+            | ["composition", "cuelist", _, "curve"]
+            | ["composition", "timeline", "source"]
+            | ["composition", "timeline", "tracks", _, "layer"]
+    )
 }
 
 /// A signal dropped on the control at `address`: a parameter follows it, a
@@ -1719,6 +1745,26 @@ mod tests {
         err(&mut c, "export", json!({ "name": "rate" }));
         ok(&mut c, "remove", json!({ "name": "pad 2" }));
         assert_eq!(view(&c.signals)[1]["controls"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn lists_are_swept() {
+        use super::super::links::LinkMode;
+        let mut c = Composition::new("T", 1, 1);
+        let sel = Selection::default();
+        ok(&mut c, "add", json!({ "type": "lfo", "name": "wob" }));
+        for a in [
+            "/composition/signals/wob/wave",
+            "/composition/timecode/fps",
+            "/composition/cuelist/2/curve",
+            "/composition/timeline/tracks/1/layer",
+            "/composition/layers/1/video/opacity/drive/mode",
+            "/lavmfx/previews/1/source",
+        ] {
+            assert_eq!(drop_mode(&mut c, &sel, a), LinkMode::Follow, "{a}");
+        }
+        let a = "/composition/layers/1/video/opacity/drive/pause";
+        assert_eq!(drop_mode(&mut c, &sel, a), LinkMode::Press, "a button");
     }
 
     #[test]

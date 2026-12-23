@@ -325,6 +325,10 @@ impl LavmfxApp {
     /// [`control`](Self::control) without asking for an undo step (signal
     /// links: a signal moving things isn't an edit).
     pub(crate) fn control_quiet(&mut self, address: &str, v: Value) -> Outcome {
+        // The app's own lists (`/lavmfx/…`): not the composition's.
+        if let Some(out) = self.app_choice(address, &v) {
+            return out;
+        }
         let sel = self.control_selection();
         let out = control::apply(&mut self.comp, &sel, address, &v);
         log::debug!("control {address} {v:?} → {out:?}");

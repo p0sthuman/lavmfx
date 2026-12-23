@@ -20,6 +20,7 @@ use crate::thumbs::Thumbs;
 mod agent_api;
 mod audio_fx_ui;
 mod chase_ui;
+mod choices;
 mod clipboard;
 mod control_monitor;
 mod cues_ui;
@@ -5186,7 +5187,7 @@ impl LavmfxApp {
         };
         let follow = format!("Selected {}", kind.to_lowercase());
         let mut pick = cur;
-        egui::ComboBox::from_id_salt(("panel-pin", group, m))
+        let r = egui::ComboBox::from_id_salt(("panel-pin", group, m))
             .width(ui.available_width().min(220.0))
             .selected_text(cur.map_or(follow.clone(), name))
             .show_ui(ui, |ui| {
@@ -5199,12 +5200,19 @@ impl LavmfxApp {
             .response
             .on_hover_text(format!(
                 "What this panel shows: the selected {}, or always the one picked here \
-                 (View › Panels › New {kind} Panel opens another)",
+                 (View › Panels › New {kind} Panel opens another). Map it: a fader sweeps the list, \
+                 a button steps",
                 kind.to_lowercase()
             ));
-        if pick == cur {
-            return;
+        signals_ui::button_target(ui, &r, LearnTarget::Address(choices::panel_address(m, group)));
+        if pick != cur {
+            self.set_panel_pin(m, group, pick);
         }
+    }
+
+    /// Pin Layer panel `m` (Group panel: `group`) to layer / group `pick`,
+    /// or (`None`) have it follow the selection.
+    pub(super) fn set_panel_pin(&mut self, m: usize, group: bool, pick: Option<usize>) {
         let (pins, id) = if group {
             let id = pick.and_then(|g| self.comp.layergroups.get(g)).map(|g| g.id);
             (&mut self.group_pins, id)
@@ -8124,13 +8132,18 @@ fn clip_live_source(comp: &Composition, slot: Slot) -> Option<lavmfx_core::sourc
 }
 
 /// Debug aid: with `LAVMFX_SCREENSHOT=file.ppm`, save the main window 5 s
-/// after start (binary PPM; no image dependency).
+/// after start (binary PPM; no image dependency); `LAVMFX_SCREENSHOT_SECS=n`:
+/// n s (time to send it controls first).
 fn debug_screenshot(ctx: &egui::Context, started: Instant) {
     let Some(path) = std::env::var_os("LAVMFX_SCREENSHOT") else {
         return;
     };
+    let secs = std::env::var("LAVMFX_SCREENSHOT_SECS")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(5);
     static REQUESTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    if started.elapsed().as_secs() >= 5 && !REQUESTED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+    if started.elapsed().as_secs() >= secs && !REQUESTED.swap(true, std::sync::atomic::Ordering::Relaxed) {
         ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::ScreenshotCallback::new(
             move |img| {
                 let [w, h] = img.size;

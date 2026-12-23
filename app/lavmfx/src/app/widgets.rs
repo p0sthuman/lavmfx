@@ -2126,6 +2126,7 @@ fn drive_menu(ui: &mut egui::Ui, p: &mut lavmfx_core::RangeParam) {
         (_, Some(i)) => r.on_hover_text(format!("{i} (click: change)")),
         _ => r.on_hover_text("Parameter animation and signal inputs"),
     };
+    super::signals_ui::button_target(ui, &r, super::shortcuts::LearnTarget::Sub(p.id, "drive/source"));
     let current = p.drive.as_ref().map_or(Source::Basic, |d| d.source);
     // Basic = nothing moves the parameter: no animation and no signal input.
     let plain = current == Source::Basic && !p.has_inputs();
@@ -2355,12 +2356,13 @@ fn drive_controls(ui: &mut egui::Ui, p: &mut lavmfx_core::RangeParam) {
         ui.add_space(SUB_INDENT);
         match d.source {
             Source::Timeline | Source::BpmSync => {
-                for (dir, icon, hover) in [
-                    (Direction::Backward, Icon::Back, "Backward"),
-                    (Direction::Pause, Icon::Pause, "Pause"),
-                    (Direction::Forward, Icon::Forward, "Forward"),
+                for (dir, icon, hover, sub) in [
+                    (Direction::Backward, Icon::Back, "Backward", "drive/backward"),
+                    (Direction::Pause, Icon::Pause, "Pause", "drive/pause"),
+                    (Direction::Forward, Icon::Forward, "Forward", "drive/forward"),
                 ] {
                     let r = icon_button(ui, icon, d.direction == dir, vec2(22.0, 18.0), true);
+                    learn_sub(ui, &r, id, sub);
                     if r.on_hover_text(hover).clicked() {
                         d.direction = dir;
                     }
@@ -2388,7 +2390,7 @@ fn drive_controls(ui: &mut egui::Ui, p: &mut lavmfx_core::RangeParam) {
                     *val *= 2.0;
                 }
                 let mode = PlayMode::ALL.iter().find(|(m, _)| *m == d.mode).map_or("", |(_, n)| n);
-                egui::ComboBox::from_id_salt(("drive-mode", id))
+                let r = egui::ComboBox::from_id_salt(("drive-mode", id))
                     .width(64.0)
                     .selected_text(mode)
                     .show_ui(ui, |ui| {
@@ -2399,13 +2401,14 @@ fn drive_controls(ui: &mut egui::Ui, p: &mut lavmfx_core::RangeParam) {
                             }
                         }
                     });
+                learn_sub(ui, &r.response, id, "drive/mode");
                 if d.mode == PlayMode::Once && ui.small_button("Restart").clicked() {
                     d.restart();
                 }
             }
             Source::Dashboard => {
                 ui.label(RichText::new("Link").weak());
-                egui::ComboBox::from_id_salt(("drive-link", id))
+                let r = egui::ComboBox::from_id_salt(("drive-link", id))
                     .width(64.0)
                     .selected_text(lavmfx_core::drive::link_key(d.link))
                     .show_ui(ui, |ui| {
@@ -2418,6 +2421,7 @@ fn drive_controls(ui: &mut egui::Ui, p: &mut lavmfx_core::RangeParam) {
                             }
                         }
                     });
+                learn_sub(ui, &r.response, id, "drive/link");
             }
             Source::TransitionPhase => {
                 ui.label(RichText::new("follows the layer's transition").weak().small());
@@ -2712,8 +2716,8 @@ fn channel_name(c: u8) -> String {
 
 /// External FFT drive: which input channel it reads (All = the mix).
 fn fft_channel_combo(ui: &mut egui::Ui, c: &mut u8, pid: lavmfx_core::Id) {
-    let n = FFT_CHANNELS.load(std::sync::atomic::Ordering::Relaxed).max(*c as usize);
-    egui::ComboBox::from_id_salt(("fft-channel", pid))
+    let n = fft_channels().max(*c as usize);
+    let r = egui::ComboBox::from_id_salt(("fft-channel", pid))
         .width(48.0)
         .selected_text(RichText::new(channel_name(*c)).small())
         .show_ui(ui, |ui| {
@@ -2723,6 +2727,17 @@ fn fft_channel_combo(ui: &mut egui::Ui, c: &mut u8, pid: lavmfx_core::Id) {
         })
         .response
         .on_hover_text("Input channel this parameter follows (All: every channel mixed)");
+    learn_sub(ui, &r, pid, "drive/fftchannel");
+}
+
+/// The input channels External FFT can follow (besides All).
+pub(super) fn fft_channels() -> usize {
+    FFT_CHANNELS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// One of parameter `pid`'s own lists (`drive/mode`) as a mappable control.
+fn learn_sub(ui: &egui::Ui, r: &egui::Response, pid: lavmfx_core::Id, sub: &'static str) {
+    super::signals_ui::button_target(ui, r, super::shortcuts::LearnTarget::Sub(pid, sub));
 }
 
 /// The global FFT threshold: the same Thresh knob as the FFT controls.

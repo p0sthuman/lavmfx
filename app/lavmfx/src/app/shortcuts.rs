@@ -191,6 +191,21 @@ pub enum LearnTarget {
     Param(Id),
     /// A parameter's snap mark n (from 0).
     Mark(Id, usize),
+    /// One of a parameter's own settings: its address and then this
+    /// (`drive/mode`).
+    Sub(Id, &'static str),
+}
+
+impl LearnTarget {
+    /// The address, with the parameters' addresses to look ids up in.
+    pub fn address(&self, params: &HashMap<Id, String>) -> Option<String> {
+        match self {
+            LearnTarget::Address(a) => Some(a.clone()),
+            LearnTarget::Param(id) => params.get(id).cloned(),
+            LearnTarget::Mark(id, n) => params.get(id).map(|a| format!("{a}/marks/{}", n + 1)),
+            LearnTarget::Sub(id, s) => params.get(id).map(|a| format!("{a}/{s}")),
+        }
+    }
 }
 
 impl Learn {
@@ -989,11 +1004,7 @@ impl LavmfxApp {
         }
         l.rects = targets
             .into_iter()
-            .filter_map(|t| match t.to {
-                LearnTarget::Address(a) => Some((t.rect, a)),
-                LearnTarget::Param(id) => l.addresses.get(&id).map(|a| (t.rect, a.clone())),
-                LearnTarget::Mark(id, n) => l.addresses.get(&id).map(|a| (t.rect, format!("{a}/marks/{}", n + 1))),
-            })
+            .filter_map(|t| Some((t.rect, t.to.address(&l.addresses)?)))
             .collect();
         // Labels of existing shortcuts per address.
         let mut labels: HashMap<&str, Vec<String>> = HashMap::new();
