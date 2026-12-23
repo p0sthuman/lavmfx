@@ -3880,7 +3880,7 @@ fn slice_props(
     ui.horizontal(|ui| {
         use lavmfx_core::sources::RouteTarget;
         ui.label("Input Source");
-        egui::ComboBox::from_id_salt(("ao-input-source", sl.id))
+        let r = egui::ComboBox::from_id_salt(("ao-input-source", sl.id))
             .selected_text(sl.input_source.label())
             .width(160.0)
             .show_ui(ui, |ui| {
@@ -3894,6 +3894,8 @@ fn slice_props(
             })
             .response
             .on_hover_text("What this slice shows: the whole composition, or one layer / group (after its effects)");
+        let address = format!("/lavmfx/screens/{}/slices/{}/source", ed.screen + 1, li + 1);
+        super::signals_ui::button_target(ui, &r, super::shortcuts::LearnTarget::Address(address));
     });
     if let Some(poly) = &mut sl.polygon {
         ui.label(

@@ -289,21 +289,16 @@ impl LavmfxApp {
                 self.set_cue_auto(auto);
             }
             let a = &mut self.comp.cuelist.auto;
-            egui::ComboBox::from_id_salt("cue-auto-order")
+            let cur = super::choices::auto_order(a);
+            let shown = (super::choices::AUTO_ORDER.iter())
+                .find(|(o, _)| *o == cur)
+                .map_or("", |(_, n)| n);
+            let r = egui::ComboBox::from_id_salt("cue-auto-order")
                 .width(80.0)
-                .selected_text(match (a.random, a.reverse) {
-                    (true, _) => "Random",
-                    (false, true) => "Reverse",
-                    (false, false) => "In order",
-                })
+                .selected_text(shown)
                 .show_ui(ui, |ui| {
-                    for (label, random, reverse) in [
-                        ("In order", false, false),
-                        ("Reverse", false, true),
-                        ("Random", true, false),
-                    ] {
-                        let on = a.random == random && (random || a.reverse == reverse);
-                        if ui.selectable_label(on, label).clicked() {
+                    for ((random, reverse), label) in super::choices::AUTO_ORDER {
+                        if ui.selectable_label(cur == (random, reverse), label).clicked() {
                             (a.random, a.reverse) = (random, reverse);
                         }
                     }
@@ -313,6 +308,9 @@ impl LavmfxApp {
                     "Auto: the next cue (back to the first after the last), the one before (back to \
                      the last before the first), or any other",
                 );
+            let addr = "/composition/cuelist/autoorder".to_owned();
+            super::signals_ui::button_target(ui, &r, LearnTarget::Address(addr));
+            let a = &mut self.comp.cuelist.auto;
             let unit = if a.bars == 1 { " bar" } else { " bars" };
             ui.add(
                 egui::DragValue::new(&mut a.bars)
@@ -424,14 +422,18 @@ impl LavmfxApp {
                                 .suffix(" s"),
                         )
                         .on_hover_text("Fade time (0 = cut)");
-                        egui::ComboBox::from_id_salt("curve")
+                        let r = egui::ComboBox::from_id_salt("curve")
                             .width(80.0)
                             .selected_text(cue.curve.name())
                             .show_ui(ui, |ui| {
                                 for (c, name) in Curve::ALL {
                                     ui.selectable_value(&mut cue.curve, c, name);
                                 }
-                            });
+                            })
+                            .response
+                            .on_hover_text("The fade's curve");
+                        let addr = format!("/composition/cuelist/{}/curve", i + 1);
+                        super::signals_ui::button_target(ui, &r, super::shortcuts::LearnTarget::Address(addr));
                         let open = self.cue_state.open == Some(id);
                         let count = format!("{} values", cue.values.len());
                         if ui

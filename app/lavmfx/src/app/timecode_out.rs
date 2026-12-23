@@ -219,6 +219,40 @@ impl LavmfxApp {
         }
     }
 
+    /// A value sent to Timecode out's `source` or `fps` list
+    /// (`/composition/timecode/source`, like its Start / Reset buttons):
+    /// whether one was picked. `None` for other lists.
+    pub(super) fn timecode_choice(&mut self, key: &str, v: &lavmfx_core::control::Value) -> Option<bool> {
+        use lavmfx_core::control::{Value, norm, pick_option};
+        /// The option `v` picks from `names`, from `cur`; a name before a
+        /// number ("30" fps is not the 30th option).
+        fn pick(names: &[String], cur: usize, v: &Value) -> Option<usize> {
+            let by_name = |t: &str| names.iter().position(|n| norm(n) == norm(t));
+            match v {
+                Value::Str(t) if by_name(t).is_some() => by_name(t),
+                _ => pick_option(names.len(), cur, v, by_name),
+            }
+        }
+        let p = &mut self.prefs.timecode_out;
+        let picked = match key {
+            "source" => {
+                let names: Vec<String> = TcSource::ALL.iter().map(|s| s.label()).collect();
+                let cur = TcSource::ALL.iter().position(|s| *s == p.source).unwrap_or(0);
+                pick(&names, cur, v).map(|i| p.source = TcSource::ALL[i])
+            }
+            "fps" => {
+                let names: Vec<String> = Fps::ALL.iter().map(|f| f.label().to_owned()).collect();
+                let cur = Fps::ALL.iter().position(|f| *f == p.fps).unwrap_or(0);
+                pick(&names, cur, v).map(|i| p.fps = Fps::ALL[i])
+            }
+            _ => return None,
+        };
+        if picked.is_some() {
+            self.prefs_dirty = Some(Instant::now());
+        }
+        Some(picked.is_some())
+    }
+
     /// The lower half of the SMPTE panel.
     pub(super) fn timecode_out_section(&mut self, ui: &mut egui::Ui, devs: &lavmfx_audio::Devices) {
         let pal = theme::cur();
@@ -274,14 +308,16 @@ impl LavmfxApp {
                 };
                 weak(ui, "Source");
                 ui.horizontal(|ui| {
-                    egui::ComboBox::from_id_salt("tc-out-source")
+                    let r = egui::ComboBox::from_id_salt("tc-out-source")
                         .selected_text(p.source.label())
                         .show_ui(ui, |ui| {
                             for s in TcSource::ALL {
                                 ui.selectable_value(&mut p.source, s, s.label());
                             }
                         });
-                    egui::ComboBox::from_id_salt("tc-out-fps")
+                    let r = r.response.on_hover_text("Where the timecode we send comes from");
+                    signals_ui::button_target(ui, &r, LearnTarget::Address("/composition/timecode/source".into()));
+                    let r = egui::ComboBox::from_id_salt("tc-out-fps")
                         .selected_text(p.fps.label())
                         .width(80.0)
                         .show_ui(ui, |ui| {
@@ -291,6 +327,7 @@ impl LavmfxApp {
                         })
                         .response
                         .on_hover_text("Frame rate of the timecode we send");
+                    signals_ui::button_target(ui, &r, LearnTarget::Address("/composition/timecode/fps".into()));
                 });
                 ui.end_row();
                 if matches!(p.source, TcSource::Generator | TcSource::Timeline) {

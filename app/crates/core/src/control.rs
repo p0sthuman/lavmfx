@@ -220,7 +220,7 @@ pub enum TargetSet {
 /// One of `n` options picked by a value: a number from 1, a float 0..1 over
 /// them, a step or a press (the next / previous after `cur`, wrapping), or a
 /// name (`by_name`) or number as text.
-fn pick_option(n: usize, cur: usize, v: &Value, by_name: impl Fn(&str) -> Option<usize>) -> Option<usize> {
+pub fn pick_option(n: usize, cur: usize, v: &Value, by_name: impl Fn(&str) -> Option<usize>) -> Option<usize> {
     if n == 0 {
         return None;
     }
