@@ -631,6 +631,23 @@ impl MediaBin {
         }
     }
 
+    /// Play the way `voice` says. From Selected, One layer pins the bin
+    /// where it plays now (`selected`); One layer, Cycle and Poly start
+    /// from there too when no target is set, so the bin never ends up with
+    /// nowhere to play. One layer keeps one target.
+    pub fn set_voice(&mut self, voice: Voice, selected: Option<Id>) {
+        let was = self.voice;
+        self.voice = voice;
+        match voice {
+            Voice::Selected => {}
+            Voice::Mono if was == Voice::Selected && selected.is_some() => self.set_targets(&[selected.unwrap()]),
+            _ if self.targets.is_empty() => self.targets.extend(selected),
+            Voice::Mono => self.targets.truncate(1),
+            Voice::Cycle | Voice::Poly => {}
+        }
+        self.cycle = 0;
+    }
+
     /// The one layer it plays on and whether it's fixed there; `None` while
     /// launches spread over several (set over OSC, REST or an older version).
     pub fn one_layer(&self, layers: &[Id], selected: Option<Id>) -> Option<(Option<Id>, bool)> {
@@ -958,6 +975,23 @@ impl Composition {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn set_voice_starts_from_the_layer_it_plays_on() {
+        let mut b = MediaBin::new(&mut IdGen::default(), "B");
+        b.set_voice(Voice::Cycle, Some(7));
+        assert_eq!(b.targets, [7], "nothing ticked: the current layer");
+        b.toggle_target(8);
+        b.set_voice(Voice::Poly, Some(9));
+        assert_eq!(b.targets, [7, 8], "kept");
+        b.set_voice(Voice::Mono, Some(9));
+        assert_eq!(b.targets, [7], "one layer keeps one");
+        b.set_voice(Voice::Selected, Some(9));
+        assert_eq!((b.voice, b.targets.as_slice()), (Voice::Selected, &[7][..]));
+        b.set_voice(Voice::Mono, Some(9));
+        assert_eq!(b.targets, [9], "from Selected: pinned where it plays now");
+    }
+
     use super::*;
     use crate::model::{FrameRate, VideoFileInfo};
 

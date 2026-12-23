@@ -114,9 +114,11 @@ press: the next), `autopilot` (Off,
 Next, Previous, Random, like `trigger`; it's the autopilot of the layer the
 bin plays on), `autoeject`, `preload` and `clickpreview` (on / off;
 a press flips them; `clickpreview` on: a click on a clip in the bin shows it
-on the Preview Monitor instead of playing it). To play on several layers, which the bar doesn't
-offer, set `voice` (Cycle: each in turn, Poly: a free one) and tick the layers
-with `layers/<n>`.
+on the Preview Monitor instead of playing it). `voice` is the bar's Play On
+(Selected: the selected layer, Mono: one pinned layer, Cycle: the ticked
+layers in turn, Poly: a free one of them); a press on `voice/<name>` sets one
+mode. `layer/<n>` pins the bin to layer n, and `layers/<n>` ticks a layer of
+Cycle / Poly.
 
 Grid clips can be picked by value too: `/composition/layers/<n>/clip` (and
 `/composition/selectedlayer/clip`) takes a column number from 1 or a clip's

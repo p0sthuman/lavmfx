@@ -423,6 +423,15 @@ fn bin_action(comp: &Composition, sel: &Selection, segs: &[&str], v: &Value) -> 
             });
             Some(i.map_or(Outcome::Ignored, |i| out(BinCmd::Voice(V::ALL[i]))))
         }
+        // A press on one mode: `voice/cycle`.
+        ["voice", name] => {
+            let voice = crate::bin::Voice::from_name(name)?;
+            Some(if v.pressed() {
+                out(BinCmd::Voice(voice))
+            } else {
+                Outcome::Ignored
+            })
+        }
         ["autopilot"] => {
             use crate::bin::BinAutoPilot as A;
             // The autopilot of the layer the bin plays on.
@@ -473,6 +482,15 @@ fn bin_action(comp: &Composition, sel: &Selection, segs: &[&str], v: &Value) -> 
                 Some(0) => out(Targets(TargetSet::Selected)),
                 Some(k) => out(Targets(TargetSet::Only(ids[k - 1]))),
                 None => Outcome::Ignored,
+            })
+        }
+        // A press on one layer: the bin plays there (`layer/2`).
+        ["layer", n] => {
+            let layer = comp.layers.get(index(n)?)?.id;
+            Some(if v.pressed() {
+                out(Targets(TargetSet::Only(layer)))
+            } else {
+                Outcome::Ignored
             })
         }
         ["layers", n] => {
@@ -2277,6 +2295,13 @@ mod tests {
         assert_eq!(go("voice", Value::Int(1)), bin(Voice(V::Selected)));
         assert_eq!(go("voice", Value::Str("poly".into())), bin(Voice(V::Poly)));
         assert_eq!(go("voice", Value::Bool(true)), Outcome::Ignored);
+        // One mode or one layer by a press of its own.
+        assert_eq!(go("voice/cycle", Value::Trigger), bin(Voice(V::Cycle)));
+        assert_eq!(go("voice/selected", Value::Bool(false)), Outcome::Ignored, "a release");
+        assert_eq!(go("voice/nope", Value::Trigger), Outcome::Unknown);
+        let only = |l| bin(Targets(TargetSet::Only(l)));
+        assert_eq!(go("layer/2", Value::Trigger), only(layers[1]));
+        assert_eq!(go("layer/9", Value::Trigger), Outcome::Unknown);
         assert_eq!(go("clear", Value::Trigger), bin(Clear));
         assert_eq!(go("clear", Value::Float(0.0)), Outcome::Ignored, "a release");
         // Autopilot: Off, Next, Previous, Random.
