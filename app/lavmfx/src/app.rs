@@ -5643,12 +5643,20 @@ impl LavmfxApp {
                     .on_hover_text("Drag: move the layer up or down in the group (the grid follows)");
             }
             let rest = row.with_min_x(grip.right() + 2.0);
-            let name = &self.comp.layers[l].name.value;
+            // The layer's own name, as the grid shows it (its position, which
+            // changes when layers move, is in the hover).
+            let own = self.comp.layers[l].name.value.trim();
+            let name = if own.is_empty() {
+                format!("Layer {}", l + 1)
+            } else {
+                own.to_owned()
+            };
             // An empty right text takes the spare width: the name sits left.
-            let button = egui::Button::selectable(self.selected_layer == Some(l), format!("L{}  {name}", l + 1));
-            let r = ui
-                .put(rest, button.truncate().right_text(""))
-                .on_hover_text(format!("{name}\nClick: select it. Double-click: its Layer panel"));
+            let button = egui::Button::selectable(self.selected_layer == Some(l), name.as_str());
+            let r = ui.put(rest, button.truncate().right_text("")).on_hover_text(format!(
+                "{name} (layer {} in the grid)\nClick: select it. Double-click: its Layer panel",
+                l + 1
+            ));
             if r.double_clicked() {
                 act = GroupLayersAct::Open(l);
             } else if r.clicked() {
