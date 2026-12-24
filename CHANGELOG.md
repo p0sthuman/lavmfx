@@ -3,21 +3,12 @@
 What changed in each LAVMFX release. Downloads are on the
 [Releases](https://github.com/p0sthuman/lavmfx/releases) page.
 
-## Unreleased
-
-### Fixed
-
-- Dragging the playhead in the Clip panel hardly moved the picture with H.264
-  and other files that take a moment to seek: it stood still until the mouse
-  did. The picture now follows the drag. Files with many seconds between
-  keyframes are still slow when dragged backward fast.
-
-## 0.5.2 (pre-release)
+## 0.5.3 (pre-release)
 
 Memory no longer grows during long shows, a compact Clip panel, layer groups
 you can build and play without the grid, and drop-down lists that MIDI, keys,
-OSC and signals can drive. (0.5.1 was not published: 0.5.2 brings its
-changes.)
+OSC and signals can drive. (0.5.1 and 0.5.2 were not published: 0.5.3 brings
+their changes.)
 From 0.3.5, this update installs from the app.
 
 ### Changed
@@ -73,6 +64,10 @@ From 0.3.5, this update installs from the app.
   to the beat while it is that fast.
 - Sources (generators, cameras, NDI, …) and rendered files can be dragged into
   a Media Bin, onto a place on the page or onto a page's tab.
+- Dragging the playhead in the Clip panel hardly moved the picture with H.264
+  and other files that take a moment to seek: it stood still until the mouse
+  did. The picture now follows the drag. Files with many seconds between
+  keyframes are still slow when dragged backward fast.
 
 ## 0.5.0 (pre-release)
 
