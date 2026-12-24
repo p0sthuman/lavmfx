@@ -21,7 +21,7 @@ use crate::playback::{Opening, Playback, Slot};
 /// A file opened ahead for a bin clip: still opening, or open.
 enum Ahead {
     Opening(Opening),
-    Ready(lavmfx_media::Player),
+    Ready(Box<lavmfx_media::Player>),
 }
 
 /// A launch waiting for its quantise boundary: (beat, bin id, clip id, layer
@@ -378,7 +378,7 @@ impl LavmfxApp {
             self.opening[li] = None;
             let old = self.playing[li].take();
             self.transition_out(li, old);
-            let mut pb = Playback::new(player, slot, 0.0);
+            let mut pb = Playback::new(*player, slot, 0.0);
             pb.crossfade_on = true;
             pb.native_bc = self.native_bc;
             self.playing[li] = Some(pb);
@@ -633,7 +633,7 @@ impl LavmfxApp {
                 && let Some(r) = o.poll()
             {
                 match r {
-                    Ok(p) => *a = Ahead::Ready(p),
+                    Ok(p) => *a = Ahead::Ready(Box::new(p)),
                     Err(e) => {
                         log::warn!("bin: opening clip {id} ahead failed: {e}");
                         failed.push(*id);
