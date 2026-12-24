@@ -195,22 +195,14 @@ impl LavmfxApp {
             return;
         }
         let snap = self.comp.clone();
-        let (tx, rx) = mpsc::channel();
-        std::thread::spawn(move || {
-            let _ = tx.send(showcues::edit_values(&snap));
-        });
-        self.cue_state.rec_job = Some(rx);
+        self.cue_state.rec_job = Some(crate::worker::run(move || showcues::edit_values(&snap)));
     }
 
     /// Base look: collect the addresses on a worker; the cue is added when
     /// they're in ([`tick_cues`](Self::tick_cues)).
     fn start_base_look(&mut self) {
         let snap = self.comp.clone();
-        let (tx, rx) = mpsc::channel();
-        std::thread::spawn(move || {
-            let _ = tx.send(showcues::base_look_addresses(&snap));
-        });
-        self.cue_state.look_job = Some(rx);
+        self.cue_state.look_job = Some(crate::worker::run(move || showcues::base_look_addresses(&snap)));
     }
 
     /// Recall cue `i` with its fade.

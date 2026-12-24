@@ -46,6 +46,9 @@ and drop-down lists that MIDI, keys, OSC and signals can drive.
 
 ### Fixed
 
+- Memory grew with every edit in a big show, to 21 GB over one night: the
+  background work after an edit kept its memory each time (3 GB for a minute
+  of edits with 4000 clip slots). It now uses the same memory again.
 - Undo took up to 5 GB of memory in a big show: each of its 100 steps was a
   full copy of the composition (about 50 MB with 4000 clip slots). A step now
   keeps only the clips that changed, about 1 MB in the same show.

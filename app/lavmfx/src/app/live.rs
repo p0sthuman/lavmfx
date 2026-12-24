@@ -993,19 +993,16 @@ impl LavmfxApp {
             && t.elapsed().as_secs_f32() > 0.3
         {
             self.history_poke = None;
-            // Snapshot now (a cheap clone); the undo step is made from it on a worker
-            // thread so big compositions don't freeze the UI after every edit.
+            // Snapshot now (a cheap clone); the undo step is made from it on the
+            // worker so big compositions don't freeze the UI after every edit.
             let snap = self.comp.clone();
             let base = self.history.base();
             // An armed cue (REC) also wants the values, to find what was edited.
             let rec = self.cue_recording();
-            let (tx, rx) = std::sync::mpsc::channel();
-            std::thread::spawn(move || {
+            self.history_job = Some(crate::worker::run(move || {
                 let values = rec.then(|| lavmfx_core::showcues::edit_values(&snap));
-                let step = lavmfx_core::history::Step::new(snap, base.as_deref());
-                let _ = tx.send((step, values));
-            });
-            self.history_job = Some(rx);
+                (lavmfx_core::history::Step::new(snap, base.as_deref()), values)
+            }));
         }
     }
 

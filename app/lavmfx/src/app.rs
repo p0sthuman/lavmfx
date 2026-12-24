@@ -1721,11 +1721,7 @@ impl LavmfxApp {
     /// big compositions don't stall Ctrl+S).
     fn mark_saved(&mut self) {
         let snap = self.comp.clone();
-        let (tx, rx) = mpsc::channel();
-        std::thread::spawn(move || {
-            let _ = tx.send(Self::saved_fingerprint(&snap));
-        });
-        self.saved_job = Some(rx);
+        self.saved_job = Some(crate::worker::run(move || Self::saved_fingerprint(&snap)));
     }
 
     /// Changed since the last save / open / new.
