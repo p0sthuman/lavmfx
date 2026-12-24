@@ -73,6 +73,8 @@ When a check needs sound, start at a low volume.
 
 ## New features to try
 
+- **Compact Clip panel:** the faders, timeline and rows with video, audio,
+  generator, folder and Media Bin clips, in wide and narrow panels.
 - **Random play mode** (Clip panel › Play mode › Random): Interval, Distance
   and Random, on Timeline and BPM Sync clips, with long-GOP files (H.264)
   as well as HAP.
@@ -92,7 +94,8 @@ When a check needs sound, start at a low volume.
   - Add, jump to, rename and move cue points.
   - Jump while the clip plays backward or is paused.
   - On a clip that isn't playing, a jump starts it at that cue.
-- **In / out points** (Clip › Transport, the handles at the bar's ends):
+- **In / out points** (Clip panel, the handles at the timeline's ends and the
+  buttons beside it, which set them at the playhead):
   - Drag both in while the clip plays: Loop, Bounce, Play Once, Random and
     backward play stay between them; the sound follows.
   - BPM Sync: the trimmed part fills the beats.
