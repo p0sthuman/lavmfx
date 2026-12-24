@@ -3,27 +3,12 @@
 What changed in each LAVMFX release. Downloads are on the
 [Releases](https://github.com/p0sthuman/lavmfx/releases) page.
 
-## Unreleased
-
-### Changed
-
-- The mouse wheel moves sliders, knobs and control panels twice as far: 8 % of
-  the range per notch. With Shift it stays fine (0.4 %).
-
-### Fixed
-
-- A clip that had played faster than it can be decoded (BPM Sync at 1 beat, a
-  high speed) kept racing after it was set back to a normal length, until it
-  was paused. It is now back in time within a second or two, and stays closer to the
-  beat while it is that fast.
-- Sources (generators, cameras, NDI, …) and rendered files can be dragged into
-  a Media Bin, onto a place on the page or onto a page's tab.
-
-## 0.5.1 (pre-release)
+## 0.5.2 (pre-release)
 
 Memory no longer grows during long shows, a compact Clip panel, layer groups
 you can build and play without the grid, and drop-down lists that MIDI, keys,
-OSC and signals can drive.
+OSC and signals can drive. (0.5.1 was not published: 0.5.2 brings its
+changes.)
 From 0.3.5, this update installs from the app.
 
 ### Changed
@@ -41,6 +26,8 @@ From 0.3.5, this update installs from the app.
   on it"; bins with that box ticked open as One.
 - A layer group always stays one block: a layer that joins moves next to the
   group, and one that leaves from the middle moves above it.
+- The mouse wheel moves sliders, knobs and control panels twice as far: 8 % of
+  the range per notch. With Shift it stays fine (0.4 %).
 
 ### Added
 
@@ -71,6 +58,12 @@ From 0.3.5, this update installs from the app.
   full copy of the composition (about 50 MB with 4000 clip slots). A step now
   keeps only the clips that changed, about 1 MB in the same show.
 - Linux: decoder threads keep less freed memory after clips close.
+- A clip that had played faster than it can be decoded (BPM Sync at 1 beat, a
+  high speed) kept racing after it was set back to a normal length, until it
+  was paused. It is now back in time within a second or two, and stays closer
+  to the beat while it is that fast.
+- Sources (generators, cameras, NDI, …) and rendered files can be dragged into
+  a Media Bin, onto a place on the page or onto a page's tab.
 
 ## 0.5.0 (pre-release)
 
