@@ -1743,9 +1743,9 @@ mod wheel_tests {
     #[test]
     fn the_wheel_moves_panel_controls() {
         let close = |a: f64, b: f64| (a - b).abs() < 1e-9;
-        // A slider: 3 notches of 0.04.
+        // A slider: 3 notches of 0.08.
         let v = wheel(Kind::Slider, |b| set(b, 0.7));
-        assert!(close(v, 0.58), "{v}");
+        assert!(close(v, 0.46), "{v}");
         // With 5 steps (0, .25, .5, .75, 1): a notch is a step.
         let v = wheel(Kind::Slider, |b| {
             set(b, 0.75);
@@ -1756,9 +1756,9 @@ mod wheel_tests {
         assert!(close(v, 0.0), "{v}");
         // A multi-slider: the fader under the pointer (the first).
         let v = wheel(Kind::Multi, |b| set(b, 0.5));
-        assert!(close(v, 0.38), "{v}");
+        assert!(close(v, 0.26), "{v}");
         // An XY pad: Y (Shift: X).
         let v = wheel(Kind::Pad, |b| set(b, 0.5));
-        assert!(close(v, 0.38), "{v}");
+        assert!(close(v, 0.26), "{v}");
     }
 }
