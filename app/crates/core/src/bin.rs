@@ -908,6 +908,16 @@ impl Composition {
         b.insert_copy(&mut self.ids, page, at, clip)
     }
 
+    /// Put a new clip of the source `name` (as [`Clip::load_source`] takes it)
+    /// on page `page` of bin `id` at `at`; its slot.
+    pub fn insert_bin_source(&mut self, id: Id, page: usize, at: usize, name: &str) -> Option<Slot> {
+        let mut clip = Clip::empty(&mut self.ids);
+        if !clip.load_source(&mut self.ids, name) {
+            return None;
+        }
+        self.bin_mut(id)?.insert(page, at, clip)
+    }
+
     /// A bin clip by id: (bin index, slot).
     pub fn find_bin_clip(&self, id: Id) -> Option<(usize, Slot)> {
         self.bins
@@ -994,6 +1004,30 @@ mod tests {
 
     use super::*;
     use crate::model::{FrameRate, VideoFileInfo};
+
+    #[test]
+    fn a_source_goes_into_a_bin_where_it_is_dropped() {
+        let mut c = comp();
+        let id = c.add_bin("B");
+        let names = |c: &Composition| -> Vec<String> {
+            let clips = &c.bin(id).unwrap().pages[0].clips;
+            clips.iter().map(|x| x.name.value.clone()).collect()
+        };
+        assert_eq!(c.insert_bin_source(id, 0, usize::MAX, "Gradient"), Some((0, 0)));
+        assert_eq!(c.insert_bin_source(id, 0, 0, "Checkered"), Some((0, 0)), "before it");
+        assert_eq!(names(&c), ["Checkered", "Gradient"]);
+        // Onto a gap: fills it, the others keep their slots.
+        let first = c.bin(id).unwrap().pages[0].clips[0].id;
+        let Composition { bins, ids, .. } = &mut c;
+        bins.iter_mut()
+            .find(|b| b.id == id)
+            .unwrap()
+            .remove_leaving_gaps(ids, 0, &[first]);
+        assert_eq!(c.insert_bin_source(id, 0, 0, "Solid Color"), Some((0, 0)));
+        assert_eq!(names(&c), ["Solid Color", "Gradient"]);
+        assert_eq!(c.insert_bin_source(id, 0, 0, "No Such Source"), None);
+        assert_eq!(names(&c).len(), 2);
+    }
 
     #[test]
     fn a_bin_clip_finds_its_file_in_the_grid_row() {

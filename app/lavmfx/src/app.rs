@@ -6629,6 +6629,7 @@ impl eframe::App for LavmfxApp {
             self.preview_fx_on = false;
         }
         self.effect_drop_on_grid(&ctx);
+        self.source_drop_on_bin(&ctx);
         self.bin_drag_release(&ctx);
         self.layout_dialog(&ctx);
         self.rename_dialog(&ctx);

@@ -378,7 +378,7 @@ impl LavmfxApp {
                                 .sense(egui::Sense::click_and_drag()),
                         )
                         .on_hover_text(format!(
-                            "{}\n{} frames · {:.1} s\nDrag onto a clip slot · double-click: load into the selected slot",
+                            "{}\n{} frames · {:.1} s\nDrag onto a clip slot or a Media Bin · double-click: load into the selected slot",
                             r.path.display(),
                             r.frames,
                             r.seconds
