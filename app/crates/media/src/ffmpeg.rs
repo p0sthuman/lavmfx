@@ -68,6 +68,8 @@ pub struct FfmpegDecoder {
     mode: Mode,
     /// Drop frames that end before this (accurate seek).
     skip_until: Option<Duration>,
+    /// Time of the frame decoded last, until a seek or the end of the file.
+    decoded: Option<Duration>,
     frame: ff::frame::Video,
     sw_frame: ff::frame::Video,
     scaler: Option<(Pixel, u32, u32, ff::software::scaling::Context)>,
@@ -200,6 +202,7 @@ impl FfmpegDecoder {
             start_pts,
             mode,
             skip_until: None,
+            decoded: None,
             frame: ff::frame::Video::empty(),
             sw_frame: ff::frame::Video::empty(),
             scaler: None,
@@ -210,6 +213,43 @@ impl FfmpegDecoder {
     fn pts_to_duration(&self, pts: Option<i64>) -> Duration {
         let pts = pts.unwrap_or(self.start_pts) - self.start_pts;
         Duration::from_secs_f64((pts as f64 * f64::from(self.time_base)).max(0.0))
+    }
+
+    /// Decoding on from here gets to `t` sooner than a seek: `t` is ahead and
+    /// no keyframe lies between.
+    fn reads_on_to(&self, t: Duration) -> bool {
+        let Mode::Decode { eof_sent: false, .. } = self.mode else {
+            return false;
+        };
+        // The frame showing at `t` must still be to come.
+        let Some(at) = self.decoded.filter(|at| *at + self.info.frame_duration() <= t) else {
+            return false;
+        };
+        let ticks = |t: Duration| (t.as_secs_f64() / f64::from(self.time_base)) as i64 + self.start_pts;
+        // SAFETY: the stream belongs to `self.input`, which is open and only
+        // used by this thread; the index entries are read before it's used again.
+        let (keyframe, end) = unsafe {
+            let st = (*self.input.as_ptr()).streams.add(self.stream).read();
+            let time = |e: *const ffi::AVIndexEntry| (!e.is_null()).then(|| (*e).timestamp);
+            (
+                time(ffi::avformat_index_get_entry_from_timestamp(
+                    st,
+                    ticks(t),
+                    ffi::AVSEEK_FLAG_BACKWARD,
+                )),
+                time(ffi::avformat_index_get_entry(
+                    st,
+                    ffi::avformat_index_get_entries_count(st) - 1,
+                )),
+            )
+        };
+        match (keyframe, end) {
+            (Some(k), _) if k > ticks(at) => false,
+            // The file's index covers `t`: there is no keyframe on the way.
+            (Some(_), Some(end)) if end >= ticks(t) => true,
+            // Unknown: only a short way.
+            _ => t - at <= Duration::from_secs(1),
+        }
     }
 
     fn path(&self) -> PathBuf {
@@ -387,6 +427,11 @@ impl VideoDecoder for FfmpegDecoder {
     }
 
     fn seek(&mut self, t: Duration) -> Result<()> {
+        if self.reads_on_to(t) {
+            self.skip_until = Some(t);
+            return Ok(());
+        }
+        self.decoded = None;
         // Seek to the keyframe at or before t, then decode forward to t. The
         // demuxer may land on the frame *after* t (some .mov indexes round to
         // the nearest frame), so aim one frame early.
@@ -412,6 +457,7 @@ impl VideoDecoder for FfmpegDecoder {
                         None
                     } else {
                         let pts = self.pts_to_duration(self.frame.timestamp());
+                        self.decoded = Some(pts);
                         if !self.keep(pts) {
                             continue; // skip the conversion for frames we drop
                         }

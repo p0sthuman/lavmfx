@@ -28,7 +28,10 @@ const QUEUE: usize = 4;
 const MAX_BEHIND: f64 = 1.0;
 
 enum Cmd {
-    Seek { generation: u64, pos: f64 },
+    /// `one`: decode one frame, then wait for the next command.
+    Seek { generation: u64, pos: f64, one: bool },
+    /// After a `one` seek: read on from there.
+    ReadOn,
 }
 
 struct Tagged {
@@ -49,6 +52,8 @@ pub struct Player {
     next: Option<Tagged>,
     /// Unwrapped time of the newest frame received since the last seek.
     received: Option<f64>,
+    /// Picture (by number) the last seek went to, while scrubbing.
+    scrubbed: Option<i64>,
     /// When the last seek was sent, and how long its first frame took.
     sought: Instant,
     seek_took: Duration,
@@ -86,6 +91,7 @@ impl Player {
             shown_generation: 0,
             next: None,
             received: None,
+            scrubbed: None,
             sought: Instant::now(),
             seek_took: Duration::ZERO,
             thread: Some(thread),
@@ -112,12 +118,41 @@ impl Player {
         self.send_seek(pos);
     }
 
+    /// Follow a dragged playhead to `pos`, called for every picture of the
+    /// interface. Unlike [`Self::seek`] a finished picture is shown even when
+    /// the pointer has moved on since, so a file that takes longer than that
+    /// to seek still moves along. The decoder stops at each picture: reading
+    /// ahead it would pass the next one, and have to go back to a keyframe.
+    /// Call [`Self::scrub_end`] when the drag is over.
+    pub fn scrub(&mut self, pos: f64) {
+        let fd = self.info.frame_duration().as_secs_f64().max(1e-3);
+        let picture = (pos / fd + 1e-6).floor() as i64;
+        if self.scrubbed != Some(picture) {
+            self.send(pos, true);
+            self.scrubbed = Some(picture);
+        }
+    }
+
+    /// The drag is over: read on from its last picture. Does nothing when
+    /// there was none.
+    pub fn scrub_end(&mut self) {
+        if self.scrubbed.take().is_some()
+            && let Some(tx) = &self.cmd
+        {
+            let _ = tx.send(Cmd::ReadOn);
+        }
+    }
+
     /// A seek was sent whose frame hasn't been shown yet.
     pub fn seek_pending(&self) -> bool {
         self.shown_generation < self.generation
     }
 
     fn send_seek(&mut self, pos: f64) {
+        self.send(pos, false);
+    }
+
+    fn send(&mut self, pos: f64, one: bool) {
         // A still's one frame is decoded once and stays: seeking can't change it.
         if self.info.is_still {
             return;
@@ -125,11 +160,13 @@ impl Player {
         self.generation += 1;
         self.next = None;
         self.received = None;
+        self.scrubbed = None;
         self.sought = Instant::now();
         if let Some(tx) = &self.cmd {
             let _ = tx.send(Cmd::Seek {
                 generation: self.generation,
                 pos,
+                one,
             });
         }
     }
@@ -177,6 +214,7 @@ impl Player {
         // seek is never cut short by the next one. In between it reads on for
         // twice as long as the seek took: only seeking looks choppy.
         if self.next.is_none()
+            && self.scrubbed.is_none()
             && self.received.is_some_and(|t| pos - t > MAX_BEHIND)
             && self.sought.elapsed() >= self.seek_took * 3
         {
@@ -256,12 +294,14 @@ fn decode_loop(mut dec: Box<dyn VideoDecoder>, cmds: Receiver<Cmd>, frames: Sync
     let (mut generation, mut lap) = (0u64, 0i64);
     let mut pending: Option<Tagged> = None;
     let mut empty_laps = 0;
+    // Scrubbing: stop after one frame; it has been decoded.
+    let (mut one, mut parked) = (false, false);
 
     loop {
         // Commands: drain everything, keep the newest seek. Wait briefly only
         // when the queue is full (pending frame waiting for room).
         let mut seek = None;
-        let mut wait = pending.is_some() || empty_laps >= 2;
+        let mut wait = pending.is_some() || empty_laps >= 2 || parked;
         loop {
             let r = if wait {
                 wait = false;
@@ -273,7 +313,15 @@ fn decode_loop(mut dec: Box<dyn VideoDecoder>, cmds: Receiver<Cmd>, frames: Sync
                 cmds.try_recv()
             };
             match r {
-                Ok(Cmd::Seek { generation: g, pos }) => seek = Some((g, pos)),
+                Ok(Cmd::Seek {
+                    generation,
+                    pos,
+                    one: o,
+                }) => {
+                    seek = Some((generation, pos));
+                    (one, parked) = (o, false);
+                }
+                Ok(Cmd::ReadOn) => (one, parked) = (false, false),
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => return,
             }
@@ -289,10 +337,11 @@ fn decode_loop(mut dec: Box<dyn VideoDecoder>, cmds: Receiver<Cmd>, frames: Sync
             }
         }
 
-        if pending.is_none() && empty_laps < 2 {
+        if pending.is_none() && empty_laps < 2 && !parked {
             match dec.next_frame() {
                 Ok(Some(frame)) => {
                     empty_laps = 0;
+                    parked = one;
                     pending = Some(Tagged { generation, lap, frame });
                 }
                 Ok(None) if still => {
@@ -565,6 +614,71 @@ mod tests {
         assert_eq!(shown, 0, "no new frames after the first");
         assert!(!p.seek_pending());
         assert_eq!(decodes.load(std::sync::atomic::Ordering::Relaxed), 1);
+    }
+
+    /// 10 fps and 100 s long; every seek takes 40 ms.
+    struct SlowSeek(Slow);
+
+    impl VideoDecoder for SlowSeek {
+        fn info(&self) -> &MediaInfo {
+            self.0.info()
+        }
+        fn seek(&mut self, t: Duration) -> Result<()> {
+            std::thread::sleep(Duration::from_millis(40));
+            self.0.seek(t)
+        }
+        fn next_frame(&mut self) -> Result<Option<VideoFrame>> {
+            self.0.next_frame()
+        }
+    }
+
+    /// Dragging the playhead over a file that seeks slower than the interface
+    /// draws: pictures keep coming, the last one is where the drag ended, and
+    /// then the clip plays on from there.
+    #[test]
+    fn a_drag_shows_pictures_all_the_way() {
+        let mut info = fake_decoder().info;
+        info.duration = Duration::from_secs(100);
+        let mut p = Player::new(Box::new(SlowSeek(Slow(Fake { info, i: 0 }))));
+        let (mut pictures, mut shown) = (0, 0.0);
+        let mut tick = |p: &mut Player, pos: f64| {
+            if let Some(f) = p.update(pos) {
+                shown = f.pts.as_secs_f64();
+                pictures += 1;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+            (pictures, shown)
+        };
+        // 0.6 s of dragging, 5 ms apart: at most 13 seeks fit.
+        let mut moving = 0;
+        for i in 0..120 {
+            let pos = 50.0 - f64::from(i) * 0.3;
+            p.scrub(pos);
+            moving = tick(&mut p, pos).0;
+        }
+        assert!(moving >= 4, "{moving} pictures while dragging");
+        // Held still: the picture there, and no more seeks.
+        let end = 50.0 - 119.0 * 0.3;
+        let sent = p.generation;
+        for _ in 0..60 {
+            p.scrub(end);
+            tick(&mut p, end);
+        }
+        assert_eq!(p.generation, sent);
+        assert!((shown - end).abs() <= 0.1 + 1e-6, "{shown} for {end}");
+        // Let go: it plays on without another seek.
+        p.scrub_end();
+        let mut pos = end;
+        let mut last = 0.0;
+        for _ in 0..100 {
+            pos += 0.01;
+            if let Some(f) = p.update(pos) {
+                last = f.pts.as_secs_f64();
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(p.generation, sent);
+        assert!((last - pos).abs() <= 0.2, "{last} for {pos}");
     }
 
     #[test]

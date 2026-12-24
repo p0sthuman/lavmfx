@@ -545,6 +545,11 @@ impl Playback {
     /// Advance by `dt` seconds of composition time.
     pub fn tick(&mut self, dt: f64) -> Tick {
         self.tick_folder(dt);
+        if !self.scrubbing
+            && let Some(p) = &mut self.player
+        {
+            p.scrub_end();
+        }
         if self.follow_region() && !self.scrubbing {
             let at = self.file_at();
             if let Some(p) = &mut self.player {
@@ -796,7 +801,7 @@ impl Playback {
         self.head.jump(offset - lo, len);
         let at = self.file_at();
         if let Some(p) = &mut self.player {
-            p.seek(at);
+            if self.scrubbing { p.scrub(at) } else { p.seek(at) }
         }
     }
 
