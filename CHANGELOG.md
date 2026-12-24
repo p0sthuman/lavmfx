@@ -3,6 +3,22 @@
 What changed in each LAVMFX release. Downloads are on the
 [Releases](https://github.com/p0sthuman/lavmfx/releases) page.
 
+## Unreleased
+
+### Changed
+
+- The mouse wheel moves sliders, knobs and control panels twice as far: 8 % of
+  the range per notch. With Shift it stays fine (0.4 %).
+
+### Fixed
+
+- A clip that had played faster than it can be decoded (BPM Sync at 1 beat, a
+  high speed) kept racing after it was set back to a normal length, until it
+  was paused. It is now back in time within a second or two, and stays closer to the
+  beat while it is that fast.
+- Sources (generators, cameras, NDI, …) and rendered files can be dragged into
+  a Media Bin, onto a place on the page or onto a page's tab.
+
 ## 0.5.1 (pre-release)
 
 Memory no longer grows during long shows, a compact Clip panel, layer groups
