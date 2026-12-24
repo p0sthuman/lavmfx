@@ -16,6 +16,7 @@ use lavmfx_core::Id;
 use lavmfx_core::bin::{BinAutoPilot, SortKey, Voice};
 use lavmfx_core::defaults::CLIP_BEAT_SNAP;
 
+use super::effects_ui::SourceDrop;
 use super::shortcuts::{LearnTarget, learn_target};
 use super::{LavmfxApp, dock, theme, widgets};
 
@@ -434,7 +435,7 @@ impl LavmfxApp {
     /// One tab per bin, like the clip grid's deck tabs; + adds a bin.
     fn bin_tabs(&mut self, ui: &mut egui::Ui, view: &mut BinView, acts: &mut Vec<Act>) {
         let pal = theme::pal(ui);
-        let dragging_clip = egui::DragAndDrop::has_payload_of_type::<BinClipDrag>(ui.ctx());
+        let dragging_clip = clip_or_source_dragged(ui.ctx());
         let pos = ui.ctx().pointer_latest_pos();
         let count = self.comp.bins.len();
         ui.horizontal_wrapped(|ui| {
@@ -455,7 +456,7 @@ impl LavmfxApp {
                 let r = ui
                     .selectable_label(i == view.bin, &b.name)
                     .on_hover_text("Double-click to rename; right-click for more");
-                // A bin clip dropped on another bin's tab goes to its shown page.
+                // A bin clip or source dropped on another bin's tab goes to its shown page.
                 if i != view.bin {
                     self.bin_drops.cur.tabs.push((r.rect, b.id, b.page));
                     if dragging_clip && pos.is_some_and(|p| r.rect.contains(p)) {
@@ -743,7 +744,7 @@ impl LavmfxApp {
         let bin = &self.comp.bins[n];
         let (bin_id, shown, count) = (bin.id, bin.page, bin.pages.len());
         let pal = theme::pal(ui);
-        let dragging_clip = egui::DragAndDrop::has_payload_of_type::<BinClipDrag>(ui.ctx());
+        let dragging_clip = clip_or_source_dragged(ui.ctx());
         let pos = ui.ctx().pointer_latest_pos();
         let row = ui.horizontal_wrapped(|ui| {
             for (i, page) in bin.pages.iter().enumerate() {
@@ -861,9 +862,9 @@ impl LavmfxApp {
         let selected_layer = self.selected_layer;
         let page_i = self.comp.bins[n].page;
         let shown: Vec<usize> = self.comp.bins[n].search(page_i, &view.search);
-        // Something that could land here is being dragged: a bin clip, grid clips or files.
-        let bin_drag = egui::DragAndDrop::payload::<BinClipDrag>(&ctx).map(|d| *d);
-        let incoming = bin_drag.is_some() || self.clip_drag.is_some() || ctx.input(|i| !i.raw.hovered_files.is_empty());
+        // Something that could land here is being dragged: a bin clip, a source, grid clips or files.
+        let incoming =
+            clip_or_source_dragged(&ctx) || self.clip_drag.is_some() || ctx.input(|i| !i.raw.hovered_files.is_empty());
         let area = ui.available_rect_before_wrap();
         let thumbs = &mut self.thumbs;
         let drops = &mut self.bin_drops;
@@ -876,7 +877,7 @@ impl LavmfxApp {
         } else if page.clips.is_empty() {
             ui.add_space(12.0);
             ui.label(
-                RichText::new("Drop files, folders or clips from the grid here")
+                RichText::new("Drop files, folders, sources or clips from the grid here")
                     .weak()
                     .italics(),
             );
@@ -1287,7 +1288,10 @@ impl LavmfxApp {
                         });
                     if let Some((a, b)) = line {
                         let off = if view.list { vec2(0.0, -1.5) } else { vec2(-2.0, 0.0) };
-                        painter.line_segment([a + off, b + off], egui::Stroke::new(3.0, pal.drop));
+                        // Before the first tile it stays inside the panel.
+                        let inside = area.min + vec2(1.5, 1.5);
+                        let line = [(a + off).max(inside), (b + off).max(inside)];
+                        painter.line_segment(line, egui::Stroke::new(3.0, pal.drop));
                     }
                 }
                 _ => {
@@ -1831,6 +1835,35 @@ impl LavmfxApp {
         }
     }
 
+    /// A source (or rendered file) dragged from its list and released over a
+    /// bin: a new clip on the page at the drop.
+    pub(super) fn source_drop_on_bin(&mut self, ctx: &egui::Context) {
+        if !egui::DragAndDrop::has_payload_of_type::<SourceDrop>(ctx) || !ctx.input(|i| i.pointer.any_released()) {
+            return;
+        }
+        let Some(t) = ctx.pointer_latest_pos().and_then(|p| self.bin_drops.at(p)) else {
+            return;
+        };
+        let Some(s) = super::effects_ui::take::<SourceDrop>(ctx) else {
+            return;
+        };
+        if let Some(path) = s.name.strip_prefix(super::render_ui::FILE_PREFIX) {
+            self.files_to_bin(&[PathBuf::from(path)], t);
+            return;
+        }
+        let (bin, page, index) = match t {
+            BinTarget::At { bin, page, index } => (bin, page, index),
+            BinTarget::Page { bin, page } => (bin, page, usize::MAX),
+        };
+        let added = self.comp.insert_bin_source(bin, page, index, &s.name);
+        if let Some((p, i)) = added
+            && let Some(b) = self.comp.bin_mut(bin)
+        {
+            b.set_page(page);
+            self.status = format!("{} added to {}", b.pages[p].clips[i].name.value, b.name);
+        }
+    }
+
     /// The Clip panel (dock tab), and effects dropped on it. A bin clip
     /// picked in a Media Bin is shown there: for the panel's draw it sits in
     /// a slot added at the end of the layer it plays on (else layer 1), so
@@ -2055,6 +2088,13 @@ impl LavmfxApp {
         );
         painter.galley(at, galley, theme::cur().overlay_text);
     }
+}
+
+/// Something a bin takes is being dragged inside the app: a bin clip, or a
+/// source from the Sources browser. (Grid clips have their own drag.)
+fn clip_or_source_dragged(ctx: &egui::Context) -> bool {
+    egui::DragAndDrop::has_payload_of_type::<BinClipDrag>(ctx)
+        || egui::DragAndDrop::has_payload_of_type::<SourceDrop>(ctx)
 }
 
 /// Per-panel views by tab index.

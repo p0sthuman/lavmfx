@@ -543,9 +543,9 @@ pub fn icon_button(ui: &mut egui::Ui, icon: Icon, on: bool, size: egui::Vec2, en
 /// How the mouse wheel steps a slider.
 #[derive(Clone, Copy)]
 pub enum Wheel {
-    /// 4 % of the range per notch.
+    /// 8 % of the range per notch.
     Linear,
-    /// 4 % of the log scale per notch (matches `Slider::logarithmic`);
+    /// 8 % of the log scale per notch (matches `Slider::logarithmic`);
     /// below `smallest` the value snaps to the range minimum.
     Log { smallest: f64 },
 }
@@ -583,7 +583,7 @@ impl Wheel {
 }
 
 /// Fraction of the range one wheel notch moves; Shift = fine.
-const WHEEL_STEP: f64 = 0.04;
+const WHEEL_STEP: f64 = 0.08;
 const WHEEL_FINE: f64 = 0.004;
 /// Trackpads report points; this many points count as one notch.
 const WHEEL_POINTS_PER_NOTCH: f32 = 30.0;

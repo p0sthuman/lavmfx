@@ -1086,7 +1086,7 @@ pub fn sources_browser(ui: &mut egui::Ui) -> Option<String> {
             ui.add(egui::Label::new(RichText::new(t).small().color(pal.text_weak)).wrap());
         });
     };
-    let load_hint = "Drag onto a clip slot · double-click: load into the selected slot";
+    let load_hint = "Drag onto a clip slot or a Media Bin · double-click: load into the selected slot";
     let mut area = egui::ScrollArea::vertical().auto_shrink([false, false]);
     // Debug: `LAVMFX_SCREENSHOT_SOURCES=end` shows the end of the list.
     if std::env::var("LAVMFX_SCREENSHOT_SOURCES").is_ok_and(|v| v == "end") {

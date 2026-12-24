@@ -21,6 +21,12 @@ use crate::{MediaInfo, OpenOptions, Result, VideoDecoder, VideoFrame};
 
 const QUEUE: usize = 4;
 
+/// Seconds of the clip the decoder may be behind the playhead. Further back
+/// (a clip played faster than it decodes, a stall) it seeks to the playhead:
+/// reading everything in between would keep the picture racing long after the
+/// clip is back at a normal speed.
+const MAX_BEHIND: f64 = 1.0;
+
 enum Cmd {
     Seek { generation: u64, pos: f64 },
 }
@@ -41,6 +47,11 @@ pub struct Player {
     /// Generation of the frame shown last.
     shown_generation: u64,
     next: Option<Tagged>,
+    /// Unwrapped time of the newest frame received since the last seek.
+    received: Option<f64>,
+    /// When the last seek was sent, and how long its first frame took.
+    sought: Instant,
+    seek_took: Duration,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -74,6 +85,9 @@ impl Player {
             hard_generation: 0,
             shown_generation: 0,
             next: None,
+            received: None,
+            sought: Instant::now(),
+            seek_took: Duration::ZERO,
             thread: Some(thread),
         }
     }
@@ -110,6 +124,8 @@ impl Player {
         }
         self.generation += 1;
         self.next = None;
+        self.received = None;
+        self.sought = Instant::now();
         if let Some(tx) = &self.cmd {
             let _ = tx.send(Cmd::Seek {
                 generation: self.generation,
@@ -119,7 +135,8 @@ impl Player {
     }
 
     /// Latest frame due at unwrapped position `pos`, if it differs from the
-    /// last one returned. Never blocks.
+    /// last one returned. Never blocks. Seeks when the decoder is more than
+    /// [`MAX_BEHIND`] behind.
     pub fn update(&mut self, pos: f64) -> Option<VideoFrame> {
         let (lap, offset) = split(pos, self.duration());
         let mut out = None;
@@ -142,6 +159,10 @@ impl Player {
                 }
                 continue;
             }
+            if self.received.is_none() {
+                self.seek_took = self.sought.elapsed();
+            }
+            self.received = Some(t.lap as f64 * self.duration() + t.frame.pts.as_secs_f64());
             let fresh = self.shown_generation < self.generation;
             let due = fresh || (t.lap, t.frame.pts.as_secs_f64()) <= (lap, offset + 1e-4);
             if due {
@@ -151,6 +172,15 @@ impl Player {
                 self.next = Some(t);
                 break;
             }
+        }
+        // `received` is empty until a seek's first frame is in, so a slow
+        // seek is never cut short by the next one. In between it reads on for
+        // twice as long as the seek took: only seeking looks choppy.
+        if self.next.is_none()
+            && self.received.is_some_and(|t| pos - t > MAX_BEHIND)
+            && self.sought.elapsed() >= self.seek_took * 3
+        {
+            self.seek(pos);
         }
         out
     }
@@ -391,6 +421,57 @@ mod tests {
         p.seek(3.5); // scrub into lap 3
         assert_eq!(frame_at(&mut p, 3.5), 5);
         assert_eq!(frame_at(&mut p, 4.05), 0);
+    }
+
+    /// 10 fps and 100 s long, 4 ms to decode a frame: at most 25× speed.
+    struct Slow(Fake);
+
+    impl VideoDecoder for Slow {
+        fn info(&self) -> &MediaInfo {
+            &self.0.info
+        }
+        fn seek(&mut self, t: Duration) -> Result<()> {
+            self.0.i = (t.as_secs_f64() * 10.0).floor() as u32;
+            Ok(())
+        }
+        fn next_frame(&mut self) -> Result<Option<VideoFrame>> {
+            std::thread::sleep(Duration::from_millis(4));
+            let i = self.0.i;
+            self.0.i = i % 10;
+            let f = self.0.next_frame()?.map(|f| VideoFrame {
+                pts: Duration::from_millis(u64::from(i) * 100),
+                ..f
+            });
+            self.0.i = i + 1;
+            Ok(f)
+        }
+    }
+
+    /// A clip played far faster than it decodes, then at normal speed: the
+    /// picture is where the playhead is, instead of racing after it.
+    #[test]
+    fn a_clip_that_was_too_fast_is_back_in_time_at_once() {
+        let mut info = fake_decoder().info;
+        info.duration = Duration::from_secs(100);
+        let mut p = Player::new(Box::new(Slow(Fake { info, i: 0 })));
+        let (mut pos, mut shown) = (0.0, 0.0);
+        let mut run = |speed: f64, ticks: u32| {
+            for _ in 0..ticks {
+                pos += 0.005 * speed;
+                if let Some(f) = p.update(pos) {
+                    shown = f.pts.as_secs_f64();
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            (pos, shown)
+        };
+        let (pos, _) = run(200.0, 80);
+        assert!(pos > 79.0);
+        let (pos, shown) = run(1.0, 60);
+        assert!(
+            (pos - shown).abs() <= MAX_BEHIND + 0.2,
+            "playhead {pos}, picture {shown}"
+        );
     }
 
     /// Stepping frame by frame and waiting for `caught_up` gives every frame
