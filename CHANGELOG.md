@@ -3,10 +3,12 @@
 What changed in each LAVMFX release. Downloads are on the
 [Releases](https://github.com/p0sthuman/lavmfx/releases) page.
 
-## Unreleased
+## 0.5.1 (pre-release)
 
-A compact Clip panel, layer groups you can build and play without the grid,
-and drop-down lists that MIDI, keys, OSC and signals can drive.
+Memory no longer grows during long shows, a compact Clip panel, layer groups
+you can build and play without the grid, and drop-down lists that MIDI, keys,
+OSC and signals can drive.
+From 0.3.5, this update installs from the app.
 
 ### Changed
 
