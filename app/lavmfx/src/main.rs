@@ -15,6 +15,7 @@ mod playback;
 mod sysload;
 mod thumbs;
 mod waves;
+mod worker;
 
 use std::path::PathBuf;
 use std::sync::Arc;
