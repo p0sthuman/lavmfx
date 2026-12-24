@@ -191,6 +191,21 @@ pub enum LearnTarget {
     Param(Id),
     /// A parameter's snap mark n (from 0).
     Mark(Id, usize),
+    /// One of a parameter's own settings: its address and then this
+    /// (`drive/mode`).
+    Sub(Id, &'static str),
+}
+
+impl LearnTarget {
+    /// The address, with the parameters' addresses to look ids up in.
+    pub fn address(&self, params: &HashMap<Id, String>) -> Option<String> {
+        match self {
+            LearnTarget::Address(a) => Some(a.clone()),
+            LearnTarget::Param(id) => params.get(id).cloned(),
+            LearnTarget::Mark(id, n) => params.get(id).map(|a| format!("{a}/marks/{}", n + 1)),
+            LearnTarget::Sub(id, s) => params.get(id).map(|a| format!("{a}/{s}")),
+        }
+    }
 }
 
 impl Learn {
@@ -262,6 +277,13 @@ fn frame_id() -> egui::Id {
 /// dragged signal can be dropped on it. Linked ones get their line here.
 pub fn learn_target(ui: &egui::Ui, rect: egui::Rect, t: LearnTarget) {
     super::signals_ui::link_mark(ui, rect, &t);
+    learn_area(ui, rect, t);
+}
+
+/// More room for a control already registered with [`learn_target`] (its
+/// name beside it): learn mode and signal drops take it too, without a
+/// second link mark.
+pub fn learn_area(ui: &egui::Ui, rect: egui::Rect, t: LearnTarget) {
     // Ask egui before taking its memory lock (it needs the same lock).
     let ctx = ui.ctx();
     if !ctx.data(|d| d.get_temp::<LearnFrame>(frame_id()).is_some_and(|f| f.active)) || !ui.is_rect_visible(rect) {
@@ -989,11 +1011,7 @@ impl LavmfxApp {
         }
         l.rects = targets
             .into_iter()
-            .filter_map(|t| match t.to {
-                LearnTarget::Address(a) => Some((t.rect, a)),
-                LearnTarget::Param(id) => l.addresses.get(&id).map(|a| (t.rect, a.clone())),
-                LearnTarget::Mark(id, n) => l.addresses.get(&id).map(|a| (t.rect, format!("{a}/marks/{}", n + 1))),
-            })
+            .filter_map(|t| Some((t.rect, t.to.address(&l.addresses)?)))
             .collect();
         // Labels of existing shortcuts per address.
         let mut labels: HashMap<&str, Vec<String>> = HashMap::new();

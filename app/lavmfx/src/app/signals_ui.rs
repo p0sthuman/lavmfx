@@ -230,7 +230,7 @@ fn links_to(ctx: &egui::Context, t: &LearnTarget) -> Vec<(Id, LinkMode, String)>
             None => return Vec::new(),
         },
         // Not shown: a mark's address isn't looked up every frame.
-        LearnTarget::Mark(..) => return Vec::new(),
+        LearnTarget::Mark(..) | LearnTarget::Sub(..) => return Vec::new(),
     };
     let on_selected = links
         .layer
@@ -1801,10 +1801,7 @@ impl LavmfxApp {
         }
         let address = match &hit.to {
             LearnTarget::Address(a) => Some(a.clone()),
-            LearnTarget::Param(id) => lavmfx_core::control::param_addresses(&self.comp).remove(id),
-            LearnTarget::Mark(id, n) => lavmfx_core::control::param_addresses(&self.comp)
-                .remove(id)
-                .map(|a| format!("{a}/marks/{}", n + 1)),
+            t => t.address(&lavmfx_core::control::param_addresses(&self.comp)),
         };
         let Some(address) = address else {
             self.status = "This control has no address, so a signal can't drive it".into();
@@ -1945,9 +1942,9 @@ impl LavmfxApp {
 }
 
 /// Take lengths offered (bars; 0 = until the next press).
-const BAR_CHOICES: [u32; 8] = [0, 1, 2, 4, 8, 16, 32, 64];
+pub(super) const BAR_CHOICES: [u32; 8] = [0, 1, 2, 4, 8, 16, 32, 64];
 
-fn bars_text(n: u32) -> String {
+pub(super) fn bars_text(n: u32) -> String {
     match n {
         0 => "Free".into(),
         1 => "1 bar".into(),
@@ -1982,7 +1979,7 @@ fn looper_body(ui: &mut egui::Ui, bus: &Signals, id: Id, l: &mut Looper, address
             LoopSource::Param { label, .. } => format!("Parameter {label}"),
             _ => "What the looper records".to_owned(),
         };
-        egui::ComboBox::from_id_salt(("loop-src", id))
+        let r = egui::ComboBox::from_id_salt(("loop-src", id))
             .width((ui.available_width() - 8.0).clamp(80.0, 220.0))
             .truncate()
             .selected_text(shown)
@@ -2013,6 +2010,7 @@ fn looper_body(ui: &mut egui::Ui, bus: &Signals, id: Id, l: &mut Looper, address
             })
             .response
             .on_hover_text(hover);
+        list_target(ui, &r, format!("{address}/source"));
     });
     if l.source == LoopSource::Input {
         widgets::param_row(
@@ -2029,7 +2027,7 @@ fn looper_body(ui: &mut egui::Ui, bus: &Signals, id: Id, l: &mut Looper, address
     ui.horizontal_wrapped(|ui| {
         ui.add_space(14.0);
         ui.spacing_mut().item_spacing.x = 3.0;
-        egui::ComboBox::from_id_salt(("loop-bars", id))
+        let r = egui::ComboBox::from_id_salt(("loop-bars", id))
             .width(64.0)
             .selected_text(bars_text(l.bars))
             .show_ui(ui, |ui| {
@@ -2041,7 +2039,8 @@ fn looper_body(ui: &mut egui::Ui, bus: &Signals, id: Id, l: &mut Looper, address
             .on_hover_text(
                 "Take length: recording ends by itself after this · Free: when you press Rec, Play or Stop again",
             );
-        enum_combo(
+        list_target(ui, &r, format!("{address}/bars"));
+        let r = enum_combo(
             ui,
             ("loop-quantise", id),
             "Where starts and ends land: the next bar, the next beat, or at once (Off: free lengths). A press \
@@ -2050,6 +2049,7 @@ fn looper_body(ui: &mut egui::Ui, bus: &Signals, id: Id, l: &mut Looper, address
             &Quantise::ALL,
             52.0,
         );
+        list_target(ui, &r, format!("{address}/quantise"));
     });
     let has_take = !l.data.is_empty();
     let waiting = l.pending.map(|(a, _)| a);
@@ -2473,7 +2473,7 @@ fn enum_combo<T: Copy + PartialEq>(
     v: &mut T,
     all: &[(T, &str)],
     width: f32,
-) {
+) -> egui::Response {
     let shown = all.iter().find(|(t, _)| t == v).map_or("?", |(_, n)| n);
     egui::ComboBox::from_id_salt(salt)
         .width(width)
@@ -2485,7 +2485,12 @@ fn enum_combo<T: Copy + PartialEq>(
             }
         })
         .response
-        .on_hover_text(hover);
+        .on_hover_text(hover)
+}
+
+/// A signal's list at `address` as a mappable control (see `choices`).
+fn list_target(ui: &egui::Ui, r: &egui::Response, address: String) {
+    button_target(ui, r, LearnTarget::Address(address));
 }
 
 /// An LFO's settings: wave, unit, mode, restart, recording, its parameters
@@ -2495,8 +2500,9 @@ fn lfo_body(ui: &mut egui::Ui, bus: &Signals, id: Id, l: &mut Lfo, address: &str
     ui.horizontal_wrapped(|ui| {
         ui.add_space(14.0);
         ui.spacing_mut().item_spacing.x = 3.0;
-        enum_combo(ui, ("lfo-wave", id), "Wave shape", &mut l.wave, &Wave::ALL, 96.0);
-        enum_combo(
+        let r = enum_combo(ui, ("lfo-wave", id), "Wave shape", &mut l.wave, &Wave::ALL, 96.0);
+        list_target(ui, &r, format!("{address}/wave"));
+        let r = enum_combo(
             ui,
             ("lfo-unit", id),
             "Length in beats (on the clock's beat grid) or in seconds",
@@ -2504,8 +2510,9 @@ fn lfo_body(ui: &mut egui::Ui, bus: &Signals, id: Id, l: &mut Lfo, address: &str
             &Unit::ALL,
             62.0,
         );
+        list_target(ui, &r, format!("{address}/unit"));
         let mode_before = l.mode;
-        enum_combo(
+        let r = enum_combo(
             ui,
             ("lfo-mode", id),
             "Loop · Bounce: there and back · Once: plays after Restart, then holds",
@@ -2513,6 +2520,7 @@ fn lfo_body(ui: &mut egui::Ui, bus: &Signals, id: Id, l: &mut Lfo, address: &str
             &LoopMode::ALL,
             58.0,
         );
+        list_target(ui, &r, format!("{address}/mode"));
         let restart = ui.button("Restart").on_hover_text(format!(
             "Back to the start of the cycle, now (RESYNC restarts every LFO and sequencer on bar 1) \
              · OSC / MIDI: {address}/restart"
@@ -2621,7 +2629,7 @@ fn seq_body(ui: &mut egui::Ui, bus: &Signals, id: Id, q: &mut Sequencer, address
     ui.horizontal_wrapped(|ui| {
         ui.add_space(14.0);
         ui.spacing_mut().item_spacing.x = 3.0;
-        enum_combo(
+        let r = enum_combo(
             ui,
             ("seq-advance", id),
             "What moves the steps: Beats (on the clock's beat grid), Seconds, Position (0..1 across the steps: \
@@ -2630,8 +2638,9 @@ fn seq_body(ui: &mut egui::Ui, bus: &Signals, id: Id, q: &mut Sequencer, address
             &Advance::ALL,
             72.0,
         );
+        list_target(ui, &r, format!("{address}/advance"));
         if q.advance != Advance::Position {
-            enum_combo(
+            let r = enum_combo(
                 ui,
                 ("seq-direction", id),
                 "Order of the steps",
@@ -2639,6 +2648,7 @@ fn seq_body(ui: &mut egui::Ui, bus: &Signals, id: Id, q: &mut Sequencer, address
                 &lavmfx_core::chase::Direction::ALL,
                 80.0,
             );
+            list_target(ui, &r, format!("{address}/direction"));
         }
         let mut n = q.steps;
         if ui
@@ -3032,13 +3042,18 @@ fn track_settings(ui: &mut egui::Ui, t: &mut seq::Track, steps: u32) -> bool {
     if t.kind.glides() {
         ui.horizontal(|ui| {
             ui.label("Glide");
-            enum_combo(
+            let r = enum_combo(
                 ui,
                 ("track-glide", t.id),
                 "From each step towards the next one (Hold: no glide)",
                 &mut t.glide,
                 &lavmfx_core::drive::Curve::ALL,
                 90.0,
+            );
+            list_target(
+                ui,
+                &r,
+                format!("/composition/signals/{}/glide", lavmfx_core::control::norm(&t.name)),
             );
         });
     }

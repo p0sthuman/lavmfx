@@ -7,22 +7,89 @@
 //! undo step. The comparison ignores what changes without an edit: animated
 //! values, play positions, the active deck, tempo, ids, and the effect /
 //! dashboard defaults panels create on first display.
+//!
+//! A step shares every clip that didn't change with the step before it: clips
+//! are nearly all of a composition, and 100 full copies of a big show took 5 GB.
+
+use std::collections::HashMap;
+use std::sync::Arc;
 
 use serde_json::Value as J;
 
+use crate::Id;
 use crate::drive::ensure_links;
 use crate::effects::FxTarget;
-use crate::model::Composition;
+use crate::model::{Clip, Composition};
 
 /// Steps kept.
 pub const LIMIT: usize = 100;
 
+/// One state of the composition, its clips shared with other steps.
+pub struct Step {
+    /// The composition with its clip lists emptied.
+    rest: Composition,
+    /// The clip lists, in the order of [`clip_lists`].
+    clips: Vec<Vec<Arc<Clip>>>,
+    /// [`undo_key`] of the whole composition.
+    key: u64,
+}
+
+/// Every clip list: the layers', the inactive decks' and the Media Bins'.
+fn clip_lists(c: &mut Composition) -> impl Iterator<Item = &mut Vec<Clip>> {
+    let layers = c.layers.iter_mut().map(|l| &mut l.clips);
+    let decks = c.decks.iter_mut().filter_map(|d| d.stash.as_mut());
+    let bins = c.bins.iter_mut().flat_map(|b| &mut b.pages);
+    layers
+        .chain(decks.flat_map(|s| &mut s.clips))
+        .chain(bins.map(|p| &mut p.clips))
+}
+
+impl Step {
+    /// `c` as a step, sharing the clips that are the same in `prev`. Takes a
+    /// while for a big composition (see [`undo_key`]): made on a worker thread.
+    pub fn new(c: Composition, prev: Option<&Step>) -> Self {
+        let key = undo_key(&c);
+        Self::keyed(c, prev, key)
+    }
+
+    fn keyed(mut c: Composition, prev: Option<&Step>, key: u64) -> Self {
+        let old: HashMap<Id, &Arc<Clip>> = prev
+            .iter()
+            .flat_map(|p| p.clips.iter().flatten())
+            .map(|k| (k.id, k))
+            .collect();
+        let clips = clip_lists(&mut c)
+            .map(|list| {
+                let share = |k: Clip| match old.get(&k.id) {
+                    Some(o) if ***o == k => Arc::clone(o),
+                    _ => Arc::new(k),
+                };
+                // Into a list of its own: collecting straight from the old one
+                // would keep its memory (6.8 KB per clip) for the pointers.
+                let mut shared = Vec::with_capacity(list.len());
+                shared.extend(std::mem::take(list).into_iter().map(share));
+                shared
+            })
+            .collect();
+        Self { rest: c, clips, key }
+    }
+
+    /// The whole composition again.
+    fn composition(&self) -> Composition {
+        let mut c = self.rest.clone();
+        for (list, clips) in clip_lists(&mut c).zip(&self.clips) {
+            *list = clips.iter().map(|k| Clip::clone(k)).collect();
+        }
+        c
+    }
+}
+
 #[derive(Default)]
 pub struct History {
-    undo: Vec<Composition>,
-    redo: Vec<Composition>,
-    /// Last committed state and its comparison key.
-    base: Option<(Composition, u64)>,
+    undo: Vec<Arc<Step>>,
+    redo: Vec<Arc<Step>>,
+    /// Last committed state.
+    base: Option<Arc<Step>>,
 }
 
 impl History {
@@ -30,23 +97,27 @@ impl History {
     pub fn reset(&mut self, c: &Composition) {
         self.undo.clear();
         self.redo.clear();
-        self.base = Some((c.clone(), undo_key(c)));
+        self.base = Some(Arc::new(Step::new(c.clone(), None)));
+    }
+
+    /// Last committed state, for making the next [`Step`] elsewhere.
+    pub fn base(&self) -> Option<Arc<Step>> {
+        self.base.clone()
     }
 
     /// Record a step if `c` differs from the last committed state.
     pub fn commit(&mut self, c: &Composition) -> bool {
-        self.commit_keyed(c.clone(), undo_key(c))
+        self.commit_step(Step::new(c.clone(), self.base.as_deref()))
     }
 
-    /// [`commit`](Self::commit) with the snapshot and its [`undo_key`] made
-    /// elsewhere (the key takes ~0.2 s for a 10 000-slot composition: the app
-    /// computes it on a worker thread).
-    pub fn commit_keyed(&mut self, c: Composition, k: u64) -> bool {
-        if self.base.as_ref().is_some_and(|(_, b)| *b == k) {
+    /// [`commit`](Self::commit) with the step made elsewhere (its key takes
+    /// ~0.2 s for a 10 000-slot composition: the app makes it on a worker thread).
+    pub fn commit_step(&mut self, step: Step) -> bool {
+        if self.base.as_ref().is_some_and(|b| b.key == step.key) {
             return false;
         }
         let first = self.base.is_none();
-        if let Some((b, _)) = self.base.replace((c, k)) {
+        if let Some(b) = self.base.replace(Arc::new(step)) {
             self.undo.push(b);
             if self.undo.len() > LIMIT {
                 self.undo.remove(0);
@@ -67,16 +138,28 @@ impl History {
     /// The state before the last step (call [`commit`](Self::commit) first).
     pub fn undo(&mut self, cur: &Composition) -> Option<Composition> {
         let prev = self.undo.pop()?;
-        self.redo.push(cur.clone());
-        self.base = Some((prev.clone(), undo_key(&prev)));
-        Some(prev)
+        let now = self.current(cur);
+        self.redo.push(now);
+        let c = prev.composition();
+        self.base = Some(prev);
+        Some(c)
     }
 
     pub fn redo(&mut self, cur: &Composition) -> Option<Composition> {
         let next = self.redo.pop()?;
-        self.undo.push(cur.clone());
-        self.base = Some((next.clone(), undo_key(&next)));
-        Some(next)
+        let now = self.current(cur);
+        self.undo.push(now);
+        let c = next.composition();
+        self.base = Some(next);
+        Some(c)
+    }
+
+    /// `cur`, just committed, as a step: it may differ from the base in what
+    /// isn't an edit (play positions…), but has the same key.
+    fn current(&self, cur: &Composition) -> Arc<Step> {
+        let base = self.base.as_deref();
+        let key = base.map_or_else(|| undo_key(cur), |b| b.key);
+        Arc::new(Step::keyed(cur.clone(), base, key))
     }
 }
 
@@ -138,6 +221,10 @@ fn fill_defaults(c: &mut Composition) {
             ensure_links(&mut k.dashboard, ids);
             if !k.is_empty() {
                 k.autopilot_mut(ids); // created when the Clip panel shows it
+            }
+            if let Some(t) = &mut k.transport {
+                t.ensure_crossfade(ids);
+                t.ensure_random(ids); // created when it plays or its panel shows
             }
         }
     }
@@ -203,6 +290,49 @@ fn strip(v: &mut J) {
 mod tests {
     use super::*;
     use crate::drive::Source;
+
+    #[test]
+    fn play_mode_settings_appear_without_a_step() {
+        let mut c = Composition::new("T", 1, 1);
+        let mut t = crate::Transport::Timeline(crate::TransportTimeline::new(&mut c.ids, 4.0));
+        if let crate::Transport::Timeline(t) = &mut t {
+            t.controls.playmode.select_value("Random");
+        }
+        c.layers[0].clips[0].transport = Some(t);
+        let mut h = History::default();
+        h.reset(&c);
+        let t = c.layers[0].clips[0].transport.as_mut().unwrap();
+        t.ensure_random(&mut c.ids);
+        assert!(!h.commit(&c));
+        let t = c.layers[0].clips[0].transport.as_mut().unwrap();
+        t.random_mut().distance.as_mut().unwrap().set(0.3);
+        assert!(h.commit(&c), "changing one is an edit");
+    }
+
+    #[test]
+    fn steps_share_unchanged_clips_and_come_back_whole() {
+        let mut c = Composition::new("T", 3, 4);
+        c.add_deck("B");
+        c.select_deck(1);
+        c.add_bin("Bin");
+        let clip = Clip::empty(&mut c.ids);
+        c.bins[0].pages[0].clips.push(clip);
+        let mut h = History::default();
+        h.reset(&c);
+        let before = c.clone();
+        c.layers[1].clips[2].name.value = "changed".into();
+        assert!(h.commit(&c));
+        let (old, new) = (h.undo[0].clone(), h.base().unwrap());
+        let pairs = || old.clips.iter().flatten().zip(new.clips.iter().flatten());
+        assert!(pairs().count() > 13, "layers, the other deck and the bin");
+        assert_eq!(pairs().filter(|(a, b)| !Arc::ptr_eq(a, b)).count(), 1);
+        assert!(new.clips.iter().all(|l| l.capacity() <= l.len()), "no memory kept");
+        // Nothing is lost on the way back and forth.
+        let edited = c.clone();
+        let c = h.undo(&c).unwrap();
+        assert!(c == before);
+        assert!(h.redo(&c).unwrap() == edited);
+    }
 
     #[test]
     fn steps_only_for_edits() {

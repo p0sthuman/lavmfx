@@ -27,6 +27,55 @@ pub const DEFAULT_CROSSFADE: f64 = 1.0;
 /// half the file, see [`crossfade_len`]).
 pub const MAX_CROSSFADE: f64 = 60.0;
 
+/// Longest Interval of play mode Random: Timeline clips (seconds) and BPM
+/// Sync clips (beats).
+pub const MAX_RANDOM_SECONDS: f64 = 5.0;
+pub const MAX_RANDOM_BEATS: f64 = 8.0;
+/// Random jumps closer together than this have no sound, only clicks.
+const MIN_AUDIBLE_INTERVAL: f64 = 0.1;
+
+/// How play mode Random jumps (see [`crate::model::RandomControls`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RandomJumps {
+    /// Seconds of composition time from jump to jump; 0 = every frame.
+    pub interval: f64,
+    pub distance: f64,
+    pub randomness: f64,
+}
+
+impl Default for RandomJumps {
+    fn default() -> Self {
+        Self {
+            interval: 0.0,
+            distance: 1.0,
+            randomness: 1.0,
+        }
+    }
+}
+
+impl RandomJumps {
+    /// `beat` = seconds per unit of the interval (1 for Timeline clips).
+    fn of(r: &crate::model::RandomControls, beat: f64) -> Self {
+        let v = |p: &Option<crate::RangeParam>, or: f64| p.as_ref().map_or(or, |p| p.value);
+        let d = Self::default();
+        Self {
+            interval: v(&r.interval, 0.0).max(0.0) * beat,
+            distance: v(&r.distance, d.distance).clamp(0.0, 1.0),
+            randomness: v(&r.randomness, d.randomness).clamp(0.0, 1.0),
+        }
+    }
+
+    /// Longest jump in a clip of `dur` seconds.
+    pub fn reach(&self, dur: f64) -> f64 {
+        self.distance * dur * 0.5
+    }
+
+    /// Where a jump goes, relative to the playhead; `u` is random in 0..1.
+    fn offset(&self, dur: f64, u: f64) -> f64 {
+        self.reach(dur) * (1.0 - self.randomness * 2.0 * u)
+    }
+}
+
 /// The overlap actually used for a file of `dur` seconds: at most half of
 /// it, so the fade never reaches into the part it fades from.
 pub fn crossfade_len(xf: f64, dur: f64) -> f64 {
@@ -103,6 +152,30 @@ impl Trim {
         let whole = start <= 1e-6 && end >= dur - 1e-6;
         (!whole).then_some((start, end - start))
     }
+
+    /// `trim` with its in point at `t`; an out point that would come before
+    /// it goes to the file's end. None when the whole file plays.
+    pub fn with_in(trim: Option<Self>, dur: f64, t: f64) -> Option<Self> {
+        let (start, len) = trim.and_then(|c| c.span(dur)).unwrap_or((0.0, dur));
+        let end = if t + MIN_TRIM > start + len { dur } else { start + len };
+        let new = Self { start: t, end };
+        new.span(dur).map(|(start, len)| Self {
+            start,
+            end: start + len,
+        })
+    }
+
+    /// `trim` with its out point at `t`; an in point that would come after it
+    /// goes to the file's start. None when the whole file plays.
+    pub fn with_out(trim: Option<Self>, dur: f64, t: f64) -> Option<Self> {
+        let (start, _) = trim.and_then(|c| c.span(dur)).unwrap_or((0.0, dur));
+        let start = if start + MIN_TRIM > t { 0.0 } else { start };
+        let new = Self { start, end: t };
+        new.span(dur).map(|(start, len)| Self {
+            start,
+            end: start + len,
+        })
+    }
 }
 
 /// Transport settings of one clip, read from its params.
@@ -118,6 +191,8 @@ pub struct TransportSettings {
     pub smpte: Option<SmpteFollow>,
     /// Overlap of [`PlayMode::LoopCrossfade`], seconds of file time.
     pub crossfade: f64,
+    /// How [`PlayMode::Random`] jumps.
+    pub random: RandomJumps,
     /// In / out points ([`Trim`]); None = the whole file.
     pub trim: Option<Trim>,
 }
@@ -140,6 +215,7 @@ impl Default for TransportSettings {
             continue_away: true,
             smpte: None,
             crossfade: DEFAULT_CROSSFADE,
+            random: RandomJumps::default(),
             trim: None,
         }
     }
@@ -185,12 +261,19 @@ impl TransportSettings {
                 Transport::BpmSync(_) => None,
             },
             crossfade: xf.as_ref().map_or(DEFAULT_CROSSFADE, |x| x.value),
+            // Beats at 120 BPM; `for_clip` knows the tempo.
+            random: RandomJumps::of(t.random(), if matches!(t, Transport::BpmSync(_)) { 0.5 } else { 1.0 }),
             trim: None,
         }
     }
 }
 
 impl TransportSettings {
+    /// Jumps too often for its sound to be more than clicks.
+    pub fn muted_by_jumps(&self) -> bool {
+        self.mode == PlayMode::Random && self.random.interval < MIN_AUDIBLE_INTERVAL
+    }
+
     /// Settings of `clip` at composition tempo `bpm`: BPM Sync clips get the
     /// speed that makes the file last their loop length (sync mode "Beats":
     /// `file ÷ (beats × 60 / bpm)`; "BPM": `bpm ÷ clip bpm`), times their speed.
@@ -209,7 +292,10 @@ impl TransportSettings {
         let file_s = clip.file_seconds();
         let played_s = clip.trim.and_then(|t| t.span(file_s)).map_or(file_s, |(_, len)| len);
         match &clip.transport {
-            Some(Transport::BpmSync(t)) => s.speed *= bpm_rate(&t.controls, played_s, bpm),
+            Some(Transport::BpmSync(t)) => {
+                s.speed *= bpm_rate(&t.controls, played_s, bpm);
+                s.random = RandomJumps::of(&t.controls.random, 60.0 / bpm.max(1e-3));
+            }
             Some(Transport::Timeline(t)) => s.speed *= timeline_rate(&t.controls, clip.file_seconds()),
             None => {}
         }
@@ -398,13 +484,37 @@ impl Playhead {
                     self.seek_if_new_frame(frame)
                 }
             }
+            // Plays on between the jumps. The interval runs in composition
+            // time, so the clip's own speed doesn't change the rhythm.
+            PlayMode::Random if s.random.interval > 0.0 => {
+                self.random_acc += dt;
+                if self.random_acc >= s.random.interval {
+                    self.random_acc %= s.random.interval;
+                    self.random_jump(sign, dur, last, &s.random);
+                    self.last_seek_frame = i64::MIN; // it played on since the last seek
+                    return self.seek_if_new_frame(frame);
+                }
+                self.pos += sign * d;
+                while self.pos >= dur {
+                    self.pos -= dur;
+                    self.lap += 1;
+                }
+                while self.pos < 0.0 {
+                    self.pos += dur;
+                }
+                if sign > 0.0 {
+                    Motion::Forward
+                } else {
+                    self.seek_if_new_frame(frame)
+                }
+            }
             PlayMode::Random => {
                 self.random_acc += d;
                 if self.random_acc < frame {
                     return Motion::Hold;
                 }
                 self.random_acc %= frame;
-                self.pos = self.next_random() * last;
+                self.random_jump(sign, dur, last, &s.random);
                 self.seek_if_new_frame(frame)
             }
             PlayMode::OnceClear | PlayMode::OnceHold => {
@@ -428,6 +538,19 @@ impl Playhead {
                     self.seek_if_new_frame(frame)
                 }
             }
+        }
+    }
+
+    fn random_jump(&mut self, sign: f64, dur: f64, last: f64, r: &RandomJumps) {
+        let off = sign * r.offset(dur, self.next_random());
+        self.pos = (self.pos + off).rem_euclid(dur).min(last);
+    }
+
+    /// `dt` passed while the playhead waited for a Random jump's frame: only
+    /// the time to the next jump runs, so slow seeks don't drag the rhythm.
+    pub fn wait_for_jump(&mut self, dt: f64, s: &TransportSettings) {
+        if s.random.interval > 0.0 && s.direction != Direction::Pause && s.speed > 0.0 {
+            self.random_acc += dt;
         }
     }
 
@@ -526,6 +649,19 @@ impl Playhead {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn in_and_out_points_set_at_the_playhead() {
+        let t = |start, end| Some(Trim { start, end });
+        assert_eq!(Trim::with_in(None, 8.0, 2.0), t(2.0, 8.0));
+        assert_eq!(Trim::with_out(t(2.0, 8.0), 8.0, 5.0), t(2.0, 5.0));
+        // Past the other end: that end goes back to the file's.
+        assert_eq!(Trim::with_in(t(2.0, 5.0), 8.0, 6.0), t(6.0, 8.0));
+        assert_eq!(Trim::with_out(t(6.0, 8.0), 8.0, 3.0), t(0.0, 3.0));
+        // Both at the file's ends: no trim. No length: none either.
+        assert_eq!(Trim::with_in(t(2.0, 8.0), 8.0, 0.0), None);
+        assert_eq!(Trim::with_out(None, 0.0, 1.0), None);
+    }
+
     #[test]
     fn trim_span_stays_in_the_file() {
         let t = |start, end| Trim { start, end };
@@ -871,6 +1007,109 @@ mod tests {
         assert!(seen.len() > 5, "random spreads: {seen:?}");
     }
 
+    fn random(interval: f64, distance: f64, randomness: f64, direction: Direction) -> TransportSettings {
+        TransportSettings {
+            random: RandomJumps {
+                interval,
+                distance,
+                randomness,
+            },
+            ..s(PlayMode::Random, direction)
+        }
+    }
+
+    #[test]
+    fn random_interval_plays_on_between_jumps() {
+        let st = random(1.0, 0.2, 0.0, Direction::Forward);
+        let mut p = Playhead::at(0.0);
+        let mut jumps = Vec::new();
+        for i in 1..=40 {
+            let before = p.pos;
+            match p.advance(0.125, 100.0, &st, F) {
+                Motion::Forward => assert!((p.pos - before - 0.125).abs() < 1e-9),
+                Motion::Seek => {
+                    // Randomness 0: always the full distance, 20 % of half of 100 s.
+                    assert!((p.pos - before - 10.0).abs() < 1e-9);
+                    jumps.push(i);
+                }
+                m => panic!("{m:?}"),
+            }
+        }
+        assert_eq!(jumps.len(), 5, "one a second: {jumps:?}");
+        // The clip's speed changes how far it plays, not how often it jumps.
+        let fast = TransportSettings { speed: 4.0, ..st };
+        let mut p = Playhead::at(0.0);
+        let n = (0..40)
+            .filter(|_| p.advance(0.125, 100.0, &fast, F) == Motion::Seek)
+            .count();
+        assert_eq!(n, 5);
+        // Backward steps back, round the start.
+        let mut p = Playhead::at(2.0);
+        p.advance(1.0, 100.0, &random(1.0, 0.2, 0.0, Direction::Backward), F);
+        assert!((p.pos - 92.0).abs() < 1e-9, "{}", p.pos);
+        // Waiting for a slow seek keeps the rhythm.
+        let mut p = Playhead::at(0.0);
+        p.wait_for_jump(0.95, &st);
+        assert_eq!(p.pos, 0.0);
+        assert_eq!(p.advance(0.1, 100.0, &st, F), Motion::Seek);
+    }
+
+    #[test]
+    fn random_distance_and_randomness_bound_the_jumps() {
+        let reach = |distance: f64, randomness: f64| {
+            let st = random(0.1, distance, randomness, Direction::Forward);
+            let mut p = Playhead::at(50.0);
+            let (mut lo, mut hi) = (f64::MAX, f64::MIN);
+            for _ in 0..500 {
+                p.pos = 50.0;
+                p.advance(0.1, 100.0, &st, F);
+                lo = lo.min(p.pos - 50.0);
+                hi = hi.max(p.pos - 50.0);
+            }
+            (lo, hi)
+        };
+        let (lo, hi) = reach(0.2, 1.0);
+        assert!((-10.0..-9.0).contains(&lo) && (9.0..=10.0).contains(&hi), "{lo} {hi}");
+        let (lo, hi) = reach(0.2, 0.5);
+        assert!((0.0..1.0).contains(&lo) && (9.0..=10.0).contains(&hi), "{lo} {hi}");
+        let (lo, hi) = reach(1.0, 1.0);
+        assert!(lo < -48.0 && hi > 48.0, "the whole clip: {lo} {hi}");
+        assert_eq!(reach(0.0, 1.0), (0.0, 0.0));
+    }
+
+    #[test]
+    fn random_params_come_with_the_mode() {
+        let mut ids = crate::IdGen::new();
+        let mut c = crate::Clip::empty(&mut ids);
+        c.transport = Some(Transport::Timeline(crate::TransportTimeline::new(&mut ids, 4.0)));
+        let t = c.transport.as_mut().unwrap();
+        t.ensure_random(&mut ids);
+        assert_eq!(*t.random(), crate::model::RandomControls::default());
+        assert!(!serde_json::to_string(&t).unwrap().contains("randomness"));
+        let Transport::Timeline(tl) = &mut *t else { panic!() };
+        tl.controls.playmode.select_value("Random");
+        // Adding them changes nothing: every frame, anywhere.
+        assert_eq!(TransportSettings::of(Some(&*t)).random, RandomJumps::default());
+        t.ensure_random(&mut ids);
+        assert_eq!(TransportSettings::of(Some(&*t)).random, RandomJumps::default());
+        assert!(TransportSettings::of(Some(&*t)).muted_by_jumps());
+        let r = t.random_mut();
+        r.interval.as_mut().unwrap().set(1.0);
+        r.distance.as_mut().unwrap().set(0.25);
+        let json = serde_json::to_string(&t).unwrap();
+        let back: Transport = serde_json::from_str(&json).unwrap();
+        assert_eq!(&back, t);
+        // BPM Sync counts the interval in beats, at the tempo.
+        assert!(c.set_transport_type(&mut ids, 1, 120.0));
+        let r = c.transport.as_ref().unwrap().random();
+        assert_eq!(r.interval.as_ref().unwrap().value, 2.0);
+        assert_eq!(r.distance.as_ref().unwrap().value, 0.25);
+        assert_eq!(TransportSettings::for_clip(&c, 60.0).random.interval, 2.0);
+        assert!(!TransportSettings::for_clip(&c, 60.0).muted_by_jumps());
+        assert!(c.set_transport_type(&mut ids, 0, 120.0));
+        assert_eq!(TransportSettings::for_clip(&c, 60.0).random.interval, 1.0);
+    }
+
     #[test]
     fn bpm_sync_speed_follows_tempo() {
         let mut ids = crate::IdGen::new();
@@ -955,6 +1194,7 @@ mod tests {
                 continue_away: false,
                 smpte: None,
                 crossfade: DEFAULT_CROSSFADE,
+                random: RandomJumps::default(),
                 trim: None,
             }
         );

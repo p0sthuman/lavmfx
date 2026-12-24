@@ -20,6 +20,8 @@ use crate::thumbs::Thumbs;
 mod agent_api;
 mod audio_fx_ui;
 mod chase_ui;
+mod choices;
+mod clip_deck;
 mod clipboard;
 mod control_monitor;
 mod cues_ui;
@@ -73,7 +75,7 @@ mod widgets;
 use lavmfx_core::effects::FxTarget;
 use lavmfx_core::mix::shader_blend;
 use shortcuts::{LearnTarget, learn_target};
-use widgets::{RowOpts, Wheel, choice_combo, choice_combo_with, choice_row, param_row, section, wheel_slider};
+use widgets::{RowOpts, Wheel, choice_combo_with, choice_row, param_row, section, wheel_slider};
 
 /// A change to the dock layout, waiting for the dock to finish drawing.
 type DockEdit = Box<dyn Fn(&mut egui_dock::DockState<dock::Tab>)>;
@@ -163,6 +165,9 @@ pub struct LavmfxApp {
     /// and the same for columns (`…/layers/<l>/clip`, `…/column`).
     swept_clips: std::collections::HashMap<lavmfx_core::Id, lavmfx_core::Id>,
     swept_column: Option<lavmfx_core::Id>,
+    /// The layer group a fader or signal over the groups (`/composition/group`)
+    /// stood on last: it selects a group only when it moves to another one.
+    swept_group: Option<lavmfx_core::Id>,
     thumbs: Thumbs,
     /// Audio waveforms of clip files (grid slots, clip banner).
     waves: crate::waves::Waves,
@@ -264,6 +269,9 @@ pub struct LavmfxApp {
     preview_opening: Option<Opening>,
     /// Composition-time step of the last tick (for the preview).
     last_dt: f64,
+    /// Composition time: the steps so far, each at the speed of its moment
+    /// (what sources and effects animate by; a new speed doesn't make it jump).
+    comp_secs: f64,
     /// The audio input's spectrum this frame (before the threshold), mixed and per channel.
     fft_external: lavmfx_core::fft::Spectrum,
     fft_channels: lavmfx_core::fft::ChannelSpectra,
@@ -291,9 +299,9 @@ pub struct LavmfxApp {
     history: lavmfx_core::history::History,
     /// Last user input or control message not yet committed to `history`.
     history_poke: Option<Instant>,
-    /// Snapshot whose undo key a worker thread is computing (see `track_history`).
-    /// Snapshot, its undo key, and its parameter values when a cue is armed (REC).
-    history_job: Option<mpsc::Receiver<(lavmfx_core::Composition, u64, Option<cues_ui::CueValues>)>>,
+    /// Undo step a worker thread is making (see `track_history`).
+    /// With it, the parameter values when a cue is armed (REC).
+    history_job: Option<mpsc::Receiver<(lavmfx_core::history::Step, Option<cues_ui::CueValues>)>>,
     /// Launches waiting for their Beat Snap boundary (beat, launch).
     launch_queue: Vec<(f64, live::Launch)>,
     /// Deck the queue belongs to.
@@ -473,6 +481,7 @@ impl LavmfxApp {
             launched_column: None,
             swept_clips: Default::default(),
             swept_column: None,
+            swept_group: None,
             thumbs: Thumbs::new(),
             waves: crate::waves::Waves::new(),
             clipboard: Default::default(),
@@ -573,6 +582,7 @@ impl LavmfxApp {
             preview: None,
             preview_opening: None,
             last_dt: 0.0,
+            comp_secs: 0.0,
             fft_external: lavmfx_core::fft::SILENT,
             fft_channels: [lavmfx_core::fft::SILENT; lavmfx_core::fft::MAX_CHANNELS],
             fft_levels: Default::default(),
@@ -741,8 +751,9 @@ impl LavmfxApp {
                         }
                         Ok("layer") => dock::focus_tab(&mut app.dock, dock::Tab::Layer),
                         // `=panels`: the Layer, Group, Composition and Clip panels as four tall
-                        // columns, with layers 1 and 2 grouped; `=panels-fx`: Effects on top in the Layer panel.
-                        Ok(v @ ("panels" | "panels-fx")) => {
+                        // columns, with layers 1 and 2 grouped; `=panels-fx`: Effects on top in the Layer panel;
+                        // `=panels-groups`: layers 3 and 4 a second group.
+                        Ok(v @ ("panels" | "panels-fx" | "panels-groups")) => {
                             if v == "panels-fx" {
                                 let order = ["Effects", "Dashboard", "Layer", "Audio"];
                                 let order = order.map(str::to_owned).to_vec();
@@ -750,6 +761,9 @@ impl LavmfxApp {
                                 app.restore_view = true;
                             }
                             app.selected_group = Some(app.comp.new_group(&[0, 1], "Group 1"));
+                            if v == "panels-groups" && app.comp.layers.len() >= 4 {
+                                app.comp.new_group(&[2, 3], "Foreground");
+                            }
                             app.dock = dock::columns(&[
                                 dock::Tab::Layer,
                                 dock::Tab::Group,
@@ -1318,6 +1332,47 @@ impl LavmfxApp {
             }
             app.select_only((0, 0));
         }
+        // Debug: `LAVMFX_SCREENSHOT_CLIP="bpm,random,crossfade,smpte,drive,bin"` puts
+        // the selected clip (else clip 1) in those states, for its panel's extra rows.
+        if std::env::var_os("LAVMFX_SCREENSHOT").is_some()
+            && let Ok(states) = std::env::var("LAVMFX_SCREENSHOT_CLIP")
+        {
+            let (li, ci) = app.selected_clip.unwrap_or((0, 0));
+            let ids = &mut app.comp.ids;
+            if let Some(c) = app.comp.layers.get_mut(li).and_then(|l| l.clips.get_mut(ci)) {
+                for s in states.split(',') {
+                    let mode = match s {
+                        "bpm" => {
+                            c.set_transport_type(ids, 1, 120.0);
+                            continue;
+                        }
+                        "smpte" => {
+                            c.set_transport_type(ids, 2, 120.0);
+                            continue;
+                        }
+                        "drive" => {
+                            if let Some(v) = c.video.as_mut() {
+                                v.track.opacity.set_source(lavmfx_core::drive::Source::Timeline);
+                            }
+                            continue;
+                        }
+                        "random" => "Random",
+                        "crossfade" => "Loop Crossfade",
+                        _ => continue,
+                    };
+                    if let Some(t) = c.transport.as_mut() {
+                        transport_controls_mut(t).1.select_value(mode);
+                    }
+                }
+            }
+            app.select_only((li, ci));
+            // "bin": the first Media Bin clip instead (with LAVMFX_SCREENSHOT_BIN).
+            if states.split(',').any(|s| s == "bin") {
+                app.selected_clip = None;
+                let mut bin_clips = app.comp.bins.iter().flat_map(|b| &b.pages).flat_map(|p| &p.clips);
+                app.selected_bin_clip = bin_clips.next().map(|c| c.id);
+            }
+        }
         // Debug: `LAVMFX_SCREENSHOT_TRIM=1` sets in / out points on clip 1
         // (1 s to 4 s) and selects it.
         if std::env::var_os("LAVMFX_SCREENSHOT").is_some()
@@ -1666,11 +1721,7 @@ impl LavmfxApp {
     /// big compositions don't stall Ctrl+S).
     fn mark_saved(&mut self) {
         let snap = self.comp.clone();
-        let (tx, rx) = mpsc::channel();
-        std::thread::spawn(move || {
-            let _ = tx.send(Self::saved_fingerprint(&snap));
-        });
-        self.saved_job = Some(rx);
+        self.saved_job = Some(crate::worker::run(move || Self::saved_fingerprint(&snap)));
     }
 
     /// Changed since the last save / open / new.
@@ -2651,6 +2702,7 @@ impl LavmfxApp {
         self.last_wall_dt = wall;
         let dt = wall * self.comp.speed.value;
         self.last_dt = dt;
+        self.comp_secs += dt;
         self.last_tick = now;
         self.tick_transitions(dt);
         let log_stats = now.duration_since(self.last_stats).as_secs() >= 5;
@@ -2662,6 +2714,17 @@ impl LavmfxApp {
             let Some(pb) = &mut self.playing[li] else { continue };
             pb.connect_live(); // live clips: reconnect until the source is there
             let s = pb.slot;
+            // Random set by OSC / MIDI / REST: its settings are there to
+            // control even if no panel has shown the clip.
+            let mut ids = std::mem::take(&mut self.comp.ids);
+            if let Some(t) = self
+                .comp
+                .clip_mut(s.deck, s.layer, s.col)
+                .and_then(|c| c.transport.as_mut())
+            {
+                t.ensure_random(&mut ids);
+            }
+            self.comp.ids = ids;
             // Settings follow the clip's params; a clip that was ejected stops.
             let ended = match self.comp.clip(s.deck, s.layer, s.col) {
                 Some(c) if c.id == s.clip => {
@@ -2737,7 +2800,6 @@ impl LavmfxApp {
     fn tick_audio(&mut self) {
         use lavmfx_audio::mixer::Bus;
         use lavmfx_core::audiofx::chain;
-        use lavmfx_core::transport::PlayMode;
         let mix = self.comp.audio_mix();
         // Buses: composition, groups, layers (parents first).
         let fx_of = |t: Option<&lavmfx_core::AudioTrack>| t.map(|t| chain(&t.effects)).unwrap_or_default();
@@ -2841,7 +2903,7 @@ impl LavmfxApp {
                         layer: li,
                         pos,
                         duration: pb.duration(),
-                        random: pb.settings.mode == PlayMode::Random,
+                        random: pb.settings.muted_by_jumps(),
                         gains: [g, g, m.layer * g],
                         pan: cp,
                         bus: first_layer + li,
@@ -3430,7 +3492,7 @@ impl LavmfxApp {
         use effects_ui::draws;
         let comp = &self.comp;
         let (w, h) = comp.resolution();
-        text::set_frame(w, h, self.clock.seconds() * comp.speed.value);
+        text::set_frame(w, h, self.comp_secs);
         let clip_fx = |s: Option<Slot>| effects_ui::clip_draws(s.and_then(|s| comp.clip(s.deck, s.layer, s.col)));
         let n = comp.layers.len();
         let mut f = lavmfx_render::FxFrame::default();
@@ -3658,17 +3720,12 @@ impl LavmfxApp {
             .filter(|_| !audio_only)
             .and_then(|p| self.thumbs.get(p).map(|t| t.id()));
         let wave = path.as_deref().and_then(|p| self.waves.get(p));
+        let live = self.playing.get(li).and_then(Option::as_ref).is_some_and(|p| {
+            // A bin clip plays as a staged copy under its own id.
+            p.slot.clip == clip_id && (p.slot.deck == deck || self.clip_panel_bin.is_some())
+        });
+        let action = self.clip_deck(ui, (li, ci), live, thumb, wave.as_deref());
         let clip = &mut self.comp.layers[li].clips[ci];
-        clip_banner(
-            ui,
-            &mut clip.name.value,
-            thumb,
-            wave.as_deref(),
-            &match &self.clip_panel_bin {
-                Some((label, _)) => label.clone(),
-                None => format!("Layer {} · Clip {}", li + 1, ci + 1),
-            },
-        );
         // Drag or right-click a section's band to put it elsewhere (saved with the composition).
         let show_dash = widgets::dashboards_shown(ui.ctx());
         let mut srt = widgets::Sorted::begin(ui, "Clip");
@@ -3677,222 +3734,6 @@ impl LavmfxApp {
                 widgets::dashboard_section(ui, &mut clip.dashboard, &mut self.comp.ids, ("clip", clip_id), false)
             });
         }
-        // Live playback of this clip, else its preview (Preview Monitor).
-        let has_video = clip.video.is_some();
-        // /2 and *2 on Speed, and no Duration of their own: only a still image
-        // or a generator needs one.
-        let timed_file = clipboard::timed_file(clip);
-        let live = self.playing.get(li).and_then(Option::as_ref).is_some_and(|p| {
-            // A bin clip plays as a staged copy under its own id.
-            p.slot.clip == clip_id && (p.slot.deck == deck || self.clip_panel_bin.is_some())
-        });
-        let mut action = None;
-        // One section for the picture and how it plays.
-        let title = if has_video { "Video" } else { "Transport" };
-        srt.item_as(ui, "Video", title, |ui| {
-            let open = widgets::section_header(ui, "Video", title, true, false);
-            if open.open {
-                self.clip_video_rows(ui, (li, ci), live, thumb);
-            }
-            let clip = &mut self.comp.layers[li].clips[ci];
-            let grid_clip = self.clip_panel_bin.is_none();
-            let pb = if live {
-                self.playing[li].as_mut()
-            } else {
-                self.preview.as_mut().filter(|p| p.slot.clip == clip_id)
-            };
-            let opening = self
-                .opening
-                .get(li)
-                .and_then(Option::as_ref)
-                .is_some_and(|o| o.slot.clip == clip_id);
-            let file_s = clip.file_seconds();
-            let bpm = self.clock.bpm;
-            if let Some(lavmfx_core::Transport::BpmSync(t)) = clip.transport.as_mut() {
-                t.controls.ensure_bpm(&mut self.comp.ids);
-            }
-            if let Some(t) = clip.transport.as_mut() {
-                t.ensure_crossfade(&mut self.comp.ids);
-            }
-            // Transport SMPTE 1 / 2: input, its timecode now, its frame rate.
-            let smpte_k = match clip.transporttype.index {
-                i @ (2 | 3) => Some(i as usize - 2),
-                _ => None,
-            };
-            let smpte_now = smpte_k.and_then(|k| self.smpte.now[k]);
-            let smpte_fps = smpte_now.map_or(self.prefs.audio.smpte_fps, |n| n.fps);
-            if clip.transport.is_none() && open.open && grid_clip {
-                choice_row(ui, "Beat Snap", ("beatsnap", clip_id), &mut clip.beatsnap, |_| true);
-            }
-            let Some(t) = clip.transport.as_mut() else { return };
-            let file_dur = file_s;
-            let (dir, mode, away, speed, sync, smpte_offset, crossfade) = transport_controls_mut(t);
-            let _ = open.open.then(|| {
-                // Time (top right), then the timeline.
-                let (pos, dur) = pb.as_ref().map_or((0.0, file_dur), |p| (p.offset(), p.duration()));
-                ui.horizontal(|ui| {
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.label(RichText::new(fmt_clock(pos)).small().weak());
-                        if opening {
-                            ui.spinner();
-                        }
-                    });
-                });
-                let trim_dur = if dur > 0.0 { dur } else { file_dur };
-                if let Some(p) = timeline_bar(ui, pos, trim_dur, pb.is_some(), &clip.cues, &mut clip.trim) {
-                    action = Some(ClipAction::Scrub(p.0, p.1));
-                }
-                let cue_addr = format!("/composition/layers/{}/clips/{}", li + 1, ci + 1);
-                if let Some(t) = cue_row(ui, &mut clip.cues, pos, pb.is_some(), &cue_addr) {
-                    action = Some(ClipAction::Scrub(t, false));
-                }
-                ui.add_space(4.0);
-                ui.horizontal(|ui| {
-                    if let Some(k) = smpte_k {
-                        ui.label(RichText::new(format!("Follows SMPTE {}", k + 1)).weak())
-                            .on_hover_text("Clip time = timecode − offset. Direction and speed don't apply.");
-                    }
-                    for (i, (icon, hover)) in [
-                        (TransportIcon::Back, "Play backward"),
-                        (TransportIcon::Pause, "Pause (Space)"),
-                        (TransportIcon::Forward, "Play forward"),
-                    ]
-                    .into_iter()
-                    .enumerate()
-                    .filter(|_| smpte_k.is_none())
-                    {
-                        if transport_icon(ui, icon, dir.index == i as i32)
-                            .on_hover_text(hover)
-                            .clicked()
-                        {
-                            dir.select(i);
-                            if pb.is_none() && i != 1 {
-                                action = Some(ClipAction::Trigger);
-                            }
-                        }
-                    }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        // Share the space right of the icons; long names end in "…".
-                        let w = ((ui.available_width() - 12.0) / 2.0 - 20.0).clamp(40.0, 130.0);
-                        ui.spacing_mut().combo_width = w;
-                        choice_combo(ui, "playmodeaway", "When triggered again", away);
-                        choice_combo(ui, "playmode", "Play mode", mode);
-                    });
-                });
-                ui.add_space(2.0);
-                if let (Some(_), Some(off)) = (smpte_k, smpte_offset) {
-                    smpte_offset_row(ui, off, smpte_fps, smpte_now);
-                } else {
-                    let pass = match &sync {
-                        Length::Seconds(d) if timed_file && speed.value > 0.0 => {
-                            let d = if d.value > 0.0 { d.value } else { file_s };
-                            format!("{:.2} s", d / speed.value)
-                        }
-                        _ => String::new(),
-                    };
-                    param_row(
-                        ui,
-                        "Speed",
-                        speed,
-                        RowOpts {
-                            animate: true,
-                            hover: "Clip speed, and how long one pass takes (right-click: 1)",
-                            halves: timed_file,
-                            note: &pass,
-                            ..Default::default()
-                        },
-                    );
-                    match sync {
-                        Length::Beats(sync) => beats_rows(ui, sync, file_s, bpm, clip_id),
-                        Length::Seconds(d) => duration_row(ui, file_s, d, timed_file),
-                    }
-                }
-                if let Some(xf) = crossfade.filter(|_| {
-                    lavmfx_core::transport::PlayMode::from_option(&mode.value)
-                        == lavmfx_core::transport::PlayMode::LoopCrossfade
-                }) {
-                    param_row(
-                        ui,
-                        "Crossfade",
-                        xf,
-                        RowOpts {
-                            hover: "Seconds at the loop point where the clip's end fades into its start \
-                                    (at most half the clip)",
-                            ..Default::default()
-                        },
-                    );
-                }
-                if grid_clip {
-                    choice_row(ui, "Beat Snap", ("beatsnap", clip_id), &mut clip.beatsnap, |_| true);
-                }
-                ui.horizontal(|ui| {
-                    ui.add_space(widgets::SUB_INDENT);
-                    let has_pb = pb.is_some();
-                    if ui
-                        .add_enabled(has_pb, egui::Button::new("|<").small())
-                        .on_hover_text("Restart")
-                        .clicked()
-                    {
-                        action = Some(ClipAction::Restart);
-                    }
-                    if ui
-                        .add_enabled(has_pb, egui::Button::new("< 1").small())
-                        .on_hover_text("Previous frame (Left)")
-                        .clicked()
-                    {
-                        action = Some(ClipAction::Step(-1));
-                    }
-                    if ui
-                        .add_enabled(has_pb, egui::Button::new("1 >").small())
-                        .on_hover_text("Next frame (Right)")
-                        .clicked()
-                    {
-                        action = Some(ClipAction::Step(1));
-                    }
-                    if ui
-                        .add_enabled(has_pb, egui::Button::new("Stop").small())
-                        .on_hover_text("Stop layer")
-                        .clicked()
-                    {
-                        action = Some(ClipAction::Stop);
-                    }
-                    if !live && !opening && ui.button("Trigger").clicked() {
-                        action = Some(ClipAction::Trigger);
-                    }
-                });
-            });
-            // Transport type at the right of the section header.
-            let hr = open.header;
-            let mut tt = ui.new_child(
-                egui::UiBuilder::new()
-                    .max_rect(egui::Rect::from_min_max(
-                        pos2(ui.max_rect().right() - 110.0, hr.top()),
-                        pos2(ui.max_rect().right(), hr.bottom()),
-                    ))
-                    .layout(egui::Layout::right_to_left(egui::Align::Center)),
-            );
-            tt.spacing_mut().combo_width = 100.0;
-            let mut choice = clip.transporttype.clone();
-            if choice_combo_with(
-                &mut tt,
-                ("transporttype", clip_id),
-                "Transport type",
-                &mut choice,
-                |t| matches!(t, "Timeline" | "BPM Sync" | "SMPTE 1" | "SMPTE 2"),
-            ) {
-                clip.set_transport_type(&mut self.comp.ids, choice.index.max(0) as usize, bpm);
-            }
-        });
-        srt.item(ui, "Autopilot", |ui| {
-            let ap = self.comp.layers[li].clips[ci].autopilot_mut(&mut self.comp.ids);
-            let open = widgets::section_header(ui, ("clip-autopilot", clip_id), "Autopilot", false, false);
-            if open.open {
-                let hover = "How many times the clip plays before the layer's autopilot moves on \
-                             (a still image plays 4 beats each time). The change waits for the next bar.";
-                let loops = ("Loops", &mut ap.loops, hover);
-                widgets::choice_count_row(ui, "Action", ("ap-action", clip_id), &mut ap.action, loops);
-            }
-        });
         // What a clip without a plain file plays: one section, titled by its kind.
         let source_title = self.comp.layers[li].clips[ci].source().and_then(source_section_title);
         if let Some(title) = source_title {
@@ -3914,7 +3755,8 @@ impl LavmfxApp {
             let ids = &mut self.comp.ids;
             srt.item(ui, "Audio", |ui| {
                 section(ui, "Audio", |ui| {
-                    widgets::audio_rows(ui, &mut a.track, true);
+                    // Volume is the fader at the top.
+                    widgets::pan_row(ui, &mut a.track);
                     audio_fx_ui::audio_fx_rows(ui, &mut a.track, ids, ("clip", li, ci));
                 })
             });
@@ -3961,55 +3803,6 @@ impl LavmfxApp {
                     pb.scrubbing = false;
                 }
             }
-        }
-    }
-
-    /// Clip panel › Video: file info, blend mode, picture size and opacity.
-    fn clip_video_rows(
-        &mut self,
-        ui: &mut egui::Ui,
-        (li, ci): (usize, usize),
-        live: bool,
-        thumb: Option<egui::TextureId>,
-    ) {
-        let clip_id = self.comp.layers[li].clips[ci].id;
-        if let Some(pb) = self.clip_target(li, live).filter(|p| p.slot.clip == clip_id) {
-            let preview = if live { "" } else { "preview · " };
-            let text = match pb.info() {
-                Some(i) if lavmfx_media::is_audio_file(&i.path) => format!("{preview}audio only · {}", i.codec),
-                Some(i) if i.is_still => {
-                    format!("{preview}{}x{} · {} · still image", i.width, i.height, i.codec)
-                }
-                Some(i) => format!(
-                    "{preview}{}x{} · {} · {:.2} fps · {} · showing {:.0} fps",
-                    i.width,
-                    i.height,
-                    i.codec,
-                    i.fps(),
-                    i.decode_path,
-                    pb.shown_fps()
-                ),
-                None => format!("{preview}no file · rendered live · {:.0} fps", pb.shown_fps()),
-            };
-            ui.label(RichText::new(text).small().weak());
-        }
-        let clip = &mut self.comp.layers[li].clips[ci];
-        if let Some(b) = clip.blend_mode_mut(&mut self.comp.ids) {
-            widgets::choice_row(ui, "Blend Mode", ("clipblend", clip_id), b, |m| {
-                m == lavmfx_core::mix::LAYER_DETERMINED_BLEND || lavmfx_core::mix::shader_blend(m).is_some()
-            });
-        }
-        if let Some(v) = clip.video.as_mut() {
-            video_container(ui, v, thumb);
-            param_row(
-                ui,
-                "Opacity",
-                &mut v.track.opacity,
-                RowOpts {
-                    animate: true,
-                    ..Default::default()
-                },
-            );
         }
     }
 
@@ -5024,7 +4817,7 @@ impl LavmfxApp {
                     &mut self.comp.speed,
                     RowOpts {
                         animate: true,
-                        hover: "Playback speed of every clip",
+                        hover: "Playback speed of every clip, up to 10 times (right-click: 100 %)",
                         ..Default::default()
                     },
                 );
@@ -5053,8 +4846,10 @@ impl LavmfxApp {
                     ui,
                     "Columns",
                     &cells,
-                    "Click: launch it. Drop a signal here, or map a fader (shortcut learn), to sweep over the columns",
+                    "Click: launch it. Map a pad to a cell to launch that column; drop a signal on the row, or map \
+                     a fader to its name, to sweep over the columns",
                     LearnTarget::Address("/composition/column".into()),
+                    |i| Some(LearnTarget::Address(format!("/composition/columns/{}/connect", i + 1))),
                 );
             })
         });
@@ -5086,6 +4881,8 @@ impl LavmfxApp {
                 })
             });
         }
+        let mut groups_act = GroupsAct::None;
+        srt.item(ui, "Groups", |ui| groups_act = self.comp_groups_section(ui));
         srt.item(ui, "Effects", |ui| {
             effects_ui::effects_section(ui, &mut self.comp, FxTarget::Composition)
         });
@@ -5093,6 +4890,161 @@ impl LavmfxApp {
         if let Some(ci) = launch {
             self.launch_column(ci);
         }
+        match groups_act {
+            GroupsAct::None => {}
+            GroupsAct::Send(a) => {
+                self.control(&a, lavmfx_core::control::Value::Trigger);
+            }
+            GroupsAct::Drag(from, to) => self.drag_group(from, to),
+            GroupsAct::Open(g) => {
+                self.selected_group = Some(g);
+                self.focus_tab = Some(dock::Tab::Group);
+            }
+        }
+    }
+
+    /// Group `from` dragged onto group `to`'s row: it steps up or down
+    /// until it stands where `to` stood, the grid following each step.
+    fn drag_group(&mut self, from: usize, to: usize) {
+        let place = |c: &lavmfx_core::Composition, g| c.groups_top_first().iter().position(|&x| x == g);
+        let (Some(a), Some(b)) = (place(&self.comp, from), place(&self.comp, to)) else {
+            return;
+        };
+        // Top first: a smaller place is higher in the grid.
+        let up = b < a;
+        for _ in 0..self.comp.layers.len() {
+            if place(&self.comp, from) == Some(b) || self.comp.group_step(from, up).is_none() {
+                break;
+            }
+            self.apply_grid(structure::GridAction::MoveGroup(from, up));
+        }
+    }
+
+    /// The Composition panel's Groups section: the layer groups top first,
+    /// as in the grid. Click: select one; double-click: its Group panel;
+    /// drag the grip, or ▲ ▼, to move a group (its layers) in the grid.
+    fn comp_groups_section(&mut self, ui: &mut egui::Ui) -> GroupsAct {
+        /// A group row being dragged (its group index).
+        #[derive(Clone, Copy)]
+        struct GroupDrag(usize);
+        let mut act = GroupsAct::None;
+        let sec = widgets::section_header(ui, "Groups", "Groups", true, false);
+        let sel = self.selected_group.filter(|&g| g < self.comp.layergroups.len());
+        {
+            let mut right = widgets::band_right(ui, sec.header, 120.0);
+            let mut button = |ui: &mut egui::Ui, text: &str, address: &str, enabled: bool, hover: &str| {
+                let r = ui.add_enabled(enabled, egui::Button::new(text)).on_hover_text(hover);
+                if r.clicked() {
+                    act = GroupsAct::Send(address.to_owned());
+                }
+                signals_ui::button_target(ui, &r, LearnTarget::Address(address.to_owned()));
+            };
+            button(
+                &mut right,
+                "+",
+                "/composition/newgroup",
+                true,
+                "A new group with the selected layer (it leaves its group); with none selected, with a new \
+                 empty layer",
+            );
+            button(
+                &mut right,
+                "−",
+                "/composition/selectedgroup/ungroup",
+                sel.is_some(),
+                "Ungroup the selected group (its layers stay)",
+            );
+            let step = |up| sel.and_then(|g| self.comp.group_step(g, up)).is_some();
+            button(
+                &mut right,
+                "▼",
+                "/composition/selectedgroup/movedown",
+                step(false),
+                "Move the selected group down in the grid, past the group or layer below it",
+            );
+            button(
+                &mut right,
+                "▲",
+                "/composition/selectedgroup/moveup",
+                step(true),
+                "Move the selected group up in the grid, past the group or layer above it",
+            );
+        }
+        if !sec.open {
+            return act;
+        }
+        ui.add_space(2.0);
+        let order = self.comp.groups_top_first();
+        if order.is_empty() {
+            ui.label(RichText::new("No groups: + makes one").weak());
+        }
+        let pal = theme::pal(ui);
+        let dragging = egui::DragAndDrop::payload::<GroupDrag>(ui.ctx()).map(|d| d.0);
+        for (place, &g) in order.iter().enumerate() {
+            let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), theme::ROW_H), egui::Sense::hover());
+            let grip = egui::Rect::from_min_size(row.min, vec2(16.0, row.height()));
+            let handle = ui.interact(
+                grip,
+                egui::Id::unique(("comp-group-grip", self.comp.layergroups[g].id)),
+                egui::Sense::drag(),
+            );
+            handle.dnd_set_drag_payload(GroupDrag(g));
+            let lit = handle.hovered() || handle.dragged();
+            widgets::drag_grip(
+                ui.painter(),
+                grip.center(),
+                if lit { pal.text_strong } else { pal.text_weak },
+            );
+            if handle.dragged() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+            } else {
+                handle
+                    .on_hover_cursor(egui::CursorIcon::Grab)
+                    .on_hover_text("Drag: move the group up or down in the grid, with its layers");
+            }
+            let rest = row.with_min_x(grip.right() + 2.0);
+            let own = self.comp.layergroups[g].name.value.trim();
+            let name = if own.is_empty() {
+                format!("Group {}", g + 1)
+            } else {
+                own.to_owned()
+            };
+            // Its layers in the grid at the right, small and dim.
+            let span = match self.comp.group_span(g) {
+                Some((lo, top)) if lo == top => format!("L{}", lo + 1),
+                Some((lo, top)) => format!("L{}–L{}", lo + 1, top + 1),
+                None => String::new(),
+            };
+            let address = format!("/composition/layergroups/{}/select", g + 1);
+            let button = egui::Button::selectable(sel == Some(g), name.as_str());
+            let right = RichText::new(span.as_str()).small().color(pal.text_weak);
+            let r = ui.put(rest, button.truncate().right_text(right)).on_hover_text(format!(
+                "{name} (group {}, layers {span})\nClick: select it. Double-click: its Group panel",
+                g + 1
+            ));
+            if r.double_clicked() {
+                act = GroupsAct::Open(g);
+            } else if r.clicked() {
+                act = GroupsAct::Send(address.clone());
+            }
+            signals_ui::button_target(ui, &r, LearnTarget::Address(address));
+            // A dragged row over this one: a line where it lands.
+            if let Some(from) = dragging.filter(|&f| f != g)
+                && ui.ctx().pointer_hover_pos().is_some_and(|p| row.contains(p))
+            {
+                let from_place = order.iter().position(|&x| x == from).unwrap_or(place);
+                // Rows are top first: going up lands above this row.
+                let y = if from_place > place { row.top() } else { row.bottom() };
+                ui.painter().hline(row.x_range(), y, egui::Stroke::new(2.0, pal.drop));
+                if ui.input(|i| i.pointer.any_released())
+                    && egui::DragAndDrop::take_payload::<GroupDrag>(ui.ctx()).is_some()
+                {
+                    act = GroupsAct::Drag(from, g);
+                }
+            }
+        }
+        ui.add_space(2.0);
+        act
     }
 
     /// "Rename…" dialog for a layer, group or deck.
@@ -5182,7 +5134,7 @@ impl LavmfxApp {
         };
         let follow = format!("Selected {}", kind.to_lowercase());
         let mut pick = cur;
-        egui::ComboBox::from_id_salt(("panel-pin", group, m))
+        let r = egui::ComboBox::from_id_salt(("panel-pin", group, m))
             .width(ui.available_width().min(220.0))
             .selected_text(cur.map_or(follow.clone(), name))
             .show_ui(ui, |ui| {
@@ -5195,12 +5147,19 @@ impl LavmfxApp {
             .response
             .on_hover_text(format!(
                 "What this panel shows: the selected {}, or always the one picked here \
-                 (View › Panels › New {kind} Panel opens another)",
+                 (View › Panels › New {kind} Panel opens another). Map it: a fader sweeps the list, \
+                 a button steps",
                 kind.to_lowercase()
             ));
-        if pick == cur {
-            return;
+        signals_ui::button_target(ui, &r, LearnTarget::Address(choices::panel_address(m, group)));
+        if pick != cur {
+            self.set_panel_pin(m, group, pick);
         }
+    }
+
+    /// Pin Layer panel `m` (Group panel: `group`) to layer / group `pick`,
+    /// or (`None`) have it follow the selection.
+    pub(super) fn set_panel_pin(&mut self, m: usize, group: bool, pick: Option<usize>) {
         let (pins, id) = if group {
             let id = pick.and_then(|g| self.comp.layergroups.get(g)).map(|g| g.id);
             (&mut self.group_pins, id)
@@ -5213,17 +5172,111 @@ impl LavmfxApp {
         }
     }
 
+    /// The layer groups as a strip of cells, the selected one lit: a click
+    /// selects one. The strip is a control of its own (`/composition/group`):
+    /// a signal dropped on it, or a fader / knob mapped to it, sweeps over
+    /// the groups; a mapped button or key steps to the next one.
+    fn group_select_strip(&mut self, ui: &mut egui::Ui) {
+        if self.comp.layergroups.is_empty() {
+            return;
+        }
+        let cells: Vec<_> = (self.comp.layergroups.iter().enumerate())
+            .map(|(i, g)| widgets::SlotCell {
+                name: &g.name.value,
+                empty: false,
+                on: self.selected_group == Some(i),
+            })
+            .collect();
+        let picked = widgets::slot_strip(
+            ui,
+            "Groups",
+            &cells,
+            "Click: select it. Map a pad to a cell to select that group; drop a signal on the row, or map a \
+             fader to its name, to sweep over the groups (a button mapped there steps to the next one)",
+            LearnTarget::Address("/composition/group".into()),
+            |i| {
+                Some(LearnTarget::Address(format!(
+                    "/composition/layergroups/{}/select",
+                    i + 1
+                )))
+            },
+        );
+        if picked.is_some() {
+            self.selected_group = picked;
+        }
+    }
+
+    /// The Group panel's + and − (right to left: − first): a new group
+    /// (with the selected layer when it's in none, else with a new layer);
+    /// ungroup the shown one. Returns the control address a click sends:
+    /// a mapped key, MIDI note or signal sends the same.
+    fn group_buttons(&self, ui: &mut egui::Ui, base: Option<&str>) -> Option<String> {
+        let mut send = None;
+        if let Some(base) = base {
+            let a = format!("{base}/ungroup");
+            let r = ui.button("−").on_hover_text(
+                "Ungroup: dissolve the group, its layers stay (Delete with layers, below, removes them too)",
+            );
+            if r.clicked() {
+                send = Some(a.clone());
+            }
+            signals_ui::button_target(ui, &r, LearnTarget::Address(a));
+        }
+        let sel = self.selected_layer.filter(|&l| l < self.comp.layers.len());
+        let hover = match sel {
+            Some(l) if self.comp.group_of(l).is_none() => format!(
+                "New group with the selected layer ({})",
+                preview::numbered("Layer", l, Some(&self.comp.layers[l].name.value))
+            ),
+            Some(l) => format!(
+                "New group with the selected layer ({}): it leaves its group",
+                preview::numbered("Layer", l, Some(&self.comp.layers[l].name.value))
+            ),
+            None => "New group with a new empty layer on top (no layer is selected)".to_owned(),
+        };
+        let a = "/composition/newgroup".to_owned();
+        let r = ui.button("+").on_hover_text(hover);
+        if r.clicked() {
+            send = Some(a.clone());
+        }
+        signals_ui::button_target(ui, &r, LearnTarget::Address(a));
+        send
+    }
+
     /// Group panel `m`: its layer group's name, blending, transition
     /// (applies to all its layers), transport (its playing clips) and layers.
     fn group_tab(&mut self, ui: &mut egui::Ui, m: usize) {
         let view_cf = self.view.crossfader;
         let view_audio = self.view.audio_controls;
-        self.panel_pin_picker(ui, m, true);
+        // Mapped from a panel that follows the selection, a control acts on
+        // whichever group is selected; from a pinned one, on that group.
+        let base = match (self.group_pin(m), self.group_of_panel(m)) {
+            (Some(g), _) => Some(format!("/composition/layergroups/{}", g + 1)),
+            (None, Some(_)) => Some("/composition/selectedgroup".to_owned()),
+            (None, None) => None,
+        };
+        let mut send = None;
+        ui.horizontal(|ui| {
+            // The picker left, as in the Layer panel; + and − at the right.
+            let room = (ui.available_width() - 64.0).max(80.0);
+            ui.allocate_ui(vec2(room, theme::ROW_H), |ui| self.panel_pin_picker(ui, m, true));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                send = self.group_buttons(ui, base.as_deref());
+            });
+        });
+        if let Some(a) = send {
+            self.control(&a, lavmfx_core::control::Value::Trigger);
+            return;
+        }
+        if self.group_pin(m).is_none() {
+            self.group_select_strip(ui);
+        }
         let Some(gi) = self.group_of_panel(m) else {
             ui.add(
                 egui::Label::new(
                     RichText::new(
-                        "Click a group's name in the grid (or Layer menu › Group › New Group) to see it here.",
+                        "No group selected: + makes one, or click a group's name in the grid (Layer menu › \
+                         Group › New Group groups a layer).",
                     )
                     .weak(),
                 )
@@ -5387,30 +5440,31 @@ impl LavmfxApp {
                 self.stop_layer(l);
             }
         }
+        let mut layer_act = GroupLayersAct::None;
+        let base = base.unwrap_or_else(|| format!("/composition/layergroups/{}", gi + 1));
         srt.item(ui, "Layers", |ui| {
-            section(ui, "Layers", |ui| {
-                for &l in members.iter().rev() {
-                    let name = self.comp.layers[l].name.value.clone();
-                    if ui
-                        .selectable_label(false, name)
-                        .on_hover_text("Show layer settings")
-                        .clicked()
-                    {
-                        self.pick_layer(l);
-                        self.focus_tab = Some(dock::Tab::Layer);
-                    }
-                }
-            });
+            layer_act = self.group_layers_section(ui, gi, &base, &members);
             ui.horizontal(|ui| {
                 if ui.button("Rename…").clicked() {
                     self.apply_grid(structure::GridAction::Rename(structure::RenameTarget::Group(gi)));
                 }
-                if ui
-                    .button("Ungroup")
-                    .on_hover_text("Dissolve the group; its layers stay")
-                    .clicked()
-                {
-                    self.apply_grid(structure::GridAction::RemoveGroup(gi));
+                let all = members.len() >= self.comp.layers.len();
+                for (text, seg, enabled, hover) in [
+                    ("Ungroup", "ungroup", true, "Dissolve the group; its layers stay"),
+                    (
+                        "Delete with layers",
+                        "delete",
+                        !all,
+                        "Remove the group and its layers (Ctrl+Z brings them back)",
+                    ),
+                ] {
+                    let a = format!("{base}/{seg}");
+                    let r = ui.add_enabled(enabled, egui::Button::new(text)).on_hover_text(hover);
+                    let r = r.on_disabled_hover_text("These are all the layers: a composition keeps at least one");
+                    if r.clicked() {
+                        layer_act = GroupLayersAct::Send(a.clone());
+                    }
+                    signals_ui::button_target(ui, &r, LearnTarget::Address(a));
                 }
             });
         });
@@ -5418,6 +5472,174 @@ impl LavmfxApp {
             effects_ui::effects_section(ui, &mut self.comp, FxTarget::Group(gi))
         });
         srt.end(ui);
+        match layer_act {
+            GroupLayersAct::None => {}
+            GroupLayersAct::Send(a) => {
+                self.control(&a, lavmfx_core::control::Value::Trigger);
+            }
+            GroupLayersAct::Move(from, to) => self.apply_grid(structure::GridAction::MoveLayer(from, to)),
+            GroupLayersAct::Open(l) => {
+                self.pick_layer(l);
+                self.focus_tab = Some(dock::Tab::Layer);
+            }
+        }
+    }
+
+    /// A Group panel's Layers section: its layers top first, as in the grid.
+    /// Click: select one; double-click: its Layer panel; drag the grip:
+    /// reorder. In the band (all mappable): ▲ ▼ move the selected layer, −
+    /// takes it out, + brings it in (or a new layer), ▾ lists the others.
+    /// Returns the control address to send, or a drag's move.
+    fn group_layers_section(&mut self, ui: &mut egui::Ui, gi: usize, base: &str, members: &[usize]) -> GroupLayersAct {
+        /// A layer row being dragged (its layer index).
+        #[derive(Clone, Copy)]
+        struct RowDrag(usize);
+        let mut act = GroupLayersAct::None;
+        let sec = widgets::section_header(ui, "Layers", "Layers", true, false);
+        let sel = self.selected_layer.filter(|&l| l < self.comp.layers.len());
+        let member = sel.filter(|l| members.contains(l));
+        {
+            let mut right = widgets::band_right(ui, sec.header, 140.0);
+            let id = self.comp.layergroups[gi].id;
+            let others: Vec<usize> = (0..self.comp.layers.len())
+                .rev()
+                .filter(|&l| self.comp.layers[l].group != Some(id))
+                .collect();
+            right
+                .add_enabled_ui(!others.is_empty(), |ui| {
+                    ui.menu_button("▾", |ui| {
+                        ui.label(RichText::new("Move into the group").weak().small());
+                        for &l in &others {
+                            let layer = &self.comp.layers[l];
+                            let mut text = preview::numbered("Layer", l, Some(&layer.name.value));
+                            if let Some(g) = self.comp.group_of(l) {
+                                text += &format!("  (from {})", self.comp.layergroups[g].name.value);
+                            }
+                            let r = ui.button(text).on_hover_text(format!(
+                                "It moves next to the group. Map it: {base}/addlayer/{}",
+                                l + 1
+                            ));
+                            if r.clicked() {
+                                act = GroupLayersAct::Send(format!("{base}/addlayer/{}", l + 1));
+                                ui.close();
+                            }
+                        }
+                    })
+                })
+                .response
+                .on_hover_text("Move another layer into the group");
+            let mut button = |ui: &mut egui::Ui, text: &str, address: String, enabled: bool, hover: &str| {
+                let r = ui.add_enabled(enabled, egui::Button::new(text)).on_hover_text(hover);
+                if r.clicked() {
+                    act = GroupLayersAct::Send(address.clone());
+                }
+                signals_ui::button_target(ui, &r, LearnTarget::Address(address));
+            };
+            let add_hover = match sel {
+                Some(l) if member.is_none() => format!(
+                    "Move the selected layer ({}) into the group, next to it",
+                    preview::numbered("Layer", l, Some(&self.comp.layers[l].name.value))
+                ),
+                _ => "A new empty layer on top of the group (with a layer selected that isn't in it: that one \
+                      moves in)"
+                    .to_owned(),
+            };
+            button(&mut right, "+", format!("{base}/addlayer"), true, &add_hover);
+            let on_sel = |seg: &str| format!("/composition/selectedlayer/{seg}");
+            button(
+                &mut right,
+                "−",
+                on_sel("ungroup"),
+                member.is_some(),
+                "Take the selected layer out of the group (from the middle it moves above the group)",
+            );
+            let step = |up| member.and_then(|l| self.comp.step_index(l, up)).is_some();
+            button(
+                &mut right,
+                "▼",
+                on_sel("movedown"),
+                step(false),
+                "Move the selected layer down",
+            );
+            button(
+                &mut right,
+                "▲",
+                on_sel("moveup"),
+                step(true),
+                "Move the selected layer up",
+            );
+        }
+        if !sec.open {
+            return act;
+        }
+        ui.add_space(2.0);
+        let pal = theme::pal(ui);
+        let dragging = egui::DragAndDrop::payload::<RowDrag>(ui.ctx()).map(|d| d.0);
+        for &l in members.iter().rev() {
+            let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), theme::ROW_H), egui::Sense::hover());
+            let grip = egui::Rect::from_min_size(row.min, vec2(16.0, row.height()));
+            let handle = ui.interact(
+                grip,
+                egui::Id::unique(("group-layer-grip", self.comp.layers[l].id)),
+                egui::Sense::drag(),
+            );
+            handle.dnd_set_drag_payload(RowDrag(l));
+            let lit = handle.hovered() || handle.dragged();
+            widgets::drag_grip(
+                ui.painter(),
+                grip.center(),
+                if lit { pal.text_strong } else { pal.text_weak },
+            );
+            if handle.dragged() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+            } else {
+                handle
+                    .on_hover_cursor(egui::CursorIcon::Grab)
+                    .on_hover_text("Drag: move the layer up or down in the group (the grid follows)");
+            }
+            let rest = row.with_min_x(grip.right() + 2.0);
+            // The layer's own name, as the grid shows it (its position, which
+            // changes when layers move, is in the hover).
+            let own = self.comp.layers[l].name.value.trim();
+            let name = if own.is_empty() {
+                format!("Layer {}", l + 1)
+            } else {
+                own.to_owned()
+            };
+            // The grid position at the right, small and dim; it takes the
+            // spare width, so the name sits left.
+            let button = egui::Button::selectable(self.selected_layer == Some(l), name.as_str());
+            let pos = RichText::new((l + 1).to_string()).small().color(pal.text_weak);
+            let r = ui.put(rest, button.truncate().right_text(pos)).on_hover_text(format!(
+                "{name} (layer {} in the grid)\nClick: select it. Double-click: its Layer panel",
+                l + 1
+            ));
+            if r.double_clicked() {
+                act = GroupLayersAct::Open(l);
+            } else if r.clicked() {
+                act = GroupLayersAct::Send(format!("/composition/layers/{}/select", l + 1));
+            }
+            signals_ui::button_target(
+                ui,
+                &r,
+                LearnTarget::Address(format!("/composition/layers/{}/select", l + 1)),
+            );
+            // A dragged row over this one: a line where it lands.
+            if let Some(from) = dragging.filter(|&f| f != l)
+                && ui.ctx().pointer_hover_pos().is_some_and(|p| row.contains(p))
+            {
+                // Rows are top first: going up lands above this row.
+                let y = if from < l { row.top() } else { row.bottom() };
+                ui.painter().hline(row.x_range(), y, egui::Stroke::new(2.0, pal.drop));
+                if ui.input(|i| i.pointer.any_released())
+                    && egui::DragAndDrop::take_payload::<RowDrag>(ui.ctx()).is_some()
+                {
+                    act = GroupLayersAct::Move(from, l);
+                }
+            }
+        }
+        ui.add_space(2.0);
+        act
     }
 
     /// Layer panel `m`: settings of its layer (pinned, or the selected one).
@@ -5505,9 +5727,16 @@ impl LavmfxApp {
                         ui,
                         "Clips",
                         &cells,
-                        "Click: play it. Drop a signal here, or map a fader (shortcut learn), to sweep over this \
-                         layer's clips",
+                        "Click: play it. Map a pad to a cell to play that clip; drop a signal on the row, or map a \
+                         fader to its name, to sweep over this layer's clips",
                         LearnTarget::Address(format!("/composition/layers/{}/clip", li + 1)),
+                        |i| {
+                            Some(LearnTarget::Address(format!(
+                                "/composition/layers/{}/clips/{}/connect",
+                                li + 1,
+                                i + 1
+                            )))
+                        },
                     );
                 }
                 // Video opacity: the V fader in the grid.
@@ -6349,7 +6578,7 @@ impl eframe::App for LavmfxApp {
             &self.gpu.device,
             &self.gpu.queue,
             FrameInput {
-                time: (self.clock.seconds() * self.comp.speed.value) as f32,
+                time: self.comp_secs as f32,
                 beat: self.clock.beats() as f32,
                 // Blackout (composition bypassed): black picture, sound goes on.
                 master: if self.comp.bypassed.value {
@@ -6859,12 +7088,7 @@ fn layer_faders(ui: &mut egui::Ui, layer: &mut lavmfx_core::Layer, audio_control
             let a_col = if layer.audio_off { pal.button } else { pal.audio };
             if let Some(a) = layer.audio.as_mut() {
                 let vol = &mut a.volume;
-                let amp_max = 10f64.powf(vol.max / 20.0);
-                let mut t = if vol.value <= vol.min {
-                    0.0
-                } else {
-                    (10f64.powf(vol.value / 20.0) / amp_max).sqrt()
-                };
+                let mut t = widgets::volume_to_t(vol, vol.value);
                 let r = widgets::cap_fader(ui, &mut t, 0.0..=1.0, vec2(fader_w, h), "A", a_col).on_hover_text(format!(
                     "Layer volume {:.1} dB{} · click: type a value · double-click: 0 dB",
                     vol.value,
@@ -6876,22 +7100,12 @@ fn layer_faders(ui: &mut egui::Ui, layer: &mut lavmfx_core::Layer, audio_control
                 ));
                 signals_ui::fader_target(ui, &r, vol, Some(0.0));
                 takeover::mark(ui, r.rect, vol.id, true, |t| {
-                    let db = vol.min + t * (vol.max - vol.min);
-                    if t <= 0.0 {
-                        0.0
-                    } else {
-                        (10f64.powf(db / 20.0) / amp_max).sqrt()
-                    }
+                    widgets::volume_to_t(vol, vol.min + t * (vol.max - vol.min))
                 });
                 if r.double_clicked() {
                     vol.set(0.0);
                 } else if r.changed() {
-                    let db = if t <= 1e-4 {
-                        vol.min
-                    } else {
-                        20.0 * (t * t * amp_max).log10()
-                    };
-                    vol.set(db.clamp(vol.min, vol.max));
+                    vol.set(widgets::t_to_volume(vol, t));
                 }
             } else {
                 ui.add_space(fader_w);
@@ -6921,349 +7135,6 @@ fn fmt_clock(s: f64) -> String {
     }
 }
 
-/// Clip name over its thumbnail (dimmed), at the top of the Clip panel.
-/// The clip's video-source box: thumbnail, file and format, and the
-/// Resize buttons (Fit / Fill / Stretch / Original) in their own container.
-fn video_container(ui: &mut egui::Ui, v: &mut lavmfx_core::VideoTrackClip, thumb: Option<egui::TextureId>) {
-    egui::Frame::new()
-        .fill(theme::cur().accent_dim)
-        .corner_radius(3.0)
-        .inner_margin(4.0)
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                let size = vec2(64.0, 36.0);
-                let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
-                ui.painter().rect_filled(rect, 2.0, theme::cur().video_empty);
-                if let Some(t) = thumb {
-                    ui.painter().image(
-                        t,
-                        rect,
-                        egui::Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
-                        Color32::WHITE,
-                    );
-                }
-                // Resize buttons, right-aligned in their own box.
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    egui::Frame::new()
-                        .fill(theme::cur().panel)
-                        .corner_radius(3.0)
-                        .inner_margin(2.0)
-                        .show(ui, |ui| {
-                            ui.spacing_mut().item_spacing.x = 1.0;
-                            let modes = [
-                                ("Orig", 3, "Original size: 1 clip pixel = 1 composition pixel"),
-                                ("Stretch", 2, "Stretch to the composition (ignores aspect)"),
-                                ("Fill", 0, "Fill the composition, crop the overflow"),
-                                ("Fit", 1, "Fit inside the composition, letterboxed"),
-                            ];
-                            for (label, idx, hover) in modes {
-                                let on = v.resize.index == idx;
-                                if ui
-                                    .add(egui::Button::new(RichText::new(label).small()).selected(on))
-                                    .on_hover_text(hover)
-                                    .clicked()
-                                {
-                                    v.resize.select(idx as usize);
-                                }
-                            }
-                        });
-                    ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
-                        let (name, info) = match &v.fileinfo {
-                            Some(f) => {
-                                let name = Path::new(&f.path)
-                                    .file_name()
-                                    .map_or_else(|| f.path.clone(), |n| n.to_string_lossy().into_owned());
-                                let fps = if f.framerate.denom > 0 && f.framerate.num > 0 {
-                                    format!(" · {:.2} fps", f.framerate.num as f64 / f.framerate.denom as f64)
-                                } else {
-                                    String::new()
-                                };
-                                let info = if lavmfx_media::is_audio_file(Path::new(&f.path)) {
-                                    format!("audio · {}", f.duration)
-                                } else {
-                                    format!("{}×{}{fps} · {}", f.width, f.height, f.duration)
-                                };
-                                (name, info)
-                            }
-                            None => ("(no file)".to_owned(), String::new()),
-                        };
-                        ui.add(egui::Label::new(RichText::new(name).strong()).truncate());
-                        ui.add(egui::Label::new(RichText::new(info).small().weak()).truncate());
-                    });
-                });
-            });
-        });
-}
-
-fn clip_banner(ui: &mut egui::Ui, name: &mut String, thumb: Option<egui::TextureId>, wave: Option<&[f32]>, sub: &str) {
-    let w = ui.available_width();
-    let (rect, _) = ui.allocate_exact_size(vec2(w, 34.0), egui::Sense::hover());
-    let p = ui.painter_at(rect);
-    p.rect_filled(rect, 2.0, theme::cur().video_empty);
-    if let Some(t) = thumb {
-        // Centre strip of the thumbnail, stretched across the banner.
-        let aspect = rect.width() / rect.height() / (16.0 / 9.0);
-        let h = (1.0 / aspect).min(1.0);
-        let uv = egui::Rect::from_min_max(pos2(0.0, 0.5 - h / 2.0), pos2(1.0, 0.5 + h / 2.0));
-        p.image(t, rect, uv, Color32::from_gray(150));
-    }
-    if let Some(peaks) = wave {
-        // The clip's audio, pink (over the thumbnail when there is one).
-        let a = if thumb.is_some() { 0.75 } else { 1.0 };
-        crate::waves::paint(
-            &p,
-            rect.shrink2(vec2(0.0, 3.0)),
-            peaks,
-            theme::cur().audio.gamma_multiply(a),
-        );
-    }
-    let mut child = ui.new_child(
-        egui::UiBuilder::new()
-            .max_rect(rect.shrink2(vec2(6.0, 6.0)))
-            .layout(egui::Layout::left_to_right(egui::Align::Center)),
-    );
-    child.add(
-        egui::TextEdit::singleline(name)
-            .desired_width((w * 0.45).min(220.0))
-            .text_color(theme::cur().overlay_text)
-            .background_color(theme::cur().overlay),
-    );
-    child.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-        egui::Frame::new()
-            .fill(theme::cur().overlay)
-            .corner_radius(2)
-            .inner_margin(egui::Margin::symmetric(4, 1))
-            .show(ui, |ui| {
-                ui.label(RichText::new(sub).small().color(theme::cur().overlay_text))
-            });
-    });
-}
-
-/// Timeline: track with in/out ends and a position marker. Click or drag
-/// to scrub. Returns (new position, still dragging).
-fn timeline_bar(
-    ui: &mut egui::Ui,
-    pos: f64,
-    dur: f64,
-    enabled: bool,
-    cues: &[lavmfx_core::cues::Cue],
-    trim: &mut Option<lavmfx_core::transport::Trim>,
-) -> Option<(f64, bool)> {
-    use lavmfx_core::transport::{MIN_TRIM, Trim};
-    let w = ui.available_width();
-    let sense = if enabled {
-        egui::Sense::click_and_drag()
-    } else {
-        egui::Sense::hover()
-    };
-    let (rect, r) = ui.allocate_exact_size(vec2(w, 30.0), sense);
-    let p = ui.painter_at(rect.expand(2.0));
-    let accent = theme::cur().accent;
-    let track = egui::Rect::from_min_max(
-        pos2(rect.left() + 6.0, rect.bottom() - 9.0),
-        pos2(rect.right() - 6.0, rect.bottom() - 5.0),
-    );
-    p.rect_filled(track, 2.0, theme::cur().button);
-    // In / out points: handles at the ends of the part that plays; drag
-    // to trim, double-click to reset. The part outside is left dim.
-    let span = trim.and_then(|t| t.span(dur)).unwrap_or((0.0, dur.max(0.0)));
-    let x_of = |t: f64| {
-        if dur > 0.0 {
-            track.left() + (t / dur).clamp(0.0, 1.0) as f32 * track.width()
-        } else {
-            track.left()
-        }
-    };
-    let (in_x, out_x) = (x_of(span.0), x_of(span.0 + span.1));
-    if span.1 < dur {
-        p.rect_filled(
-            egui::Rect::from_x_y_ranges(in_x..=out_x, track.y_range()),
-            2.0,
-            accent.gamma_multiply(0.45),
-        );
-    }
-    let mut handles = [(in_x, 1.0f32, "in"), (out_x, -1.0, "out")].map(|(x, dir, which)| {
-        let hit = egui::Rect::from_center_size(pos2(x + 3.0 * dir, track.center().y), vec2(14.0, 20.0));
-        let id = ui.make_persistent_id(("trim-handle", which));
-        let r = if dur > 0.0 {
-            ui.interact(hit, id, egui::Sense::click_and_drag())
-                .on_hover_cursor(egui::CursorIcon::ResizeHorizontal)
-                .on_hover_text(if dir > 0.0 {
-                    "In point: drag to trim the start (double-click: the file's start)"
-                } else {
-                    "Out point: drag to trim the end (double-click: the file's end)"
-                })
-        } else {
-            ui.interact(hit, id, egui::Sense::hover())
-        };
-        (x, dir, r)
-    });
-    for (x, dir, r) in &handles {
-        let y = track.center().y;
-        let s = if r.hovered() || r.dragged() { 1.35 } else { 1.0 };
-        p.add(egui::Shape::convex_polygon(
-            vec![
-                pos2(*x, y - 6.0 * s),
-                pos2(*x + 6.0 * s * dir, y + 4.0 * s),
-                pos2(*x, y + 4.0 * s),
-            ],
-            accent,
-            egui::Stroke::NONE,
-        ));
-    }
-    if dur > 0.0 {
-        let (mut start, mut end) = (span.0, span.0 + span.1);
-        let t_at = |px: f32| ((px - track.left()) / track.width()).clamp(0.0, 1.0) as f64 * dur;
-        let min = MIN_TRIM.min(dur);
-        let mut changed = false;
-        let [(_, _, rin), (_, _, rout)] = &mut handles;
-        if rin.double_clicked() {
-            (start, changed) = (0.0, true);
-        } else if rin.dragged()
-            && let Some(pp) = rin.interact_pointer_pos()
-        {
-            (start, changed) = (t_at(pp.x).min(end - min).max(0.0), true);
-        }
-        if rout.double_clicked() {
-            (end, changed) = (dur, true);
-        } else if rout.dragged()
-            && let Some(pp) = rout.interact_pointer_pos()
-        {
-            (end, changed) = (t_at(pp.x).max(start + min).min(dur), true);
-        }
-        if changed {
-            let t = Trim { start, end };
-            *trim = t.span(dur).map(|_| t);
-        }
-    }
-    let frac = if dur > 0.0 {
-        (pos / dur).clamp(0.0, 1.0) as f32
-    } else {
-        0.0
-    };
-    // Cue points: a tick with its number above the track.
-    if dur > 0.0 {
-        let pal = theme::cur();
-        for (i, c) in cues.iter().enumerate() {
-            let cx = track.left() + (c.time / dur).clamp(0.0, 1.0) as f32 * track.width();
-            p.line_segment(
-                [pos2(cx, track.top() - 7.0), pos2(cx, track.bottom())],
-                (1.5, pal.pending),
-            );
-            p.text(
-                pos2(cx + 2.0, track.top() - 7.0),
-                egui::Align2::LEFT_BOTTOM,
-                format!("{}", i + 1),
-                egui::FontId::proportional(9.0),
-                pal.pending,
-            );
-        }
-    }
-    let x = track.left() + frac * track.width();
-    let top = rect.top() + 4.0;
-    let marker = vec![
-        pos2(x - 6.0, top),
-        pos2(x + 6.0, top),
-        pos2(x + 6.0, top + 14.0),
-        pos2(x, top + 19.0),
-        pos2(x - 6.0, top + 14.0),
-    ];
-    let c = if enabled { accent } else { theme::cur().text_weak };
-    p.add(egui::Shape::convex_polygon(marker, c, egui::Stroke::NONE));
-    let hit = r.dragged() || r.clicked() || r.drag_started();
-    if !hit || dur <= 0.0 {
-        return None;
-    }
-    let px = r.interact_pointer_pos()?.x;
-    let f = ((px - track.left()) / track.width()).clamp(0.0, 1.0) as f64;
-    Some((f * dur, r.dragged()))
-}
-
-/// Cue points under the timeline: ◀ / ▶ previous / next, + Cue (set one
-/// at the playhead), then one button per cue (click: jump; right-click:
-/// rename, move here, delete). Returns where to jump.
-/// `addr`: the clip's control address (keyboard / MIDI learn targets).
-fn cue_row(
-    ui: &mut egui::Ui,
-    cues: &mut Vec<lavmfx_core::cues::Cue>,
-    pos: f64,
-    playing: bool,
-    addr: &str,
-) -> Option<f64> {
-    let learn = |ui: &egui::Ui, r: &egui::Response, tail: String| {
-        learn_target(ui, r.rect, LearnTarget::Address(format!("{addr}/cues/{tail}")));
-    };
-    use lavmfx_core::cues;
-    if !playing && cues.is_empty() {
-        return None;
-    }
-    let mut jump = None;
-    let mut remove = None;
-    let mut move_here = None;
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing.x = 2.0;
-        ui.label(RichText::new("Cue points").weak().small());
-        let some = playing && !cues.is_empty();
-        let r = ui
-            .add_enabled(some, egui::Button::new(RichText::new("◀").small()))
-            .on_hover_text("Previous cue");
-        learn(ui, &r, "prev".into());
-        if r.clicked() {
-            jump = cues::prev(cues, pos).map(|c| c.time);
-        }
-        let r = ui
-            .add_enabled(some, egui::Button::new(RichText::new("▶").small()))
-            .on_hover_text("Next cue");
-        learn(ui, &r, "next".into());
-        if r.clicked() {
-            jump = cues::next(cues, pos).map(|c| c.time);
-        }
-        let r = ui
-            .add_enabled(playing, egui::Button::new(RichText::new("+ Cue").small()))
-            .on_hover_text("Set a cue point at the playhead");
-        learn(ui, &r, "add".into());
-        if r.clicked() {
-            cues::add(cues, pos);
-        }
-        for (i, c) in cues.iter_mut().enumerate() {
-            let r = ui
-                .add_enabled(playing, egui::Button::new(RichText::new(format!("{}", i + 1)).small()))
-                .on_hover_text(format!(
-                    "{} · {} (click: jump there; right-click: rename, move, delete)",
-                    c.name,
-                    fmt_clock(c.time)
-                ))
-                .on_disabled_hover_text(format!("{} · {} (play the clip to jump)", c.name, fmt_clock(c.time)));
-            learn(ui, &r, format!("{}/jump", i + 1));
-            if r.clicked() {
-                jump = Some(c.time);
-            }
-            r.context_menu(|ui| {
-                ui.add(egui::TextEdit::singleline(&mut c.name).desired_width(120.0));
-                if ui
-                    .add_enabled(playing, egui::Button::new("Move to the playhead"))
-                    .clicked()
-                {
-                    move_here = Some(i);
-                    ui.close();
-                }
-                if ui.button("Delete").clicked() {
-                    remove = Some(i);
-                    ui.close();
-                }
-            });
-        }
-    });
-    if let Some(i) = remove.filter(|&i| i < cues.len()) {
-        cues.remove(i);
-    }
-    if let Some(i) = move_here {
-        cues::set(cues, i, pos);
-    }
-    jump
-}
-
 #[derive(Clone, Copy)]
 enum TransportIcon {
     Back,
@@ -7279,126 +7150,6 @@ fn transport_icon(ui: &mut egui::Ui, icon: TransportIcon, on: bool) -> egui::Res
         TransportIcon::Forward => widgets::Icon::Forward,
     };
     widgets::icon_button(ui, icon, on, vec2(30.0, 24.0), true)
-}
-
-/// Duration row: the clip's length at its current speed. Changing
-/// it changes the speed (`duration = file length / speed`); /2 and *2 halve
-/// and double it.
-/// SMPTE transport: Offset = the timecode at which the clip is at its start
-/// (typed or dragged as HH:MM:SS:FF; "Now" = the input's current timecode).
-fn smpte_offset_row(
-    ui: &mut egui::Ui,
-    off: &mut lavmfx_core::RangeParam,
-    fps: lavmfx_core::timecode::Fps,
-    now: Option<lavmfx_core::timecode::TimecodeNow>,
-) {
-    use lavmfx_core::timecode::Timecode;
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 3.0;
-        widgets::label_cell(ui, |ui| {
-            ui.add(egui::Label::new("Offset").selectable(false));
-        });
-        let mut v = off.value;
-        let r = ui
-            .add_sized(
-                [96.0, 18.0],
-                egui::DragValue::new(&mut v)
-                    .range(off.min..=off.max)
-                    .speed(1.0 / fps.rate())
-                    .custom_formatter(move |s, _| Timecode::from_seconds(s, fps).display(fps))
-                    .custom_parser(move |t| {
-                        Timecode::parse(t)
-                            .filter(|tc| tc.is_valid(fps))
-                            .map(|tc| tc.seconds(fps))
-                    }),
-            )
-            .on_hover_text("Timecode at which the clip starts (type HH:MM:SS:FF or drag)");
-        if r.changed() {
-            off.set(v);
-        }
-        if ui
-            .add_enabled(now.is_some(), egui::Button::new(RichText::new("Now").small()))
-            .on_hover_text("Start the clip at the current timecode")
-            .clicked()
-            && let Some(n) = now
-        {
-            off.set((n.secs * n.fps.rate()).floor() / n.fps.rate());
-        }
-        if let Some(n) = now {
-            let t = n.secs - off.value;
-            let text = if t < 0.0 {
-                format!("starts in {}", fmt_clock(-t))
-            } else {
-                format!("clip time {}", fmt_clock(t))
-            };
-            ui.label(RichText::new(text).small().weak());
-        }
-    });
-}
-
-/// How long one pass takes at speed 1. A video or sound has its file's
-/// length and is timed with Speed: the row only shows when it was given
-/// another one (older saves, REST), with a button back.
-fn duration_row(ui: &mut egui::Ui, file_dur: f64, duration: &mut lavmfx_core::RangeParam, timed_file: bool) {
-    if file_dur <= 0.0 {
-        return;
-    }
-    if duration.value <= 0.0 {
-        duration.set(file_dur);
-    }
-    if timed_file && (duration.value - file_dur).abs() < 1e-3 {
-        return;
-    }
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 3.0;
-        widgets::label_cell(ui, |ui| {
-            ui.add(egui::Label::new("Duration").selectable(false))
-                .on_hover_text("Time one pass takes at speed 1 (double-click: the file's length)")
-                .double_clicked()
-                .then(|| duration.set(file_dur));
-        });
-        let cur = duration.value;
-        let mut d = cur;
-        ui.add_sized(
-            [64.0, 18.0],
-            egui::DragValue::new(&mut d)
-                .range(0.001..=604_800.0)
-                .speed(0.01)
-                .suffix(" s")
-                .max_decimals(3),
-        );
-        let fine = ui.input(|i| i.modifiers.shift);
-        let step = if fine { 0.01 } else { 0.1 };
-        ui.spacing_mut().button_padding = vec2(2.0, 0.0);
-        let btn = |ui: &mut egui::Ui, t: &str, hover: &str| {
-            ui.add_sized([26.0, 18.0], egui::Button::new(RichText::new(t).small()))
-                .on_hover_text(hover)
-                .clicked()
-        };
-        if btn(ui, "−", "Shorter (Shift: fine)") {
-            d = cur - step;
-        }
-        if btn(ui, "+", "Longer (Shift: fine)") {
-            d = cur + step;
-        }
-        if btn(ui, "/2", "Half the duration (plays twice as fast)") {
-            d = cur / 2.0;
-        }
-        if btn(ui, "*2", "Double the duration (plays half as fast)") {
-            d = cur * 2.0;
-        }
-        if timed_file
-            && ui
-                .add(egui::Button::new(RichText::new("File length").small()))
-                .on_hover_text("Back to the file's own length")
-                .clicked()
-        {
-            d = file_dur;
-        }
-        if (d - cur).abs() > 1e-9 && d > 0.0 {
-            duration.set(d.max(0.001));
-        }
-    });
 }
 
 /// Drop position of a clip drag.
@@ -7587,7 +7338,7 @@ fn clip_slot(
 }
 
 /// (playdirection, playmode, playmodeaway, speed) of either transport kind.
-/// BPM Sync fields of a clip transport (see [`beats_rows`]).
+/// BPM Sync fields of a clip transport (drawn in `clip_deck`).
 struct SyncFields<'a> {
     beats: &'a mut lavmfx_core::RangeParam,
     mode: &'a mut lavmfx_core::ChoiceParam,
@@ -7614,6 +7365,7 @@ fn transport_controls_mut(
     Length<'_>,
     Option<&mut lavmfx_core::RangeParam>,
     Option<&mut lavmfx_core::RangeParam>,
+    &mut lavmfx_core::model::RandomControls,
 ) {
     match t {
         lavmfx_core::Transport::Timeline(t) => {
@@ -7626,6 +7378,7 @@ fn transport_controls_mut(
                 Length::Seconds(&mut c.duration),
                 c.smpteoffset.as_mut(),
                 c.crossfade.as_mut(),
+                &mut c.random,
             )
         }
         lavmfx_core::Transport::BpmSync(t) => {
@@ -7643,83 +7396,10 @@ fn transport_controls_mut(
                 }),
                 None,
                 c.crossfade.as_mut(),
+                &mut c.random,
             )
         }
     }
-}
-
-/// BPM Sync rows: Beats (− + /2 *2, resulting loop time and speed) or the
-/// clip's BPM, then Sync Mode and Beat Loop (only Off works yet).
-fn beats_rows(ui: &mut egui::Ui, f: SyncFields<'_>, file_s: f64, bpm: f64, clip_id: Id) {
-    let by_bpm = f.mode.value == "BPM";
-    if by_bpm && let Some(p) = f.bpm.as_mut() {
-        param_row(
-            ui,
-            "Clip BPM",
-            p,
-            RowOpts {
-                hover: "Tempo the clip was made at; it plays at composition BPM ÷ clip BPM",
-                ..Default::default()
-            },
-        );
-    } else {
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 3.0;
-            widgets::label_cell(ui, |ui| {
-                ui.add(egui::Label::new("Beats").selectable(false));
-            });
-            let b = &mut *f.beats;
-            let mut v = b.value;
-            ui.add_sized(
-                [64.0, 18.0],
-                egui::DragValue::new(&mut v)
-                    .range(b.min..=b.max)
-                    .speed(0.1)
-                    .max_decimals(3),
-            )
-            .on_hover_text("Loop length: the whole file plays in this many beats");
-            ui.spacing_mut().button_padding = vec2(2.0, 0.0);
-            let btn = |ui: &mut egui::Ui, t: &str, hover: &str| {
-                ui.add_sized([26.0, 18.0], egui::Button::new(RichText::new(t).small()))
-                    .on_hover_text(hover)
-                    .clicked()
-            };
-            if btn(ui, "−", "One beat shorter") {
-                v -= 1.0;
-            }
-            if btn(ui, "+", "One beat longer") {
-                v += 1.0;
-            }
-            if btn(ui, "/2", "Half the beats (double speed)") {
-                v /= 2.0;
-            }
-            if btn(ui, "*2", "Double the beats (half speed)") {
-                v *= 2.0;
-            }
-            if v != b.value && v > 0.0 {
-                b.set(v);
-            }
-        });
-    }
-    // What that means right now.
-    let rate = if by_bpm {
-        bpm / f.bpm.as_ref().map_or(120.0, |b| b.value).max(1e-3)
-    } else if file_s > 0.0 {
-        file_s / (f.beats.value * 60.0 / bpm.max(1e-3))
-    } else {
-        1.0
-    };
-    ui.horizontal(|ui| {
-        ui.add_space(widgets::SUB_INDENT);
-        let loop_s = if rate > 0.0 { file_s / rate } else { 0.0 };
-        ui.label(
-            RichText::new(format!("loop {loop_s:.2} s · {rate:.2}× at {bpm:.1} BPM"))
-                .small()
-                .weak(),
-        );
-    });
-    choice_row(ui, "Sync Mode", ("syncmode", clip_id), f.mode, |_| true);
-    choice_row(ui, "Beat Loop", ("beatloop", clip_id), f.beatloop, |m| m == "Off");
 }
 
 fn transport_position_mut(t: &mut lavmfx_core::Transport) -> &mut lavmfx_core::RangeParam {
@@ -7875,13 +7555,18 @@ fn clip_live_source(comp: &Composition, slot: Slot) -> Option<lavmfx_core::sourc
 }
 
 /// Debug aid: with `LAVMFX_SCREENSHOT=file.ppm`, save the main window 5 s
-/// after start (binary PPM; no image dependency).
+/// after start (binary PPM; no image dependency); `LAVMFX_SCREENSHOT_SECS=n`:
+/// n s (time to send it controls first).
 fn debug_screenshot(ctx: &egui::Context, started: Instant) {
     let Some(path) = std::env::var_os("LAVMFX_SCREENSHOT") else {
         return;
     };
+    let secs = std::env::var("LAVMFX_SCREENSHOT_SECS")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(5);
     static REQUESTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    if started.elapsed().as_secs() >= 5 && !REQUESTED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+    if started.elapsed().as_secs() >= secs && !REQUESTED.swap(true, std::sync::atomic::Ordering::Relaxed) {
         ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::ScreenshotCallback::new(
             move |img| {
                 let [w, h] = img.size;
@@ -7932,6 +7617,28 @@ fn load_media(
     if info.is_still {
         clip.set_still_transport(ids, bpm);
     }
+}
+
+/// What the Composition panel's Groups section asks for.
+enum GroupsAct {
+    None,
+    /// Send this control address (a click does what a mapped control does).
+    Send(String),
+    /// Group `.0` dragged onto group `.1`'s row.
+    Drag(usize, usize),
+    /// Select this group and show its Group panel.
+    Open(usize),
+}
+
+/// What a Group panel's Layers section asks for.
+enum GroupLayersAct {
+    None,
+    /// Send this control address (a click does what a mapped control does).
+    Send(String),
+    /// Move layer `.0` to index `.1` (a dragged row).
+    Move(usize, usize),
+    /// Select this layer and show its Layer panel.
+    Open(usize),
 }
 
 #[cfg(test)]

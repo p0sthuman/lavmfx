@@ -8,12 +8,14 @@ mod display_events;
 mod dmx;
 mod drop_pos;
 mod live_out;
+mod memory;
 mod objects;
 mod output;
 mod playback;
 mod sysload;
 mod thumbs;
 mod waves;
+mod worker;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -170,6 +172,7 @@ fn init_logging() {
 
 fn main() -> eframe::Result {
     init_logging();
+    memory::setup();
 
     prefer_x11_for_drag_and_drop();
 

@@ -47,7 +47,7 @@ pub enum Snap {
 }
 
 impl Snap {
-    const ALL: [(Snap, &str); 5] = [
+    pub(super) const ALL: [(Snap, &str); 5] = [
         (Snap::Off, "Off"),
         (Snap::Bars, "Bars"),
         (Snap::Beats, "Beats"),
@@ -465,7 +465,7 @@ impl LavmfxApp {
             }
             ui.separator();
             let tl = &mut self.comp.timeline;
-            egui::ComboBox::from_id_salt("tl-source")
+            let r = egui::ComboBox::from_id_salt("tl-source")
                 .width(96.0)
                 .selected_text(tl.source.name())
                 .show_ui(ui, |ui| {
@@ -478,6 +478,8 @@ impl LavmfxApp {
                     "Where show time comes from: the timeline's own clock, SMPTE 1 timecode, or the \
                      tempo clock's beats (follows Ableton Link)",
                 );
+            let a = "/composition/timeline/source".to_owned();
+            super::signals_ui::button_target(ui, &r, LearnTarget::Address(a));
             if tl.source != TimeSource::Internal {
                 ui.add(
                     egui::DragValue::new(&mut tl.offset)
@@ -490,7 +492,7 @@ impl LavmfxApp {
             }
             ui.separator();
             let v = &mut self.tl_view;
-            egui::ComboBox::from_id_salt("tl-snap")
+            let r = egui::ComboBox::from_id_salt("tl-snap")
                 .width(76.0)
                 .selected_text(format!("Snap: {}", v.snap.name()))
                 .show_ui(ui, |ui| {
@@ -503,6 +505,8 @@ impl LavmfxApp {
                     "Snap to the beat grid at the current tempo. Clip edges, marks, the playhead and \
                      the file's cue points always snap.",
                 );
+            let a = "/lavmfx/timeline/snap".to_owned();
+            super::signals_ui::button_target(ui, &r, LearnTarget::Address(a));
             if ui
                 .button("Fit")
                 .on_hover_text("Zoom to show the whole timeline")
@@ -1029,20 +1033,8 @@ impl LavmfxApp {
     fn timeline_track_header(&mut self, ui: &mut egui::Ui, head: Rect, ti: usize) -> bool {
         let pal = theme::pal(ui);
         ui.painter().rect_filled(head.shrink2(vec2(0.0, 1.0)), 0.0, pal.band);
-        let layers: Vec<(lavmfx_core::Id, String)> = self
-            .comp
-            .layers
-            .iter()
-            .enumerate()
-            .map(|(i, l)| {
-                let n = if l.name.value.is_empty() {
-                    format!("Layer {}", i + 1)
-                } else {
-                    l.name.value.clone()
-                };
-                (l.id, n)
-            })
-            .collect();
+        // No layer, then each layer: the list a mapped control sweeps too.
+        let layers = self.track_layer_options();
         let mut remove = false;
         let mut child = ui.new_child(
             egui::UiBuilder::new()
@@ -1070,21 +1062,21 @@ impl LavmfxApp {
             }
         });
         child.horizontal(|ui| {
-            let cur = tr
-                .layer
-                .and_then(|id| layers.iter().find(|(l, _)| *l == id))
+            let cur = (layers.iter())
+                .find(|(l, _)| *l == tr.layer)
                 .map_or("No layer", |(_, n)| n.as_str());
-            egui::ComboBox::from_id_salt(("tl-layer", tr.id))
+            let r = egui::ComboBox::from_id_salt(("tl-layer", tr.id))
                 .width(HEADER_W - 44.0)
                 .selected_text(RichText::new(cur).small())
                 .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut tr.layer, None, "No layer");
                     for (id, n) in &layers {
-                        ui.selectable_value(&mut tr.layer, Some(*id), n);
+                        ui.selectable_value(&mut tr.layer, *id, n);
                     }
                 })
                 .response
                 .on_hover_text("The layer this track plays on");
+            let addr = format!("/composition/timeline/tracks/{}/layer", ti + 1);
+            super::signals_ui::button_target(ui, &r, super::shortcuts::LearnTarget::Address(addr));
             let mut on = tr.mute;
             widgets::toggle_box(
                 ui,

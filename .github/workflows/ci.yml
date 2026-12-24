@@ -8,8 +8,9 @@
 # lavapipe so the GPU render tests run too.
 #
 # FFmpeg is the same pinned BtbN build as the packages (packaging/README.md).
-# BtbN prunes old autobuilds: when a download 404s, move all three pins (here
-# and in packaging/README.md) to a newer release together.
+# BtbN prunes daily autobuilds within weeks and keeps the last one of each
+# month much longer, so pin a month-end build. When a download 404s, move all
+# three pins (here and in packaging/README.md) to a newer one together.
 name: CI
 
 on:
@@ -22,8 +23,8 @@ concurrency:
 
 env:
   RUST_VERSION: "1.100.0"
-  FFMPEG_RELEASE: autobuild-2026-11-24-12-41
-  FFMPEG_NAME: ffmpeg-n9.0.2-963-g4d831360c9
+  FFMPEG_RELEASE: autobuild-2026-10-31-12-59
+  FFMPEG_NAME: ffmpeg-n9.0.2-39-g7adfbe40dc
   CARGO_TERM_COLOR: always
 
 jobs:
@@ -31,7 +32,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     env:
-      FFMPEG_SHA256: d7ca63e8f70f84eca921dc1295673854fcd756feeaff11f21a669104a54a3533
+      FFMPEG_SHA256: 90a42a7d9689c031beacc3d03b139fd8243351d616988e8a74188df949fe5d08
     steps:
       - uses: actions/checkout@v4
       - name: System packages
@@ -88,7 +89,7 @@ jobs:
     runs-on: windows-2022
     timeout-minutes: 90
     env:
-      FFMPEG_SHA256: 3fd7efe7967e056a0dd5146ff4cc5071ec03b5d1f417005a302b6482be14b6c6
+      FFMPEG_SHA256: 1d9823c35c7a7e2f54d1438cf61030d6efabe3278de01c191309d1e828bb74df
     defaults:
       run:
         shell: bash

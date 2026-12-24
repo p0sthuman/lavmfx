@@ -773,14 +773,24 @@ impl Signals {
     /// stand for the layers show `selected` (0-based), the layers being
     /// called `names`. Answers the layer one of them picked, to select it.
     pub fn sync_layers(&mut self, selected: Option<usize>, names: &[&str]) -> Option<usize> {
+        self.sync(panel::Stands::Layers, selected, names)
+    }
+
+    /// The same for toggles that stand for the layer groups: `selected` and
+    /// `names` are the groups'; the answer is a group picked here.
+    pub fn sync_groups(&mut self, selected: Option<usize>, names: &[&str]) -> Option<usize> {
+        self.sync(panel::Stands::Groups, selected, names)
+    }
+
+    fn sync(&mut self, what: panel::Stands, selected: Option<usize>, names: &[&str]) -> Option<usize> {
         let picked = self
             .controls()
-            .filter_map(panel::Control::picked_layer)
+            .filter_map(|c| c.picked(what))
             .find(|l| *l < names.len());
         let shown = picked.or(selected);
         for n in &mut self.nodes {
             if let NodeKind::Panel(p) = &mut n.kind {
-                p.controls.iter_mut().for_each(|c| c.show_layer(shown, names));
+                p.controls.iter_mut().for_each(|c| c.show(what, shown, names));
             }
         }
         picked
@@ -789,6 +799,11 @@ impl Signals {
     /// Any control's toggles stand for the layers.
     pub fn has_layer_toggles(&self) -> bool {
         self.controls().any(panel::Control::is_layers)
+    }
+
+    /// Any control's toggles stand for the layer groups.
+    pub fn has_group_toggles(&self) -> bool {
+        self.controls().any(panel::Control::is_groups)
     }
 
     /// Panel `id` as a file. What its controls follow (signals, drives)

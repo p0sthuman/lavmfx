@@ -50,12 +50,14 @@ impl Value {
     }
 }
 
-/// What `selectedlayer` / `selectedclip` stand for (0-based).
+/// What `selectedlayer` / `selectedclip` / `selectedgroup` stand for (0-based).
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Selection {
     pub layer: Option<usize>,
     /// (layer, column) in the active deck.
     pub clip: Option<(usize, usize)>,
+    /// The selected layer group (what a Group panel following it shows).
+    pub group: Option<usize>,
 }
 
 /// Commands the app runs (indices 0-based).
@@ -92,6 +94,16 @@ pub enum Action {
     ClearLayer(usize),
     DisconnectAll,
     SelectLayer(usize),
+    /// Select layer group `n` (the Group panel shows it).
+    SelectGroup(usize),
+    /// A fader or signal over the groups stands on this one: select it,
+    /// unless it stood there last (a hand may have selected another since).
+    SweepGroup(usize),
+    /// The group after / before the selected one (wraps round).
+    SelectPrevGroup,
+    SelectNextGroup,
+    /// Making, filling and emptying layer groups, as the Group panel does.
+    Group(GroupCmd),
     SelectDeck(usize),
     SelectPrevDeck,
     SelectNextDeck,
@@ -127,6 +139,35 @@ pub enum Action {
         bin: crate::Id,
         cmd: BinCmd,
     },
+}
+
+/// Layer group edits (indices 0-based); the app runs them like the grid's
+/// and the Group panel's buttons.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GroupCmd {
+    /// A new group with the selected layer (out of its old group); with
+    /// none selected, with a new empty layer on top (`/composition/newgroup`).
+    New,
+    /// A new group with this layer, out of its old group (`…/layers/<n>/newgroup`).
+    NewWith(usize),
+    /// Dissolve the group; its layers stay (`…/layergroups/<g>/ungroup`).
+    Ungroup(usize),
+    /// Remove the group and its layers (`…/layergroups/<g>/delete`).
+    Delete(usize),
+    /// Into the group: `layer`, or (None) the selected layer when it isn't
+    /// in it yet, else a new empty layer on top of the group
+    /// (`…/layergroups/<g>/addlayer`, `…/addlayer/<n>`).
+    AddLayer { group: usize, layer: Option<usize> },
+    /// A new empty layer on top of the group (`…/layergroups/<g>/newlayer`).
+    NewLayer(usize),
+    /// Take the layer out of its group (`…/layers/<n>/ungroup`).
+    Leave(usize),
+    /// Move the layer one up / down: inside its group, or over a whole
+    /// group when it's in none (`…/layers/<n>/moveup`, `…/movedown`).
+    Move { layer: usize, up: bool },
+    /// Move the group's block of layers one up / down in the grid: past the
+    /// group or layer next to it (`…/layergroups/<g>/moveup`, `…/movedown`).
+    MoveGroup { group: usize, up: bool },
 }
 
 /// Media Bin commands. Slots and pages are 0-based; a slot keeps its number
@@ -182,7 +223,7 @@ pub enum TargetSet {
 /// One of `n` options picked by a value: a number from 1, a float 0..1 over
 /// them, a step or a press (the next / previous after `cur`, wrapping), or a
 /// name (`by_name`) or number as text.
-fn pick_option(n: usize, cur: usize, v: &Value, by_name: impl Fn(&str) -> Option<usize>) -> Option<usize> {
+pub fn pick_option(n: usize, cur: usize, v: &Value, by_name: impl Fn(&str) -> Option<usize>) -> Option<usize> {
     if n == 0 {
         return None;
     }
@@ -239,8 +280,9 @@ pub fn column_slots(comp: &Composition) -> usize {
     comp.columns.len().saturating_sub(1).max(1).min(comp.columns.len())
 }
 
-/// `/composition/layers/<l>/clip` and `/composition/column`: a grid clip or
-/// a column picked by value ([`pick_slot`]). `None`: another address.
+/// `/composition/layers/<l>/clip`, `/composition/column` and
+/// `/composition/group`: a grid clip, a column or the selected layer group
+/// picked by value ([`pick_slot`]). `None`: another address.
 fn pick_action(comp: &Composition, segs: &[&str], v: &Value) -> Option<Outcome> {
     let out = |a| Some(Outcome::Action(a));
     match segs {
@@ -272,6 +314,18 @@ fn pick_action(comp: &Composition, segs: &[&str], v: &Value) -> Option<Outcome> 
                 Some(SlotPick::Step(1)) => out(Action::ConnectNextColumn),
                 Some(SlotPick::Step(_)) => out(Action::ConnectPrevColumn),
                 None => Some(Outcome::Ignored),
+            }
+        }
+        ["group"] => {
+            let groups = &comp.layergroups;
+            let by_name = |s: &str| groups.iter().position(|g| norm(&g.name.value) == norm(s));
+            match pick_slot(groups.len(), v, by_name) {
+                Some(SlotPick::At(g)) if g < groups.len() => out(Action::SelectGroup(g)),
+                Some(SlotPick::Sweep(g)) => out(Action::SweepGroup(g)),
+                Some(SlotPick::Step(_)) if groups.is_empty() => Some(Outcome::Ignored),
+                Some(SlotPick::Step(1)) => out(Action::SelectNextGroup),
+                Some(SlotPick::Step(_)) => out(Action::SelectPrevGroup),
+                _ => Some(Outcome::Ignored),
             }
         }
         _ => None,
@@ -372,6 +426,15 @@ fn bin_action(comp: &Composition, sel: &Selection, segs: &[&str], v: &Value) -> 
             });
             Some(i.map_or(Outcome::Ignored, |i| out(BinCmd::Voice(V::ALL[i]))))
         }
+        // A press on one mode: `voice/cycle`.
+        ["voice", name] => {
+            let voice = crate::bin::Voice::from_name(name)?;
+            Some(if v.pressed() {
+                out(BinCmd::Voice(voice))
+            } else {
+                Outcome::Ignored
+            })
+        }
         ["autopilot"] => {
             use crate::bin::BinAutoPilot as A;
             // The autopilot of the layer the bin plays on.
@@ -422,6 +485,15 @@ fn bin_action(comp: &Composition, sel: &Selection, segs: &[&str], v: &Value) -> 
                 Some(0) => out(Targets(TargetSet::Selected)),
                 Some(k) => out(Targets(TargetSet::Only(ids[k - 1]))),
                 None => Outcome::Ignored,
+            })
+        }
+        // A press on one layer: the bin plays there (`layer/2`).
+        ["layer", n] => {
+            let layer = comp.layers.get(index(n)?)?.id;
+            Some(if v.pressed() {
+                out(Targets(TargetSet::Only(layer)))
+            } else {
+                Outcome::Ignored
             })
         }
         ["layers", n] => {
@@ -633,6 +705,10 @@ fn segments(address: &str, sel: &Selection) -> Option<Vec<String>> {
                     (c + 1).to_string(),
                 ]);
             }
+            "selectedgroup" => {
+                out.push("layergroups".into());
+                out.push((sel.group? + 1).to_string());
+            }
             _ => out.push(s),
         }
     }
@@ -655,6 +731,39 @@ fn action(segs: &[&str]) -> Option<Action> {
         ["disconnectall"] => DisconnectAll,
         ["selectprevdeck"] => SelectPrevDeck,
         ["selectnextdeck"] => SelectNextDeck,
+        ["selectprevgroup"] => SelectPrevGroup,
+        ["selectnextgroup"] => SelectNextGroup,
+        ["layergroups" | "groups", n, "select"] => SelectGroup(index(n)?),
+        ["newgroup"] => Group(GroupCmd::New),
+        ["layergroups" | "groups", g, "ungroup"] => Group(GroupCmd::Ungroup(index(g)?)),
+        ["layergroups" | "groups", g, "delete"] => Group(GroupCmd::Delete(index(g)?)),
+        ["layergroups" | "groups", g, "newlayer"] => Group(GroupCmd::NewLayer(index(g)?)),
+        ["layergroups" | "groups", g, "addlayer"] => Group(GroupCmd::AddLayer {
+            group: index(g)?,
+            layer: None,
+        }),
+        ["layergroups" | "groups", g, "addlayer", n] => Group(GroupCmd::AddLayer {
+            group: index(g)?,
+            layer: Some(index(n)?),
+        }),
+        ["layergroups" | "groups", g, "moveup"] => Group(GroupCmd::MoveGroup {
+            group: index(g)?,
+            up: true,
+        }),
+        ["layergroups" | "groups", g, "movedown"] => Group(GroupCmd::MoveGroup {
+            group: index(g)?,
+            up: false,
+        }),
+        ["layers", n, "newgroup"] => Group(GroupCmd::NewWith(index(n)?)),
+        ["layers", n, "ungroup"] => Group(GroupCmd::Leave(index(n)?)),
+        ["layers", n, "moveup"] => Group(GroupCmd::Move {
+            layer: index(n)?,
+            up: true,
+        }),
+        ["layers", n, "movedown"] => Group(GroupCmd::Move {
+            layer: index(n)?,
+            up: false,
+        }),
         ["tempocontroller", "tempotap"] => TempoTap,
         ["tempocontroller", "resync"] => Resync,
         ["tempocontroller", "tempominus"] => Tempo(TempoCmd::Minus),
@@ -2013,6 +2122,7 @@ mod tests {
         Selection {
             layer: Some(1),
             clip: Some((0, 2)),
+            group: None,
         }
     }
 
@@ -2069,6 +2179,8 @@ mod tests {
             Outcome::Action(Action::ConnectColumn(1))
         );
         assert_eq!(go(a, Value::Trigger), Outcome::Action(Action::ConnectNextColumn));
+        // No groups yet: nothing to select.
+        assert_eq!(go("/composition/group", Value::Trigger), Outcome::Ignored);
         assert_eq!(
             expand(&mut c, &sel(), "/composition/layers/*/clip"),
             [
@@ -2091,6 +2203,92 @@ mod tests {
         assert_eq!(modes, [LinkMode::Follow, LinkMode::Follow, LinkMode::Press]);
     }
 
+    /// Selecting a layer group: by its own address, or by value over them all.
+    #[test]
+    fn group_select_addresses() {
+        let mut c = Composition::new("T", 4, 1);
+        c.new_group(&[0], "Drums");
+        c.new_group(&[1, 2], "Pads");
+        c.new_group(&[3], "Fx");
+        let mut go = |a: &str, v: Value| apply(&mut c, &sel(), a, &v);
+        let act = |a| Outcome::Action(a);
+        assert_eq!(
+            go("/composition/layergroups/2/select", Value::Trigger),
+            act(Action::SelectGroup(1))
+        );
+        assert_eq!(
+            go("/composition/groups/3/select", Value::Trigger),
+            act(Action::SelectGroup(2))
+        );
+        let a = "/composition/group";
+        assert_eq!(go(a, Value::Int(1)), act(Action::SelectGroup(0)));
+        assert_eq!(go(a, Value::Int(4)), Outcome::Ignored, "no group 4");
+        for (f, g) in [(0.0, 0), (0.4, 1), (0.7, 2), (1.0, 2)] {
+            assert_eq!(go(a, Value::Float(f)), act(Action::SweepGroup(g)), "{f}");
+        }
+        assert_eq!(go(a, Value::Str("pads".into())), act(Action::SelectGroup(1)));
+        assert_eq!(go(a, Value::Trigger), act(Action::SelectNextGroup));
+        assert_eq!(go(a, Value::Step(-1.0)), act(Action::SelectPrevGroup));
+        assert_eq!(
+            go("/composition/selectnextgroup", Value::Trigger),
+            act(Action::SelectNextGroup)
+        );
+        // Making and filling groups.
+        let cmd = |c| act(Action::Group(c));
+        use GroupCmd as G;
+        assert_eq!(go("/composition/newgroup", Value::Trigger), cmd(G::New));
+        assert_eq!(
+            go("/composition/layergroups/2/ungroup", Value::Trigger),
+            cmd(G::Ungroup(1))
+        );
+        assert_eq!(
+            go("/composition/layergroups/2/delete", Value::Trigger),
+            cmd(G::Delete(1))
+        );
+        assert_eq!(
+            go("/composition/layergroups/1/newlayer", Value::Trigger),
+            cmd(G::NewLayer(0))
+        );
+        let add = |layer| cmd(G::AddLayer { group: 2, layer });
+        assert_eq!(go("/composition/layergroups/3/addlayer", Value::Trigger), add(None));
+        assert_eq!(
+            go("/composition/layergroups/3/addlayer/2", Value::Trigger),
+            add(Some(1))
+        );
+        assert_eq!(go("/composition/layers/4/newgroup", Value::Trigger), cmd(G::NewWith(3)));
+        assert_eq!(go("/composition/layers/2/ungroup", Value::Trigger), cmd(G::Leave(1)));
+        let up = |up| cmd(G::Move { layer: 1, up });
+        assert_eq!(go("/composition/layers/2/moveup", Value::Trigger), up(true));
+        assert_eq!(go("/composition/layers/2/movedown", Value::Trigger), up(false));
+        let g = |up| cmd(G::MoveGroup { group: 1, up });
+        assert_eq!(go("/composition/layergroups/2/moveup", Value::Trigger), g(true));
+        assert_eq!(go("/composition/layergroups/2/movedown", Value::Trigger), g(false));
+        // `selectedgroup`: the group the selection names; none selected: unknown.
+        let s = Selection {
+            group: Some(1),
+            ..sel()
+        };
+        let a = "/composition/selectedgroup/newlayer";
+        assert_eq!(apply(&mut c, &s, a, &Value::Trigger), cmd(G::NewLayer(1)));
+        assert_eq!(apply(&mut c, &sel(), a, &Value::Trigger), Outcome::Unknown);
+        assert_eq!(
+            expand(&mut c, &sel(), "/composition/layergroups/*/select"),
+            [
+                "/composition/layergroups/1/select",
+                "/composition/layergroups/2/select",
+                "/composition/layergroups/3/select"
+            ]
+        );
+        // A signal dropped on the Group panel's strip sweeps, one on a group's select presses.
+        use crate::signal::links::LinkMode;
+        let s = c.signals.add_value(&mut c.ids, 0.0);
+        for a in ["/composition/group", "/composition/layergroups/1/select"] {
+            crate::signal::api::connect(&mut c, &sel(), a, s).unwrap();
+        }
+        let modes: Vec<LinkMode> = c.signal_links.iter().map(|l| l.mode).collect();
+        assert_eq!(modes, [LinkMode::Follow, LinkMode::Press]);
+    }
+
     /// `/composition/bins/<b>/…`: by number or name, presses, values, lamps.
     #[test]
     fn bin_bar_addresses() {
@@ -2111,6 +2309,13 @@ mod tests {
         assert_eq!(go("voice", Value::Int(1)), bin(Voice(V::Selected)));
         assert_eq!(go("voice", Value::Str("poly".into())), bin(Voice(V::Poly)));
         assert_eq!(go("voice", Value::Bool(true)), Outcome::Ignored);
+        // One mode or one layer by a press of its own.
+        assert_eq!(go("voice/cycle", Value::Trigger), bin(Voice(V::Cycle)));
+        assert_eq!(go("voice/selected", Value::Bool(false)), Outcome::Ignored, "a release");
+        assert_eq!(go("voice/nope", Value::Trigger), Outcome::Unknown);
+        let only = |l| bin(Targets(TargetSet::Only(l)));
+        assert_eq!(go("layer/2", Value::Trigger), only(layers[1]));
+        assert_eq!(go("layer/9", Value::Trigger), Outcome::Unknown);
         assert_eq!(go("clear", Value::Trigger), bin(Clear));
         assert_eq!(go("clear", Value::Float(0.0)), Outcome::Ignored, "a release");
         // Autopilot: Off, Next, Previous, Random.
@@ -2441,6 +2646,7 @@ mod tests {
         let sel = Selection {
             layer: sel.layer,
             clip: Some((1, 2)),
+            ..sel
         };
         let mut cache = OwnerCache::new();
         for a in &addrs {

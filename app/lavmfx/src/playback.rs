@@ -559,6 +559,9 @@ impl Playback {
         // Loop Crossfade: on the wrap tick, the overlap's last frame (if the
         // swapped-in decoder has nothing newer yet).
         let mut carry = None;
+        if waiting && !self.scrubbing {
+            self.head.wait_for_jump(dt, &settings);
+        }
         if !self.scrubbing && !waiting {
             self.count_played(dt);
             let frame = self.frame_secs();

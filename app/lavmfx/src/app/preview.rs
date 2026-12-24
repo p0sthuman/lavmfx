@@ -11,6 +11,7 @@ use eframe::egui::{self, Color32, RichText, pos2, vec2};
 use lavmfx_render::{FrameInput, LayerDraw};
 
 use super::dock::{self, PreviewSource, Tab};
+use super::shortcuts::LearnTarget;
 use super::{LavmfxApp, file_name};
 use crate::playback::{Opening, Playback, Slot, Tick};
 use lavmfx_core::Id;
@@ -221,7 +222,7 @@ impl LavmfxApp {
         }
     }
 
-    fn preview_source_name(&self, src: PreviewSource) -> String {
+    pub(super) fn preview_source_name(&self, src: PreviewSource) -> String {
         match src {
             PreviewSource::Clip => "Clip preview".into(),
             PreviewSource::Composition => "Composition".into(),
@@ -250,42 +251,45 @@ impl LavmfxApp {
             } else {
                 0.0
             };
-            egui::ComboBox::from_id_salt(("preview-source", m))
+            let r = egui::ComboBox::from_id_salt(("preview-source", m))
                 .width((ui.available_width() - gap).clamp(60.0, 220.0))
                 .truncate()
                 .selected_text(self.preview_source_name(src))
                 .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut pick, PreviewSource::Clip, "Clip preview")
-                        .on_hover_text("The clip whose thumbnail you click, played on its own");
-                    ui.selectable_value(&mut pick, PreviewSource::Composition, "Composition")
-                        .on_hover_text("The whole composition, as the outputs get it");
-                    if !self.comp.layers.is_empty() {
-                        ui.separator();
-                        ui.selectable_value(&mut pick, PreviewSource::SelectedLayer, "Selected layer")
-                            .on_hover_text(
-                                "Whichever layer is selected, as it plays: it changes when you select \
-                                 another one (in the grid, a control panel, MIDI…), e.g. the layer a Media \
-                                 Bin plays on",
-                            );
-                    }
-                    for l in (0..self.comp.layers.len()).rev() {
-                        let s = PreviewSource::Layer(l);
-                        ui.selectable_value(&mut pick, s, self.preview_source_name(s));
-                    }
-                    if !self.comp.layergroups.is_empty() {
-                        ui.separator();
-                    }
-                    for g in 0..self.comp.layergroups.len() {
-                        let s = PreviewSource::Group(g);
-                        ui.selectable_value(&mut pick, s, self.preview_source_name(s));
+                    // The same list a mapped fader sweeps, in this order.
+                    // A line before the layers and before the groups.
+                    let mut prev = None;
+                    for o in self.preview_options() {
+                        use PreviewSource::{Group, Layer, SelectedLayer};
+                        let layers =
+                            matches!(o, SelectedLayer | Layer(_)) && !matches!(prev, Some(SelectedLayer | Layer(_)));
+                        let groups = matches!(o, Group(_)) && !matches!(prev, Some(Group(_)));
+                        if prev.is_some() && (layers || groups) {
+                            ui.separator();
+                        }
+                        prev = Some(o);
+                        let hover = match o {
+                            PreviewSource::Clip => "The clip whose thumbnail you click, played on its own",
+                            PreviewSource::Composition => "The whole composition, as the outputs get it",
+                            PreviewSource::SelectedLayer => {
+                                "Whichever layer is selected, as it plays: it changes when you select another \
+                                 one (in the grid, a control panel, MIDI…), e.g. the layer a Media Bin plays on"
+                            }
+                            _ => "",
+                        };
+                        let r = ui.selectable_value(&mut pick, o, self.preview_source_name(o));
+                        if !hover.is_empty() {
+                            r.on_hover_text(hover);
+                        }
                     }
                 })
                 .response
                 .on_hover_text(
                     "What this monitor shows: the clip preview, the composition, the selected layer, or a \
                      layer / group as it plays (after its effects, before its opacity), e.g. the layer a \
-                     Media Bin plays on",
+                     Media Bin plays on. Map it: a fader sweeps the list, a button steps",
                 );
+            super::signals_ui::button_target(ui, &r, LearnTarget::Address(super::choices::preview_address(m)));
             if blend_w > 0.0 {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.spacing_mut().combo_width = blend_w.min(ui.available_width()).max(40.0);

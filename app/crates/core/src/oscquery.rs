@@ -72,6 +72,12 @@ pub fn tree(comp: &Composition) -> J {
         ("disconnectall", "Stop every layer"),
         ("selectprevdeck", "Previous deck"),
         ("selectnextdeck", "Next deck"),
+        ("selectprevgroup", "Select the previous layer group"),
+        ("selectnextgroup", "Select the next layer group"),
+        (
+            "newgroup",
+            "New layer group: with the selected layer if it's in none, else with a new layer",
+        ),
         ("tempocontroller/tempotap", "Tap tempo"),
         ("tempocontroller/resync", "Resync the beat"),
         ("tempocontroller/tempominus", "Tempo −1 BPM"),
@@ -107,6 +113,27 @@ pub fn tree(comp: &Composition) -> J {
         "/composition/column".into(),
         "Launch a column: 0..1 sweeps over them",
     );
+    sweep(
+        &mut root,
+        "/composition/group".into(),
+        "Select a layer group: 0..1 sweeps over them",
+    );
+    for g in 1..=comp.layergroups.len() {
+        for (seg, what) in [
+            ("select", "Select this layer group"),
+            ("ungroup", "Dissolve this group (its layers stay)"),
+            ("moveup", "Move this group one up in the grid"),
+            ("movedown", "Move this group one down in the grid"),
+            ("delete", "Remove this group and its layers"),
+            ("newlayer", "A new empty layer on top of this group"),
+            (
+                "addlayer",
+                "Move the selected layer into this group (already in it: a new layer)",
+            ),
+        ] {
+            action(&mut root, format!("/composition/layergroups/{g}/{seg}"), what);
+        }
+    }
     for ci in 1..=comp.columns.len() {
         action(
             &mut root,
@@ -118,6 +145,13 @@ pub fn tree(comp: &Composition) -> J {
         let l = li + 1;
         for (seg, what) in [
             ("select", "Select this layer"),
+            ("newgroup", "A new group with this layer"),
+            ("ungroup", "Take this layer out of its group"),
+            ("moveup", "Move this layer up (inside its group, or over a whole group)"),
+            (
+                "movedown",
+                "Move this layer down (inside its group, or under a whole group)",
+            ),
             ("clear", "Stop this layer"),
             ("connectprevclip", "Play the previous clip"),
             ("connectnextclip", "Play the next clip"),
@@ -440,6 +474,7 @@ mod tests {
             "/composition/bins/1/clip",
             "/composition/layers/1/clip",
             "/composition/column",
+            "/composition/group",
             "/composition/bins/1/connectrandomclip",
         ] {
             assert!(leaves.iter().any(|(l, _)| l == p), "{p} listed");

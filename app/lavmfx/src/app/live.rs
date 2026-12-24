@@ -311,6 +311,7 @@ impl LavmfxApp {
                 .or(self.focus_layer())
                 .or((!self.comp.layers.is_empty()).then_some(0)),
             clip: self.selected_clip,
+            group: self.selected_group,
         }
     }
 
@@ -324,6 +325,10 @@ impl LavmfxApp {
     /// [`control`](Self::control) without asking for an undo step (signal
     /// links: a signal moving things isn't an edit).
     pub(crate) fn control_quiet(&mut self, address: &str, v: Value) -> Outcome {
+        // The app's own lists (`/lavmfx/…`): not the composition's.
+        if let Some(out) = self.app_choice(address, &v) {
+            return out;
+        }
         let sel = self.control_selection();
         let out = control::apply(&mut self.comp, &sel, address, &v);
         log::debug!("control {address} {v:?} → {out:?}");
@@ -426,6 +431,33 @@ impl LavmfxApp {
                     self.pick_layer(l);
                 }
             }
+            Action::SelectGroup(g) => {
+                if g < self.comp.layergroups.len() {
+                    self.selected_group = Some(g);
+                }
+            }
+            Action::SweepGroup(g) => {
+                let Some(id) = self.comp.layergroups.get(g).map(|g| g.id) else {
+                    return;
+                };
+                if self.swept_group.replace(id) != Some(id) {
+                    self.selected_group = Some(g);
+                }
+            }
+            Action::SelectPrevGroup | Action::SelectNextGroup => {
+                let n = self.comp.layergroups.len();
+                if n == 0 {
+                    return;
+                }
+                let next = a == Action::SelectNextGroup;
+                self.selected_group = Some(match self.selected_group.filter(|&g| g < n) {
+                    Some(g) if next => (g + 1) % n,
+                    Some(g) => (g + n - 1) % n,
+                    None if next => 0,
+                    None => n - 1,
+                });
+            }
+            Action::Group(c) => self.group_cmd(c),
             Action::SelectDeck(d) => self.select_deck(d),
             Action::SelectPrevDeck | Action::SelectNextDeck => {
                 let n = self.comp.decks.len().max(1);
@@ -938,12 +970,12 @@ impl LavmfxApp {
         if input || (std::env::var_os("LAVMFX_UNDO_PROBE").is_some() && self.history_poke.is_none()) {
             self.history_poke = Some(Instant::now());
         }
-        // A snapshot's key came back from the worker: record the step.
+        // The step came back from the worker: record it.
         if let Some(rx) = &self.history_job {
             match rx.try_recv() {
-                Ok((c, k, values)) => {
+                Ok((step, values)) => {
                     self.history_job = None;
-                    if self.history.commit_keyed(c, k) {
+                    if self.history.commit_step(step) {
                         log::info!("undo step");
                     }
                     if let Some(v) = values {
@@ -961,27 +993,25 @@ impl LavmfxApp {
             && t.elapsed().as_secs_f32() > 0.3
         {
             self.history_poke = None;
-            // Snapshot now (a cheap clone); the comparison key is built on a worker
-            // thread so big compositions don't freeze the UI after every edit.
+            // Snapshot now (a cheap clone); the undo step is made from it on the
+            // worker so big compositions don't freeze the UI after every edit.
             let snap = self.comp.clone();
+            let base = self.history.base();
             // An armed cue (REC) also wants the values, to find what was edited.
             let rec = self.cue_recording();
-            let (tx, rx) = std::sync::mpsc::channel();
-            std::thread::spawn(move || {
-                let k = lavmfx_core::history::undo_key(&snap);
+            self.history_job = Some(crate::worker::run(move || {
                 let values = rec.then(|| lavmfx_core::showcues::edit_values(&snap));
-                let _ = tx.send((snap, k, values));
-            });
-            self.history_job = Some(rx);
+                (lavmfx_core::history::Step::new(snap, base.as_deref()), values)
+            }));
         }
     }
 
-    /// Wait for a snapshot still being keyed (before undo / redo).
+    /// Wait for a step still being made (before undo / redo).
     fn finish_history_job(&mut self) {
         if let Some(rx) = self.history_job.take()
-            && let Ok((c, k, values)) = rx.recv()
+            && let Ok((step, values)) = rx.recv()
         {
-            self.history.commit_keyed(c, k);
+            self.history.commit_step(step);
             if let Some(v) = values {
                 self.cue_take_values(v);
             }

@@ -68,7 +68,8 @@
 //! it snaps to, e.g. one per option of a list it picks from; 0 = smooth), `at` (`[column, row]`, from 0),
 //! `toggles` (how many), `labels` (a text per toggle, `""` = its number),
 //! `layers` (multi select: toggle n selects layer n and shows whether it's the
-//! selected one; `values` then follow the selection),
+//! selected one; `values` then follow the selection), `groups` (the same for
+//! the layer groups),
 //! `size` (`[columns, rows]`), `expression` (`$VAL` is the hand-set value,
 //! other signals by name; `""` removes it). `export {"name"}` answers
 //! `{"panel"}`, the panel as a file; `import {"panel"}` adds one.
@@ -308,10 +309,16 @@ fn control_json(panel: &str, c: &super::panel::Control) -> J {
             j["values"] = sliders.iter().map(|p| p.value).collect::<Vec<_>>().into();
             j["horizontal"] = (*horizontal).into();
         }
-        Body::Toggles { toggles, layers, .. } => {
+        Body::Toggles {
+            toggles,
+            layers,
+            groups,
+            ..
+        } => {
             j["values"] = toggles.iter().map(|t| t.value).collect::<Vec<_>>().into();
             j["labels"] = (0..toggles.len()).map(|k| c.label(k)).collect::<Vec<_>>().into();
             j["layers"] = (*layers).into();
+            j["groups"] = (*groups).into();
         }
     }
     if let Some(f) = &c.formula {
@@ -801,7 +808,7 @@ fn panel_keys(s: &mut Signals, ids: &mut crate::IdGen, id: crate::Id, body: &J) 
         let n = |v: Option<f64>, old: u32| v.map_or(old, |v| v.round().clamp(1.0, 32.0) as u32);
         p.set_grid(n(cols, p.cols), n(rows, p.rows));
     }
-    const KEYS: [&str; 13] = [
+    const KEYS: [&str; 14] = [
         "x",
         "y",
         "colour",
@@ -809,6 +816,7 @@ fn panel_keys(s: &mut Signals, ids: &mut crate::IdGen, id: crate::Id, body: &J) 
         "toggles",
         "labels",
         "layers",
+        "groups",
         "horizontal",
         "orientation",
         "snap",
@@ -918,6 +926,15 @@ fn panel_keys(s: &mut Signals, ids: &mut crate::IdGen, id: crate::Id, body: &J) 
         let on = v.as_bool().ok_or_else(|| bad("'layers' must be true or false"))?;
         if on != c.is_layers() {
             c.set_layers(on);
+        }
+    }
+    if let Some(v) = body.get("groups").filter(|v| !v.is_null()) {
+        if c.body.kind() != Kind::Select {
+            return wrong("groups");
+        }
+        let on = v.as_bool().ok_or_else(|| bad("'groups' must be true or false"))?;
+        if on != c.is_groups() {
+            c.set_groups(on);
         }
     }
     if let Some(v) = body.get("labels").filter(|v| !v.is_null()) {
@@ -1177,10 +1194,36 @@ fn drop_mode(comp: &mut Composition, sel: &Selection, address: &str) -> super::l
         None if last == "press" => LinkMode::Switch,
         // A bin's page and layer lists: swept (the bin's own picker links them so too).
         None if address.starts_with("/composition/bins/") && matches!(last, "page" | "layer") => LinkMode::Follow,
-        // A slot of a bin's page or a layer, a column: swept.
-        None if matches!(last, "clip" | "column") => LinkMode::Follow,
+        // The app's own lists (what a monitor or panel shows): swept.
+        None if address.starts_with("/lavmfx/") => LinkMode::Follow,
+        // The show's other lists (the app picks from them): swept.
+        None if is_list(address) => LinkMode::Follow,
+        // A parameter's animation lists (`…/drive/mode`): swept.
+        None if address.contains("/drive/") && !matches!(last, "backward" | "pause" | "forward") => LinkMode::Follow,
+        // A slot of a bin's page or a layer, a column, the selected group: swept.
+        None if matches!(last, "clip" | "column") || address == "/composition/group" => LinkMode::Follow,
         None => LinkMode::Press,
     }
+}
+
+/// The lists of the show the app answers to (`choices` there): a signal's
+/// own lists, Timecode out's, the cue list's and the timeline's.
+fn is_list(address: &str) -> bool {
+    let segs: Vec<String> = address.split('/').filter(|s| !s.is_empty()).map(norm).collect();
+    let refs: Vec<&str> = segs.iter().map(String::as_str).collect();
+    matches!(
+        refs.as_slice(),
+        [
+            "composition",
+            "signals",
+            _,
+            "wave" | "unit" | "mode" | "advance" | "direction" | "glide" | "source" | "bars" | "quantise"
+        ] | ["composition", "timecode", "source" | "fps"]
+            | ["composition", "cuelist", "autoorder"]
+            | ["composition", "cuelist", _, "curve"]
+            | ["composition", "timeline", "source"]
+            | ["composition", "timeline", "tracks", _, "layer"]
+    )
 }
 
 /// A signal dropped on the control at `address`: a parameter follows it, a
@@ -1719,6 +1762,26 @@ mod tests {
         err(&mut c, "export", json!({ "name": "rate" }));
         ok(&mut c, "remove", json!({ "name": "pad 2" }));
         assert_eq!(view(&c.signals)[1]["controls"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn lists_are_swept() {
+        use super::super::links::LinkMode;
+        let mut c = Composition::new("T", 1, 1);
+        let sel = Selection::default();
+        ok(&mut c, "add", json!({ "type": "lfo", "name": "wob" }));
+        for a in [
+            "/composition/signals/wob/wave",
+            "/composition/timecode/fps",
+            "/composition/cuelist/2/curve",
+            "/composition/timeline/tracks/1/layer",
+            "/composition/layers/1/video/opacity/drive/mode",
+            "/lavmfx/previews/1/source",
+        ] {
+            assert_eq!(drop_mode(&mut c, &sel, a), LinkMode::Follow, "{a}");
+        }
+        let a = "/composition/layers/1/video/opacity/drive/pause";
+        assert_eq!(drop_mode(&mut c, &sel, a), LinkMode::Press, "a button");
     }
 
     #[test]

@@ -115,6 +115,10 @@ const COMP_ACTIONS: &[&[&str]] = &[
     &["connectnextcolumn"],
     &["disconnectall"],
     &["column"],
+    &["group"],
+    &["selectprevgroup"],
+    &["selectnextgroup"],
+    &["newgroup"],
     &["selectprevdeck"],
     &["selectnextdeck"],
     &["tempocontroller", "tempotap"],
@@ -132,6 +136,10 @@ const COMP_ACTIONS: &[&[&str]] = &[
 ];
 const LAYER_ACTIONS: &[&[&str]] = &[
     &["select"],
+    &["newgroup"],
+    &["ungroup"],
+    &["moveup"],
+    &["movedown"],
     &["clear"],
     &["connectprevclip"],
     &["connectnextclip"],
@@ -140,6 +148,15 @@ const LAYER_ACTIONS: &[&[&str]] = &[
 const CLIP_ACTIONS: &[&[&str]] = &[&["connect"], &["select"], &["clear"]];
 const COLUMN_ACTIONS: &[&[&str]] = &[&["connect"]];
 const DECK_ACTIONS: &[&[&str]] = &[&["select"]];
+const GROUP_ACTIONS: &[&[&str]] = &[
+    &["select"],
+    &["ungroup"],
+    &["delete"],
+    &["newlayer"],
+    &["addlayer"],
+    &["moveup"],
+    &["movedown"],
+];
 
 /// The concrete addresses (`/composition/…`, numbers for list items) that the
 /// pattern `address` names in `comp`, each once, in composition order.
@@ -168,6 +185,7 @@ fn pattern_segments(address: &str, sel: &Selection) -> Option<Vec<String>> {
     for s in it {
         match s.as_str() {
             "selectedlayer" => out.extend(["layers".into(), (sel.layer? + 1).to_string()]),
+            "selectedgroup" => out.extend(["layergroups".into(), (sel.group? + 1).to_string()]),
             "selectedclip" => {
                 let (l, c) = sel.clip?;
                 out.extend([
@@ -204,6 +222,7 @@ fn composition_level(comp: &mut Composition, segs: &[String], out: &mut Vec<Vec<
                 "layers" => LAYER_ACTIONS,
                 "columns" => COLUMN_ACTIONS,
                 "decks" => DECK_ACTIONS,
+                "layergroups" => GROUP_ACTIONS,
                 _ => &[],
             };
             if name == "layers"
@@ -353,6 +372,7 @@ mod tests {
         Selection {
             layer: Some(1),
             clip: Some((0, 2)),
+            group: None,
         }
     }
 

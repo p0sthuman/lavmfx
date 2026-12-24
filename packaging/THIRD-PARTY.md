@@ -28,11 +28,11 @@ The FFmpeg libraries (`avcodec`, `avformat`, `avutil`, `avfilter`,
 the GNU GPL v3 or later (`licenses/FFmpeg-LICENSE.txt`). They are the shared
 "gpl" build from BtbN's FFmpeg-Builds, unmodified:
 
-- Build: <https://github.com/BtbN/FFmpeg-Builds/releases/tag/autobuild-2026-11-24-12-41>
-  (`ffmpeg-n9.0.2-963-g4d831360c9-…-gpl-shared-9.0`)
-- FFmpeg source, the exact commit: <https://github.com/FFmpeg/FFmpeg/tree/4d831360c9>
+- Build: <https://github.com/BtbN/FFmpeg-Builds/releases/tag/autobuild-2026-10-31-12-59>
+  (`ffmpeg-n9.0.2-39-g7adfbe40dc-…-gpl-shared-9.0`)
+- FFmpeg source, the exact commit: <https://github.com/FFmpeg/FFmpeg/tree/7adfbe40dc>
 - Build scripts, which pin the version of every library built into FFmpeg:
-  <https://github.com/BtbN/FFmpeg-Builds/tree/autobuild-2026-11-24-12-41>
+  <https://github.com/BtbN/FFmpeg-Builds/tree/autobuild-2026-10-31-12-59>
 
 If any of these links stops working, open an issue at
 <https://github.com/p0sthuman/lavmfx/issues> and you'll get the complete

@@ -114,14 +114,56 @@ press: the next), `autopilot` (Off,
 Next, Previous, Random, like `trigger`; it's the autopilot of the layer the
 bin plays on), `autoeject`, `preload` and `clickpreview` (on / off;
 a press flips them; `clickpreview` on: a click on a clip in the bin shows it
-on the Preview Monitor instead of playing it). To play on several layers, which the bar doesn't
-offer, set `voice` (Cycle: each in turn, Poly: a free one) and tick the layers
-with `layers/<n>`.
+on the Preview Monitor instead of playing it). `voice` is the bar's Play On
+(Selected: the selected layer, Mono: one pinned layer, Cycle: the ticked
+layers in turn, Poly: a free one of them); a press on `voice/<name>` sets one
+mode. `layer/<n>` pins the bin to layer n, and `layers/<n>` ticks a layer of
+Cycle / Poly.
 
 Grid clips can be picked by value too: `/composition/layers/<n>/clip` (and
 `/composition/selectedlayer/clip`) takes a column number from 1 or a clip's
 name, 0..1 sweeps over the layer's clips, playing each once as it passes, and
 a bare press plays the next. `/composition/column` does the same for columns.
+Layer groups are selected (shown in the Group panel) with
+`/composition/layergroups/<n>/select`, or by value with `/composition/group`
+(a number from 1, a name, 0..1 sweeps over the groups, a bare press selects
+the next); `/composition/selectnextgroup` and `/composition/selectprevgroup`
+step through them, wrapping round.
+`/composition/selectedgroup/…` stands for the selected group, as
+`selectedlayer` does for the layer. Groups are made and filled with presses:
+`/composition/newgroup` (with the selected layer, which leaves its old group;
+with none selected, with a new empty layer), `layergroups/<g>/ungroup` (its layers stay),
+`layergroups/<g>/delete` (with its layers), `layergroups/<g>/newlayer`,
+`layergroups/<g>/addlayer` (the selected layer moves in; already in: a new
+layer) and `layergroups/<g>/addlayer/<n>`. Per layer: `layers/<n>/newgroup`,
+`layers/<n>/ungroup`, and `layers/<n>/moveup` / `movedown` (inside its group,
+or past a whole group when it's in none); `layergroups/<g>/moveup` /
+`movedown` move a whole group past the group or layer beside it. A layer joining or leaving a group
+moves next to it, so a group always stays one block in the grid.
+
+Dropdowns take a value the same way: a number from 1 or an option's name
+picks it, 0..1 sweeps over the options in menu order (send `"normalized":
+true` over REST), a bare press steps to the next, wrapping round. A plain
+number that is an option's name ("30" fps, "8" bars) means that option. In
+the show:
+`/composition/cuelist/autoorder` (In order, Reverse, Random),
+`/composition/cuelist/<n>/curve` (cue n's fade curve),
+`/composition/timeline/source`, `/composition/timeline/tracks/<n>/layer`
+(option 1 = no layer, then layer 1, 2, …),
+`/composition/timecode/source` and `…/fps` (Timecode out),
+a signal's own lists `/composition/signals/<name>/<list>` (an LFO's `wave`,
+`unit`, `mode`; a sequencer's `advance`, `direction`; a sequencer track's
+`glide`; a looper's `source`, `bars`, `quantise`), and a parameter's
+animation under its own address: `<parameter>/drive/source`, `…/drive/mode`,
+`…/drive/direction` (with the presses `…/drive/backward`, `…/pause`,
+`…/forward`), `…/drive/link` (Dashboard) and `…/drive/fftchannel`
+(External FFT; option 1 = All). What the app shows is under `/lavmfx/`, not
+saved in the show: `/lavmfx/previews/<m>/source` (Preview Monitor m: Clip,
+Composition, the selected layer, each layer from the top, each group),
+`/lavmfx/layerpanels/<m>/layer` and `/lavmfx/grouppanels/<m>/group` (option
+1 = follow the selection), `/lavmfx/timeline/snap`, and
+`/lavmfx/screens/<s>/slices/<n>/source` (what a slice of the output setup
+shows). A signal dropped on a dropdown sweeps it.
 
 Two-channel mixers have theirs under `/composition/mixers/<mixer>/` (its
 number or name): `fader` (0 = A, 1 = B), `time`, `autofade`, `curvea`,
@@ -148,7 +190,8 @@ Multi sliders take `horizontal`. A slider takes `orientation`: `"auto"`
 or `"horizontal"`, and `snap`: how many positions it snaps to, evenly from
 0 to 1 (e.g. one per option of a list it picks from; 0 = smooth). Multi toggles and multi selects take
 `labels`; a multi select also takes `layers`: toggle n then selects layer n,
-and the one that is on is the selected layer.
+and the one that is on is the selected layer; or `groups`, the same with the
+layer groups (the toggles then carry the groups' names).
 
 `bind` ties a signal to an address. A range parameter takes `combine` (Last
 Changed, Add, Multiply, Max, Min) and `transform`; a colour parameter takes a

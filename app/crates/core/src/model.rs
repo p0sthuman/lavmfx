@@ -326,6 +326,24 @@ pub struct TimelineControls {
     /// "Loop Crossfade"; added when that mode is chosen.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub crossfade: Option<RangeParam>,
+    #[serde(flatten)]
+    pub random: RandomControls,
+}
+
+/// Settings of play mode "Random" (not in the REST schema); added when that
+/// mode is chosen. Without them it jumps anywhere in the clip every frame.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct RandomControls {
+    /// Time from jump to jump: seconds, or beats with BPM Sync. 0 = every frame.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interval: Option<RangeParam>,
+    /// Longest jump, 0..1 of half the clip (jumps wrap round its ends, so
+    /// half the clip away is as far as it gets).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub distance: Option<RangeParam>,
+    /// 0 = always the full distance onward, 1 = any length either way.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub randomness: Option<RangeParam>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -349,6 +367,8 @@ pub struct BpmSyncControls {
     /// Overlap of play mode "Loop Crossfade", as in [`TimelineControls`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub crossfade: Option<RangeParam>,
+    #[serde(flatten)]
+    pub random: RandomControls,
 }
 
 // --------------------------------------------------------------------- tracks

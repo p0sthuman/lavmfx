@@ -37,8 +37,12 @@ impl SysLoad {
         let _ = std::thread::Builder::new().name("sysload".into()).spawn(move || {
             let gpu = GpuSource::open(vendor, &name);
             let mut prev = os::cpu_times();
-            loop {
+            for second in 1..=u64::MAX {
                 std::thread::sleep(Duration::from_secs(1));
+                // After a minute, then every 10: enough to see growth over a show.
+                if second % 600 == 60 {
+                    crate::memory::log_use();
+                }
                 let now = os::cpu_times();
                 let (gpu, vram) = gpu.read();
                 let load = Load {
