@@ -41,6 +41,15 @@ and drop-down lists that MIDI, keys, OSC and signals can drive.
 - Buttons beside the clip timeline set the in and out points at the playhead.
 - The strips for groups, columns and clips show names in their cells, and each
   cell can be mapped on its own.
+- Linux: the log says every 10 minutes how much memory is in use and how much
+  is freed but kept, for finding growth in long shows.
+
+### Fixed
+
+- Undo took up to 5 GB of memory in a big show: each of its 100 steps was a
+  full copy of the composition (about 50 MB with 4000 clip slots). A step now
+  keeps only the clips that changed, about 1 MB in the same show.
+- Linux: decoder threads keep less freed memory after clips close.
 
 ## 0.5.0 (pre-release)
 

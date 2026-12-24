@@ -2060,6 +2060,7 @@ dependencies = [
  "lavmfx-project",
  "lavmfx-render",
  "lavmfx-update",
+ "libc",
  "libloading 0.8.9",
  "log",
  "raw-window-handle",
