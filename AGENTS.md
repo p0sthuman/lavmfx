@@ -5,8 +5,8 @@ working on LAVMFX. Human contributors: [CONTRIBUTING.md](CONTRIBUTING.md) has
 the same rules in more detail, and they apply to agents too.
 
 
-**Open handoff:** [docs/release-0.5.2-windows-handoff.md](docs/release-0.5.2-windows-handoff.md):
-build the 0.5.2 Windows installer.
+**Open handoff:** [docs/release-0.5.3-windows-handoff.md](docs/release-0.5.3-windows-handoff.md):
+build the 0.5.3 Windows installer.
 
 LAVMFX is a live VJ and projection-mapping app written from scratch in Rust
 (original code, not a fork or port of another app): a clip grid,
