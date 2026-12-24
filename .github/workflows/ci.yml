@@ -109,7 +109,9 @@ jobs:
             f="$FFMPEG_NAME-win64-gpl-shared-9.0.zip"
             curl -fsSL -o "$RUNNER_TEMP/$f" "https://github.com/BtbN/FFmpeg-Builds/releases/download/$FFMPEG_RELEASE/$f"
             echo "$FFMPEG_SHA256  $RUNNER_TEMP/$f" | sha256sum -c -
-            unzip -q "$RUNNER_TEMP/$f" -d "$RUNNER_TEMP/ff"
+            # Windows' own tar reads zip files; the runner's Git Bash has no unzip.
+            mkdir -p "$RUNNER_TEMP/ff"
+            "$SYSTEMROOT/System32/tar.exe" -xf "$RUNNER_TEMP/$f" -C "$RUNNER_TEMP/ff"
             mv "$RUNNER_TEMP/ff/$FFMPEG_NAME-win64-gpl-shared-9.0" ~/ffmpeg
           fi
           echo "FFMPEG_DIR=$(cygpath -w ~/ffmpeg)" >> "$GITHUB_ENV"
