@@ -2,10 +2,6 @@
 
 use eframe::egui::{self, Color32, RichText, vec2};
 
-pub fn choice_combo(ui: &mut egui::Ui, id: &str, hover: &str, p: &mut lavmfx_core::ChoiceParam) -> bool {
-    choice_combo_with(ui, id, hover, p, |_| true)
-}
-
 /// Combo for a choice param. Options for which `ready` is false (not
 /// implemented yet) are shown dimmed with a note. Returns true on change.
 pub fn choice_combo_with(
@@ -15,12 +11,56 @@ pub fn choice_combo_with(
     p: &mut lavmfx_core::ChoiceParam,
     ready: impl Fn(&str) -> bool,
 ) -> bool {
-    let mut sel = None;
     let shown = if ready(&p.value) {
         RichText::new(&p.value)
     } else {
         RichText::new(format!("{} *", p.value)).weak()
     };
+    combo_box(ui, id, hover, shown.into(), p, ready)
+}
+
+/// A list `w` wide with its name dim in front of the value, inside the box
+/// (empty: only the value). It takes shortcuts and signals.
+pub fn named_combo(
+    ui: &mut egui::Ui,
+    id: impl std::hash::Hash + std::fmt::Debug,
+    name: &str,
+    hover: &str,
+    p: &mut lavmfx_core::ChoiceParam,
+    ready: impl Fn(&str) -> bool,
+    w: f32,
+) -> bool {
+    let pal = super::theme::pal(ui);
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let mut text = egui::text::LayoutJob::default();
+    let mut add = |t: &str, color| text.append(t, 0.0, egui::TextFormat::simple(font.clone(), color));
+    if !name.is_empty() {
+        add(&format!("{name} "), pal.text_weak);
+    }
+    if ready(&p.value) {
+        add(&p.value, pal.text);
+    } else {
+        add(&format!("{} *", p.value), pal.text_weak);
+    }
+    let hover = format!("{hover}: {}", p.value);
+    let r = ui.scope(|ui| {
+        ui.spacing_mut().combo_width = w.max(30.0);
+        ui.spacing_mut().button_padding.x = 6.0;
+        combo_box(ui, id, &hover, text.into(), p, ready)
+    });
+    super::shortcuts::learn_target(ui, r.response.rect, super::shortcuts::LearnTarget::Param(p.id));
+    r.inner
+}
+
+fn combo_box(
+    ui: &mut egui::Ui,
+    id: impl std::hash::Hash + std::fmt::Debug,
+    hover: &str,
+    shown: egui::WidgetText,
+    p: &mut lavmfx_core::ChoiceParam,
+    ready: impl Fn(&str) -> bool,
+) -> bool {
+    let mut sel = None;
     // Fixed width (`spacing.combo_width`); long values end in "…" (full text on
     // hover). In a box of that width: a combo's own width is only its minimum,
     // it cuts its text at the room it has.
@@ -219,6 +259,13 @@ pub enum Icon {
     Close,
     Undo,
     Redo,
+    /// One frame back / on (small triangle).
+    StepBack,
+    StepForward,
+    Stop,
+    /// In / out point at the playhead (an arrow against a bar).
+    TrimIn,
+    TrimOut,
     /// Pan tool.
     Hand,
     /// Snapping.
@@ -305,6 +352,37 @@ pub fn icon_button(ui: &mut egui::Ui, icon: Icon, on: bool, size: egui::Vec2, en
                 0.0,
                 fg,
             );
+        }
+        Icon::StepBack | Icon::StepForward => {
+            let d = if icon == Icon::StepForward { 1.0 } else { -1.0 };
+            p.add(egui::Shape::convex_polygon(
+                vec![
+                    egui::pos2(c.x - 2.0 * k * d, c.y - 3.5 * k),
+                    egui::pos2(c.x + 3.0 * k * d, c.y),
+                    egui::pos2(c.x - 2.0 * k * d, c.y + 3.5 * k),
+                ],
+                fg,
+                egui::Stroke::NONE,
+            ));
+        }
+        Icon::Stop => {
+            p.rect_filled(egui::Rect::from_center_size(c, vec2(9.0 * k, 9.0 * k)), 0.0, fg);
+        }
+        Icon::TrimIn | Icon::TrimOut => {
+            let d = if icon == Icon::TrimOut { 1.0 } else { -1.0 };
+            let st = egui::Stroke::new(1.6, fg);
+            let bar = c.x + 6.0 * k * d;
+            p.vline(bar, c.y - 6.0 * k..=c.y + 6.0 * k, st);
+            p.line_segment([egui::pos2(c.x - 6.0 * k * d, c.y), egui::pos2(c.x, c.y)], st);
+            p.add(egui::Shape::convex_polygon(
+                vec![
+                    egui::pos2(c.x - 1.0 * k * d, c.y - 4.0 * k),
+                    egui::pos2(c.x + 4.0 * k * d, c.y),
+                    egui::pos2(c.x - 1.0 * k * d, c.y + 4.0 * k),
+                ],
+                fg,
+                egui::Stroke::NONE,
+            ));
         }
         Icon::Pause => {
             for dx in [-3.5, 1.5] {
@@ -567,6 +645,146 @@ fn slider_text(ui: &egui::Ui, rect: egui::Rect, text: &str) {
         let at = egui::pos2(rect.left() + left, rect.center().y - g.size().y / 2.0);
         painter.galley(at, g, color);
     }
+}
+
+/// The name at the left of a slider and the value at its right, `note` dim
+/// before the value while there's room; a name that's too long is cut.
+fn slider_name(ui: &egui::Ui, rect: egui::Rect, name: &str, note: &str, value: &str) {
+    if !ui.is_rect_visible(rect) {
+        return;
+    }
+    let pal = super::theme::pal(ui);
+    let painter = ui.painter_at(rect);
+    let font = egui::FontId::proportional(12.0);
+    let mid = |g: &egui::Galley| rect.center().y - g.size().y / 2.0;
+    let v = painter.layout_no_wrap(value.to_owned(), font.clone(), pal.text_strong);
+    let mut right = rect.right() - 5.0 - v.size().x;
+    painter.galley(egui::pos2(right, mid(&v)), v, pal.text_strong);
+    // Right of the line of a Speed at 1, a tenth of the way.
+    let left = rect.left() + (rect.width() * 0.1 + 4.0).clamp(5.0, 40.0);
+    let g = painter.layout_no_wrap(name.to_owned(), font, pal.text);
+    if !note.is_empty() {
+        let n = painter.layout_no_wrap(note.to_owned(), egui::FontId::proportional(11.0), pal.text);
+        let at = right - 6.0 - n.size().x;
+        if at > left + g.size().x + 6.0 {
+            painter.galley(egui::pos2(at, mid(&n)), n, pal.text);
+            right = at;
+        }
+    }
+    let room = egui::Rect::from_min_max(egui::pos2(left, rect.top()), egui::pos2(right - 4.0, rect.bottom()));
+    painter
+        .with_clip_rect(room.intersect(ui.clip_rect()))
+        .galley(egui::pos2(left, mid(&g)), g, pal.text);
+}
+
+/// Where a volume (dB) sits on its fader, 0..1: √(amplitude / max), 0 dB a
+/// bit below the middle.
+pub fn volume_to_t(p: &lavmfx_core::RangeParam, db: f64) -> f64 {
+    if db <= p.min {
+        0.0
+    } else {
+        10f64.powf((db - p.max) / 40.0)
+    }
+}
+
+/// The volume (dB) at `t` on its fader.
+pub fn t_to_volume(p: &lavmfx_core::RangeParam, t: f64) -> f64 {
+    if t <= 1e-4 {
+        p.min
+    } else {
+        (p.max + 40.0 * t.log10()).clamp(p.min, p.max)
+    }
+}
+
+/// How a [`rail_fader`] looks and moves.
+pub struct Rail {
+    color: Color32,
+    /// Volume in dB, on the mixer faders' curve.
+    volume: bool,
+}
+
+impl Rail {
+    pub fn opacity() -> Self {
+        Self {
+            color: super::theme::cur().accent,
+            volume: false,
+        }
+    }
+
+    pub fn volume() -> Self {
+        Self {
+            color: super::theme::cur().audio,
+            volume: true,
+        }
+    }
+}
+
+/// An upright fader filling `rect`: name and value written up the rail, the
+/// animation cogwheel at its foot. Click to type, double-click or right-click
+/// for the default. What moves it is drawn by the caller.
+pub fn rail_fader(ui: &mut egui::Ui, rect: egui::Rect, name: &str, p: &mut lavmfx_core::RangeParam, look: Rail) {
+    let layout = egui::Layout::top_down(egui::Align::Center);
+    let mut ui = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(rect)
+            .layout(layout)
+            .id_salt(("rail", p.id)),
+    );
+    ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+    let ui = &mut ui;
+    let to_t = |p: &lavmfx_core::RangeParam, v: f64| {
+        if look.volume {
+            volume_to_t(p, v)
+        } else {
+            (v - p.min) / (p.max - p.min).max(1e-12)
+        }
+    };
+    let mut t = to_t(p, p.value);
+    let size = vec2(rect.width(), (rect.height() - ROW_H).max(20.0));
+    let cap = Some(("", look.color));
+    let r = slider_impl(ui, &mut t, 0.0..=1.0, Wheel::Linear, true, size, cap, None, true, false);
+    let driven = p.is_driven();
+    if r.changed() && !driven {
+        p.set(if look.volume {
+            t_to_volume(p, t)
+        } else {
+            p.min + t * (p.max - p.min)
+        });
+    }
+    let text = format!("{name} {}", fmt_value(p));
+    if ui.is_rect_visible(r.rect) {
+        let color = super::theme::pal(ui).text_strong;
+        let painter = ui.painter_at(r.rect);
+        let g = painter.layout_no_wrap(text.clone(), egui::FontId::proportional(11.0), color);
+        let at = egui::pos2(r.rect.center().x - g.size().y / 2.0, r.rect.bottom() - 4.0);
+        painter.add(egui::epaint::TextShape::new(at, g, color).with_angle(-std::f32::consts::FRAC_PI_2));
+    }
+    let r = r.on_hover_text(format!("{text} · click: type a value · right-click: reset"));
+    if !driven {
+        let mut v = p.value;
+        let (shown, typed) = (p.clone(), p.clone());
+        let field = egui::DragValue::new(&mut v)
+            .range(p.min..=p.max)
+            .speed((p.max - p.min) / 300.0)
+            .custom_formatter(move |x, _| {
+                let mut q = shown.clone();
+                q.value = x;
+                fmt_value(&q)
+            })
+            .custom_parser(move |t| parse_value(&typed, t));
+        if value_popup(&r, field) {
+            p.set(v);
+        }
+        if r.double_clicked()
+            && let Some(d) = p.default
+        {
+            p.set(d);
+        }
+    }
+    let default = p.default;
+    super::signals_ui::fader_target(ui, &r, p, default);
+    super::takeover::mark(ui, r.rect, p.id, true, |t| to_t(p, p.min + t * (p.max - p.min)));
+    drive_menu(ui, p);
 }
 
 /// [`wheel_slider`] with its own value-line colour and no value box on a
@@ -854,6 +1072,19 @@ mod tests {
 
     fn v(s: &[&str]) -> Vec<String> {
         s.iter().map(|x| x.to_string()).collect()
+    }
+
+    #[test]
+    fn volume_fader_goes_there_and_back() {
+        let mut ids = lavmfx_core::IdGen::default();
+        let p = lavmfx_core::RangeParam::new(ids.alloc(), -192.0, 12.0, 0.0);
+        assert_eq!((volume_to_t(&p, -192.0), volume_to_t(&p, 12.0)), (0.0, 1.0));
+        assert_eq!((t_to_volume(&p, 0.0), t_to_volume(&p, 1.0)), (-192.0, 12.0));
+        for db in [-60.0, -6.0, 0.0, 6.0] {
+            assert!((t_to_volume(&p, volume_to_t(&p, db)) - db).abs() < 1e-9, "{db}");
+        }
+        let unity = volume_to_t(&p, 0.0);
+        assert!((0.45..0.55).contains(&unity), "0 dB near the middle: {unity}");
     }
 
     #[test]
@@ -1182,7 +1413,7 @@ mod tests {
             let mut out = ctx.run_ui(input, |ui| {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.spacing_mut().combo_width = 70.0;
-                    choice_combo(ui, "c", "", &mut p);
+                    choice_combo_with(ui, "c", "", &mut p, |_| true);
                     left.push(ui.available_width());
                 });
             });
@@ -1480,6 +1711,8 @@ const VALUE_W: f32 = 56.0;
 const BUTTON_W: f32 = 18.0;
 /// Width of the /2 and *2 buttons.
 const HALF_W: f32 = 26.0;
+/// An inline [`param_row`] at least this wide has − and +.
+const INLINE_STEP_W: f32 = 170.0;
 use super::theme::ROW_H;
 
 /// Extras of a [`param_row`].
@@ -1505,6 +1738,10 @@ pub struct RowOpts<'a> {
     pub note: &'a str,
     /// A list at the right end of the row.
     pub combo: Option<RowCombo<'a>>,
+    /// The name on the slider instead of in front of it, to fit a row of
+    /// cells. − and + only show when there's room, and what goes under the
+    /// row is left to the caller ([`param_inputs`]).
+    pub inline: bool,
 }
 
 /// A list without a name in front; its name is in the hover text.
@@ -1817,29 +2054,37 @@ pub fn param_row(ui: &mut egui::Ui, label: &str, p: &mut lavmfx_core::RangeParam
     let before = p.value;
     let row = ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 3.0;
-        let name = label_cell(ui, |ui| {
-            // The cogwheel left of the name opens the animation menu.
-            if opts.animate {
-                drive_menu(ui, p);
-            }
-            // The name gets what the cogwheel (14 px + spacing) leaves, so a long
-            // name is cut ("Modulatio…", full name on hover) instead of pushing the
-            // row out of the panel.
-            ui.add(
-                egui::Label::new(label)
-                    .truncate()
-                    .selectable(false)
-                    .sense(egui::Sense::click()),
-            )
-        })
-        .inner;
-        let name = if opts.hover.is_empty() {
-            name
-        } else {
-            name.on_hover_text(opts.hover)
-        };
-        let mut reset = name.double_clicked();
-        reset_on_right_click(&name, p, None);
+        if opts.inline && opts.animate {
+            drive_menu(ui, p);
+        }
+        let name = (!opts.inline).then(|| {
+            label_cell(ui, |ui| {
+                // The cogwheel left of the name opens the animation menu.
+                if opts.animate {
+                    drive_menu(ui, p);
+                }
+                // The name gets what the cogwheel (14 px + spacing) leaves, so a long
+                // name is cut ("Modulatio…", full name on hover) instead of pushing the
+                // row out of the panel.
+                ui.add(
+                    egui::Label::new(label)
+                        .truncate()
+                        .selectable(false)
+                        .sense(egui::Sense::click()),
+                )
+            })
+            .inner
+        });
+        let mut reset = false;
+        if let Some(name) = name {
+            let name = if opts.hover.is_empty() {
+                name
+            } else {
+                name.on_hover_text(opts.hover)
+            };
+            reset = name.double_clicked();
+            reset_on_right_click(&name, p, None);
+        }
 
         let mut v = p.value;
         // Driven params show the animated value; edits go to the drive's handles.
@@ -1866,15 +2111,22 @@ pub fn param_row(ui: &mut egui::Ui, label: &str, p: &mut lavmfx_core::RangeParam
                 move |t| parse_value(&q, t)
             });
         let fine = ui.input(|i| i.modifiers.shift);
-        let mut by = 0.0;
-        if small_button(ui, "−").on_hover_text("Decrease (Shift: fine)").clicked() {
-            by = -1.0;
-        }
-        if small_button(ui, "+").on_hover_text("Increase (Shift: fine)").clicked() {
-            by = 1.0;
-        }
-        if by != 0.0 && !driven {
-            p.set(p.value + by * button_step(p, fine));
+        // − and +: in front of the slider, after it when the name is on it.
+        let step = |ui: &mut egui::Ui, p: &mut lavmfx_core::RangeParam| {
+            let mut by = 0.0;
+            if small_button(ui, "−").on_hover_text("Decrease (Shift: fine)").clicked() {
+                by = -1.0;
+            }
+            if small_button(ui, "+").on_hover_text("Increase (Shift: fine)").clicked() {
+                by = 1.0;
+            }
+            if by != 0.0 && !driven {
+                p.set(p.value + by * button_step(p, fine));
+            }
+        };
+        let step_after = opts.inline && ui.available_width() >= INLINE_STEP_W;
+        if !opts.inline {
+            step(ui, p);
         }
 
         let buttons = [opts.bypass.is_some(), opts.remove].iter().filter(|b| **b).count() as f32;
@@ -1882,7 +2134,9 @@ pub fn param_row(ui: &mut egui::Ui, label: &str, p: &mut lavmfx_core::RangeParam
         // A narrow panel cuts the list's text first.
         let combo_w = (ui.available_width() * 0.35).clamp(50.0, ui.spacing().combo_width);
         let combo = if opts.combo.is_some() { combo_w + 3.0 } else { 0.0 };
-        let w = (ui.available_width() - buttons * (BUTTON_W + 3.0) - halves - combo - 4.0).max(30.0);
+        let steps_w = if step_after { 2.0 * (BUTTON_W + 3.0) } else { 0.0 };
+        let end = if opts.inline { 0.0 } else { 4.0 };
+        let w = (ui.available_width() - buttons * (BUTTON_W + 3.0) - halves - combo - steps_w - end).max(30.0);
         ui.spacing_mut().slider_width = w;
         let mut x = p.value.clamp(lo, hi);
         let wheel = opts.wheel.unwrap_or(Wheel::Linear);
@@ -1895,12 +2149,22 @@ pub fn param_row(ui: &mut egui::Ui, label: &str, p: &mut lavmfx_core::RangeParam
         }
         draw_marks(ui, r.rect, p, (lo, hi), wheel);
         let text = fmt_value(p);
-        let text = if opts.note.is_empty() {
-            text
+        let r = if opts.inline {
+            slider_name(ui, r.rect, label, opts.note, &text);
+            if opts.hover.is_empty() {
+                r
+            } else {
+                r.on_hover_text(opts.hover)
+            }
         } else {
-            format!("{text} · {}", opts.note)
+            let text = if opts.note.is_empty() {
+                text
+            } else {
+                format!("{text} · {}", opts.note)
+            };
+            slider_text(ui, r.rect, &text);
+            r
         };
-        slider_text(ui, r.rect, &text);
         reset |= r.double_clicked();
         reset_on_right_click(&r, p, None);
         if driven {
@@ -1917,6 +2181,9 @@ pub fn param_row(ui: &mut egui::Ui, label: &str, p: &mut lavmfx_core::RangeParam
         let typed = drag.is_some_and(|f| value_popup(&r, f));
         if typed {
             p.set(v);
+        }
+        if step_after {
+            step(ui, p);
         }
         if opts.halves {
             for (text, by, hover) in [("/2", 0.5, "Half of it"), ("*2", 2.0, "Twice as much")] {
@@ -1961,19 +2228,18 @@ pub fn param_row(ui: &mut egui::Ui, label: &str, p: &mut lavmfx_core::RangeParam
     }
     super::shortcuts::learn_target(ui, rect, super::shortcuts::LearnTarget::Param(p.id));
     super::signals_ui::row_drop(ui, rect, p);
-    if p.is_driven() {
-        drive_controls(ui, p);
+    if !opts.inline {
+        param_inputs(ui, p);
+        row_separator(ui);
     }
-    super::signals_ui::inputs_rows(ui, p);
-    row_separator(ui);
     res.changed |= p.value != before;
     res
 }
 
 /// `label value − +` inside a row, for a count without a slider: whole steps
 /// (Shift: tenths), right-click resets. Signals can drive it; its
-/// [`count_inputs`] go under the row.
-fn count_field(ui: &mut egui::Ui, label: &str, p: &mut lavmfx_core::RangeParam, hover: &str) {
+/// [`param_inputs`] go under the row.
+pub fn count_field(ui: &mut egui::Ui, label: &str, p: &mut lavmfx_core::RangeParam, hover: &str) {
     let r = ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 3.0;
         let name = ui.add(egui::Label::new(label).selectable(false).sense(egui::Sense::click()));
@@ -2008,8 +2274,8 @@ fn count_field(ui: &mut egui::Ui, label: &str, p: &mut lavmfx_core::RangeParam, 
     super::signals_ui::row_drop(ui, r.response.rect, p);
 }
 
-/// What moves a [`count_field`]'s parameter, as under a [`param_row`].
-fn count_inputs(ui: &mut egui::Ui, p: &mut lavmfx_core::RangeParam) {
+/// What moves a parameter (animation, signal inputs), under its row.
+pub fn param_inputs(ui: &mut egui::Ui, p: &mut lavmfx_core::RangeParam) {
     if p.is_driven() {
         drive_controls(ui, p);
     }
@@ -2993,33 +3259,6 @@ pub fn choice_row(
     choice_row_hover(ui, label, id, p, ready, "")
 }
 
-/// A [`choice_row`] with a [`count_field`] right of it.
-pub fn choice_count_row(
-    ui: &mut egui::Ui,
-    label: &str,
-    id: impl std::hash::Hash + std::fmt::Debug,
-    p: &mut lavmfx_core::ChoiceParam,
-    (count_label, count, hover): (&str, &mut lavmfx_core::RangeParam, &str),
-) {
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 3.0;
-        let r = ui.horizontal(|ui| {
-            label_cell(ui, |ui| {
-                row_label(ui, label);
-            });
-            // A narrow panel cuts the list's text, not the count.
-            let w = (ui.available_width() - 150.0).clamp(50.0, ui.spacing().combo_width);
-            ui.spacing_mut().combo_width = w;
-            choice_combo_with(ui, id, label, p, |_| true);
-        });
-        super::shortcuts::learn_target(ui, r.response.rect, super::shortcuts::LearnTarget::Param(p.id));
-        ui.add_space(10.0);
-        count_field(ui, count_label, count, hover);
-    });
-    count_inputs(ui, count);
-    row_separator(ui);
-}
-
 /// [`choice_row`] with a hover text on the whole row (empty: none).
 pub fn choice_row_hover(
     ui: &mut egui::Ui,
@@ -3806,17 +4045,21 @@ pub fn audio_rows(ui: &mut egui::Ui, t: &mut lavmfx_core::AudioTrack, with_pan: 
         },
     );
     if with_pan {
-        param_row(
-            ui,
-            "Pan",
-            &mut t.pan,
-            RowOpts {
-                animate: true,
-                hover: "Balance: −1 left … 1 right",
-                ..Default::default()
-            },
-        );
+        pan_row(ui, t);
     }
+}
+
+pub fn pan_row(ui: &mut egui::Ui, t: &mut lavmfx_core::AudioTrack) {
+    param_row(
+        ui,
+        "Pan",
+        &mut t.pan,
+        RowOpts {
+            animate: true,
+            hover: "Balance: −1 left … 1 right",
+            ..Default::default()
+        },
+    );
 }
 
 /// Dashboard: 8 link knobs any param of this owner can follow (P › Dashboard).

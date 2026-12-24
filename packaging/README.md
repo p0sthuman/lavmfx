@@ -31,8 +31,8 @@ Downloaded once into `~/.local/opt/lavmfx-build/` (override with
 
 | Folder | Download | SHA-256 |
 |---|---|---|
-| `ffmpeg-linux/` | [BtbN FFmpeg-Builds autobuild-2026-11-24-12-41](https://github.com/BtbN/FFmpeg-Builds/releases/tag/autobuild-2026-11-24-12-41) `ffmpeg-n9.0.2-963-g4d831360c9-linux64-gpl-shared-9.0.tar.xz` | `d7ca63e8f70f84eca921dc1295673854fcd756feeaff11f21a669104a54a3533` |
-| `ffmpeg-win/` | same release, `ffmpeg-n9.0.2-963-g4d831360c9-win64-gpl-shared-9.0.zip` | `3fd7efe7967e056a0dd5146ff4cc5071ec03b5d1f417005a302b6482be14b6c6` |
+| `ffmpeg-linux/` | [BtbN FFmpeg-Builds autobuild-2026-10-31-12-59](https://github.com/BtbN/FFmpeg-Builds/releases/tag/autobuild-2026-10-31-12-59) `ffmpeg-n9.0.2-39-g7adfbe40dc-linux64-gpl-shared-9.0.tar.xz` | `90a42a7d9689c031beacc3d03b139fd8243351d616988e8a74188df949fe5d08` |
+| `ffmpeg-win/` | same release, `ffmpeg-n9.0.2-39-g7adfbe40dc-win64-gpl-shared-9.0.zip` | `1d9823c35c7a7e2f54d1438cf61030d6efabe3278de01c191309d1e828bb74df` |
 | `llvm-mingw/` | [llvm-mingw 20261117](https://github.com/mstorsjo/llvm-mingw/releases/tag/20261117) `llvm-mingw-20261117-ucrt-ubuntu-22.04-x86_64.tar.xz` | |
 | `appimagetool` | [AppImage/appimagetool 1.9.1](https://github.com/AppImage/appimagetool/releases/tag/1.9.1) `appimagetool-x86_64.AppImage`, renamed (optional; runs only inside the container) | `ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0` |
 

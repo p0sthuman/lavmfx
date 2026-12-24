@@ -152,6 +152,30 @@ impl Trim {
         let whole = start <= 1e-6 && end >= dur - 1e-6;
         (!whole).then_some((start, end - start))
     }
+
+    /// `trim` with its in point at `t`; an out point that would come before
+    /// it goes to the file's end. None when the whole file plays.
+    pub fn with_in(trim: Option<Self>, dur: f64, t: f64) -> Option<Self> {
+        let (start, len) = trim.and_then(|c| c.span(dur)).unwrap_or((0.0, dur));
+        let end = if t + MIN_TRIM > start + len { dur } else { start + len };
+        let new = Self { start: t, end };
+        new.span(dur).map(|(start, len)| Self {
+            start,
+            end: start + len,
+        })
+    }
+
+    /// `trim` with its out point at `t`; an in point that would come after it
+    /// goes to the file's start. None when the whole file plays.
+    pub fn with_out(trim: Option<Self>, dur: f64, t: f64) -> Option<Self> {
+        let (start, _) = trim.and_then(|c| c.span(dur)).unwrap_or((0.0, dur));
+        let start = if start + MIN_TRIM > t { 0.0 } else { start };
+        let new = Self { start, end: t };
+        new.span(dur).map(|(start, len)| Self {
+            start,
+            end: start + len,
+        })
+    }
 }
 
 /// Transport settings of one clip, read from its params.
@@ -625,6 +649,19 @@ impl Playhead {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn in_and_out_points_set_at_the_playhead() {
+        let t = |start, end| Some(Trim { start, end });
+        assert_eq!(Trim::with_in(None, 8.0, 2.0), t(2.0, 8.0));
+        assert_eq!(Trim::with_out(t(2.0, 8.0), 8.0, 5.0), t(2.0, 5.0));
+        // Past the other end: that end goes back to the file's.
+        assert_eq!(Trim::with_in(t(2.0, 5.0), 8.0, 6.0), t(6.0, 8.0));
+        assert_eq!(Trim::with_out(t(6.0, 8.0), 8.0, 3.0), t(0.0, 3.0));
+        // Both at the file's ends: no trim. No length: none either.
+        assert_eq!(Trim::with_in(t(2.0, 8.0), 8.0, 0.0), None);
+        assert_eq!(Trim::with_out(None, 0.0, 1.0), None);
+    }
+
     #[test]
     fn trim_span_stays_in_the_file() {
         let t = |start, end| Trim { start, end };
