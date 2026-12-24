@@ -3,6 +3,15 @@
 What changed in each LAVMFX release. Downloads are on the
 [Releases](https://github.com/p0sthuman/lavmfx/releases) page.
 
+## Unreleased
+
+### Fixed
+
+- Dragging the playhead in the Clip panel hardly moved the picture with H.264
+  and other files that take a moment to seek: it stood still until the mouse
+  did. The picture now follows the drag. Files with many seconds between
+  keyframes are still slow when dragged backward fast.
+
 ## 0.5.2 (pre-release)
 
 Memory no longer grows during long shows, a compact Clip panel, layer groups

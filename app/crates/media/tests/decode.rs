@@ -77,6 +77,16 @@ fn h264_decode_and_seek() {
         let want = (t * 32.0).floor() / 32.0;
         assert!((f.pts.as_secs_f64() - want).abs() < 1e-3, "seek {t}: got {:?}", f.pts);
     }
+    // Short and long steps, within a group of pictures (where it reads on
+    // instead of seeking), over keyframes and back: always that exact picture.
+    d.seek(Duration::ZERO).unwrap();
+    for n in [0, 1, 2, 5, 15, 16, 17, 30, 40, 41, 41, 38, 47, 63, 62, 10, 12] {
+        let t = (f64::from(n) + 0.5) / 32.0;
+        d.seek(Duration::from_secs_f64(t)).unwrap();
+        let f = d.next_frame().unwrap().unwrap();
+        assert_eq!(f.pts, frames[n as usize].pts, "picture {n}");
+        assert!(f.planes[0].data == frames[n as usize].planes[0].data, "picture {n}");
+    }
     // Seek after EOF works too.
     while d.next_frame().unwrap().is_some() {}
     d.seek(Duration::ZERO).unwrap();
