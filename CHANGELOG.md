@@ -3,6 +3,45 @@
 What changed in each LAVMFX release. Downloads are on the
 [Releases](https://github.com/p0sthuman/lavmfx/releases) page.
 
+## Unreleased
+
+A compact Clip panel, layer groups you can build and play without the grid,
+and drop-down lists that MIDI, keys, OSC and signals can drive.
+
+### Changed
+
+- **Compact Clip panel**: name, timeline with waveform, playback, speed, cue
+  points, blend, size and autopilot in one block, beside upright Opacity and
+  Volume faders. Rows for Random, BPM Sync, Loop Crossfade and SMPTE show only
+  while they're in use.
+- **Composition speed goes to 1000 %** (it ended at 100 %). Older shows play as
+  fast as before. A fader mapped to it now covers 0 to 1000 %, so 100 % is a
+  tenth of the way up. Changing the speed no longer makes sources and effects
+  jump.
+- **Media Bin, Play On**: the layer menu lists the layers, and below them how
+  the bin picks one: Selected, One, Cycle or Poly. It replaces "Keep this bin
+  on it"; bins with that box ticked open as One.
+- A layer group always stays one block: a layer that joins moves next to the
+  group, and one that leaves from the middle moves above it.
+
+### Added
+
+- **Layer groups without the grid**: the Group panel makes, fills, reorders and
+  deletes groups, and a strip at its top selects one. The Composition panel
+  lists the groups, and ▲ ▼ or dragging moves a whole group. All of it can be
+  mapped to MIDI, keys, OSC and signals.
+- **Mappable drop-downs**: preview monitor source, panel pickers, timeline and
+  cue list settings, timecode out, signal settings and a parameter's animation.
+  A fader sweeps the list and a button steps through it.
+- Control panels: a multi select can stand for the layer groups ("Select
+  groups"), with their names on its toggles.
+- **Random play mode settings**: Interval (seconds, or beats with BPM Sync),
+  Distance and Randomness. The clip plays on between jumps, with sound. They
+  are also read from `.avc` files.
+- Buttons beside the clip timeline set the in and out points at the playhead.
+- The strips for groups, columns and clips show names in their cells, and each
+  cell can be mapped on its own.
+
 ## 0.5.0 (pre-release)
 
 One controller for whichever layer is selected, the composition on any
