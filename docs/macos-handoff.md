@@ -26,14 +26,21 @@ The run's page shows a summary per chip: did the app start, which GPU, the app
 check and the tests. Those steps don't fail the run, so read the summary: a
 green run only means that the `.dmg` files were built.
 
+**The `.dmg` files stay private.** The repository is public and so are the
+files of its runs, so the run encrypts each `.dmg` before uploading it
+(`packaging/macos/private-dmg.sh`). Only the secret key opens them. It's on the
+development machine, in `~/.config/lavmfx-dev/macos-dmg.key`. Don't put a `.dmg`
+in a release or an artifact until the human says that macOS is public. The logs,
+window pictures and test results of a run are readable by everyone.
+
 ## 2. Fill the USB drive
 
 Format it as exFAT: Macs, Windows and Linux can all write to it. Then, with
 the drive's folder instead of `<usb>`:
 
 ```sh
-gh run download "$(gh run list --workflow macos-dmg.yml -L 1 --json databaseId -q '.[0].databaseId')" -p 'lavmfx-macos-*' -D dist/macos
-cp dist/macos/*/*.dmg packaging/macos/mac-test.command <usb>/
+packaging/macos/private-dmg.sh fetch      # downloads and decrypts into dist/macos/
+cp dist/macos/*.dmg packaging/macos/mac-test.command <usb>/
 ```
 
 A few of your own clips and a composition on the drive help too.

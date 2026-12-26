@@ -62,7 +62,8 @@ run the program or the tests.
 
 Run `packaging/build-macos.sh`, or push to the branch `macos`:
 `.github/workflows/macos-dmg.yml` runs it on GitHub's Macs for both chips and
-keeps the `.dmg` files as artifacts of the run. It needs Apple's Command Line
+keeps the `.dmg` files as encrypted artifacts of the run
+(`macos/private-dmg.sh fetch` downloads and opens them). It needs Apple's Command Line
 Tools (`xcode-select --install`) and no Homebrew. Rust, CMake and (Intel) nasm
 are fetched when missing; x264 and a small FFmpeg are built from source once
 into `~/.local/opt/lavmfx-build/macos-<arch>/`, for macOS 11 and newer. Versions

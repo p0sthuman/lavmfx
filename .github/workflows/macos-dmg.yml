@@ -1,6 +1,8 @@
 # Builds the macOS .dmg on GitHub's Macs, one per chip, starts the app from it
-# and keeps both as downloads of the run ("Artifacts", 30 days). Runs on every
-# push to the branch "macos", or by hand (Actions › macOS dmg › Run workflow).
+# and keeps both as encrypted downloads of the run ("Artifacts", 7 days): the
+# repository is public, the test builds aren't. packaging/macos/private-dmg.sh
+# opens them. Runs on every push to the branch "macos", or by hand
+# (Actions › macOS dmg › Run workflow). Never upload a plain .dmg here.
 name: macOS dmg
 
 on:
@@ -40,11 +42,15 @@ jobs:
           key: macos-deps-${{ matrix.arch }}-${{ hashFiles('packaging/build-macos.sh') }}
       - name: Build the .dmg
         run: packaging/build-macos.sh
+      - name: Encrypt the .dmg
+        run: packaging/macos/private-dmg.sh lock dist/*.dmg
       - uses: actions/upload-artifact@v4
         with:
           name: lavmfx-macos-${{ matrix.arch }}
-          path: dist/*.dmg
-          retention-days: 30
+          path: |
+            dist/*.dmg.enc
+            dist/*.dmg.key
+          retention-days: 7
           if-no-files-found: error
 
       # The next steps say how well it runs. They don't undo the .dmg: the
@@ -75,12 +81,14 @@ jobs:
             echo '```'
             cat kit/mcp-report/*.md 2>/dev/null || true
           } >> "$GITHUB_STEP_SUMMARY"
-          rm -f kit/*.dmg
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: results-macos-${{ matrix.arch }}
-          path: kit
+          path: |
+            kit/results
+            kit/mcp-report
+            !**/*.dmg
           if-no-files-found: ignore
 
   # At the same time as the .dmg; its result is information too, not a gate.
