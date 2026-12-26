@@ -78,7 +78,8 @@ don't get this; downloaded or AirDropped ones do.
 7. **Recording:** 10 s as H.264, played in QuickTime.
 8. **Load:** two or three layers with effects for some minutes: note the fps.
 
-**Known gaps, no need to report:** no Syphon, no FFGL plugins, no CPU / RAM
+**Known gaps, no need to report:** no recording to HAP (the FFmpeg made by
+`build-macos.sh` lacks snappy, so the test `every_preset_records` fails), no Syphon, no FFGL plugins, no CPU / RAM
 meters, no in-app update.
 
 ## 4. Afterwards

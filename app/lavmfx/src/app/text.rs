@@ -323,6 +323,10 @@ fn font(family: usize, style: usize) -> Option<Arc<FontVec>> {
                 let win = std::env::var("WINDIR").unwrap_or_else(|_| r"C:\Windows".into());
                 let win_base = ["arial", "cour", "times"][family.min(2)];
                 let win_sty = ["bd", "bi", "i", ""][style.min(3)];
+                // macOS: the same fonts under their full names.
+                let mac = "/System/Library/Fonts/Supplemental";
+                let mac_base = ["Arial", "Courier New", "Times New Roman"][family.min(2)];
+                let mac_sty = [" Bold", " Bold Italic", " Italic", ""][style.min(3)];
                 let paths = [
                     format!("/usr/share/fonts/liberation/Liberation{fam}-{sty}.ttf"),
                     format!("/usr/share/fonts/TTF/Liberation{fam}-{sty}.ttf"),
@@ -330,6 +334,8 @@ fn font(family: usize, style: usize) -> Option<Arc<FontVec>> {
                     "/usr/share/fonts/TTF/DejaVuSans.ttf".into(),
                     format!(r"{win}\Fonts\{win_base}{win_sty}.ttf"),
                     format!(r"{win}\Fonts\arial.ttf"),
+                    format!("{mac}/{mac_base}{mac_sty}.ttf"),
+                    format!("{mac}/Arial.ttf"),
                 ];
                 paths.iter().find_map(|p| {
                     let data = std::fs::read(p).ok()?;
