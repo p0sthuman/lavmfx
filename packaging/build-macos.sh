@@ -108,9 +108,11 @@ esac
 SHIM
     chmod +x "$deps/bin/pkg-config"
     # No autodetection: nothing from Homebrew may slip in.
+    # iconv (subtitle text only) is off: with these options configure turns it on
+    # without linking it.
     (cd "$deps/ffmpeg-$ffmpeg_version" && PATH="$deps/bin:$PATH" ./configure --prefix=$prefix --cc=clang \
         --enable-gpl --enable-libx264 --enable-shared --disable-static --disable-doc --disable-ffplay \
-        --disable-autodetect --enable-zlib --enable-bzlib --enable-iconv \
+        --disable-autodetect --disable-iconv --enable-zlib --enable-bzlib \
         --enable-videotoolbox --enable-audiotoolbox --enable-avfoundation \
         --extra-ldflags=-Wl,-headerpad_max_install_names &&
         make -j"$jobs" && make install DESTDIR="$deps/stage") || {
