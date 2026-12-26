@@ -1,0 +1,128 @@
+# Builds the macOS .dmg on GitHub's Macs, one per chip, starts the app from it
+# and keeps both as downloads of the run ("Artifacts", 30 days). Runs on every
+# push to the branch "macos", or by hand (Actions › macOS dmg › Run workflow).
+name: macOS dmg
+
+on:
+  push:
+    branches: [macos]
+  workflow_dispatch:
+
+concurrency:
+  group: macos-dmg-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  dmg:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: macos-15, arch: arm64 }
+          - { runner: macos-15-intel, arch: x86_64 }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    env:
+      RUST_VERSION: "1.100.0"
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@v4
+      - name: Rust
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal
+          rustup default "$RUST_VERSION"
+      - uses: actions/cache@v4
+        with:
+          path: ~/.local/opt/lavmfx-build
+          key: macos-deps-${{ matrix.arch }}-${{ hashFiles('packaging/build-macos.sh') }}
+      - name: Build the .dmg
+        run: packaging/build-macos.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lavmfx-macos-${{ matrix.arch }}
+          path: dist/*.dmg
+          retention-days: 30
+          if-no-files-found: error
+
+      # The next steps say how well it runs. They don't undo the .dmg: the
+      # runners' GPU is a virtual one, so a failure here needs a look first.
+      - name: Start the app from the .dmg
+        if: success()
+        continue-on-error: true
+        timeout-minutes: 5
+        run: |
+          mkdir kit && cp dist/*.dmg packaging/macos/mac-test.command kit/
+          bash kit/mac-test.command --auto
+      - name: App check (tools/mcp-check.py)
+        if: success()
+        continue-on-error: true
+        timeout-minutes: 25
+        run: |
+          mkdir -p "$RUNNER_TEMP/dmg"
+          hdiutil attach -nobrowse -readonly -mountpoint "$RUNNER_TEMP/dmg" dist/*.dmg
+          python3 tools/mcp-check.py --bin "$RUNNER_TEMP/dmg/LAVMFX.app/Contents/MacOS" \
+            --ffmpeg "$HOME/.local/opt/lavmfx-build/macos-${{ matrix.arch }}/ffmpeg/bin/ffmpeg" --out kit/mcp-report
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "### ${{ matrix.arch }}"
+            echo '```'
+            cat kit/results/*/report.txt 2>/dev/null || echo "the app wasn't started"
+            echo '```'
+            cat kit/mcp-report/*.md 2>/dev/null || true
+          } >> "$GITHUB_STEP_SUMMARY"
+          rm -f kit/*.dmg
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: results-macos-${{ matrix.arch }}
+          path: kit
+          if-no-files-found: ignore
+
+  # At the same time as the .dmg; its result is information too, not a gate.
+  tests:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: macos-15, arch: arm64 }
+          - { runner: macos-15-intel, arch: x86_64 }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    env:
+      RUST_VERSION: "1.100.0"
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@v4
+      - name: Rust
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal
+          rustup default "$RUST_VERSION"
+      - uses: actions/cache@v4
+        with:
+          path: ~/.local/opt/lavmfx-build
+          key: macos-deps-${{ matrix.arch }}-${{ hashFiles('packaging/build-macos.sh') }}
+      - name: Tests
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          packaging/build-macos.sh --tests 2>&1 | tee tests.log
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "### Tests, ${{ matrix.arch }}"
+            echo '```'
+            grep -E '^test result|^test .*FAILED|panicked at|^error|skipping' tests.log || echo "no tests ran"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: tests-macos-${{ matrix.arch }}
+          path: tests.log
+          if-no-files-found: ignore

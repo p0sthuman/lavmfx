@@ -4,8 +4,8 @@ This file is for AI agents (Claude Code, Codex, Cursor, Copilot and others)
 working on LAVMFX. Human contributors: [CONTRIBUTING.md](CONTRIBUTING.md) has
 the same rules in more detail, and they apply to agents too.
 
-**Open handoff:** [docs/macos-handoff.md](docs/macos-handoff.md): first build
-and test on macOS.
+**Open handoff:** [docs/macos-handoff.md](docs/macos-handoff.md): build the
+`.dmg` files and test them on real Macs (branch `macos`).
 
 LAVMFX is a live VJ and projection-mapping app written from scratch in Rust
 (original code, not a fork or port of another app): a clip grid,
@@ -99,7 +99,7 @@ only its own `cfg(...)` code, so a change can build here and break elsewhere.
 | Build + tests | here | MSVC; or cross-check from Linux (`tools/check.sh`) | CI only (compile check) |
 | FFGL host test | `tools/ffgl-test-plugins.sh`, then `tools/check.sh` | no test plugins yet: try one plugin by hand | not built |
 | App and MCP check | `tools/mcp-check.py` | `python tools/mcp-check.py`: also closes the window and checks the exit | no |
-| Packages | `packaging/build-linux-*.sh` | `packaging/build-windows-native.sh` (Git Bash) | not yet |
+| Packages | `packaging/build-linux-*.sh` | `packaging/build-windows-native.sh` (Git Bash) | `packaging/build-macos.sh`, or GitHub (`macos-dmg.yml`); not published yet |
 
 `packaging/*` scripts write into `dist/` under the release's version number.
 Before running one for a check, move that version's existing packages aside

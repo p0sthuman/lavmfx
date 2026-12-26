@@ -24,7 +24,8 @@ copy_docs() {
 # Licence files every package carries: LAVMFX's LICENSE, the third-party
 # notice, and the licences of the Rust crates built for target $2.
 copy_licenses() {
-    install -Dm644 "$root/LICENSE" "$1/LICENSE"
-    install -Dm644 "$root/packaging/THIRD-PARTY.md" "$1/licenses/THIRD-PARTY.md"
+    mkdir -p "$1/licenses" # not "install -D": macOS's doesn't have it
+    install -m644 "$root/LICENSE" "$1/LICENSE"
+    install -m644 "$root/packaging/THIRD-PARTY.md" "$1/licenses/THIRD-PARTY.md"
     "${PYTHON:-python3}" "$root/packaging/collect-licenses.py" "$1/licenses/rust-crates.txt" "$2"
 }

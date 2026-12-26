@@ -1,7 +1,8 @@
 # Packaging
 
 Portable builds. Each script writes into `dist/`. All are made on Linux (x86-64)
-except `build-windows-native.sh`, which runs on Windows.
+except `build-windows-native.sh`, which runs on Windows, and `build-macos.sh`,
+which runs on macOS.
 
 | Script | Makes | Runs on |
 |---|---|---|
@@ -9,6 +10,7 @@ except `build-windows-native.sh`, which runs on Windows.
 | `build-linux-portable.sh` | `lavmfx-<v>-linux-x86_64.tar.gz` + `.AppImage` | other distros with glibc 2.35+ (FFmpeg bundled in `lib/`); built in an Ubuntu 22.04 podman container (`linux-portable/Containerfile`) |
 | `build-windows.sh` | `lavmfx-<v>-windows-x86_64.zip` | Windows 10 / 11 x64 (FFmpeg + libc++ DLLs next to the exe; `troubleshooting/` holds the `windows-tests/*.bat` graphics tests) |
 | `build-windows-native.sh` | the same `.zip` name + `lavmfx-<v>-windows-x86_64-setup.exe` (per-user installer, `windows-installer.iss`) | Windows 10 / 11 x64 (FFmpeg + Visual C++ runtime DLLs next to the exe) |
+| `build-macos.sh` | `lavmfx-<v>-macos-<arm64 or x86_64>.dmg`, for the chip of the Mac it runs on | macOS 11+ (FFmpeg bundled in the `.app`; signed ad hoc). Not published yet |
 
 Every package also carries `lavmfx-mcp` (`.exe`), the MCP server for AI
 assistants ([docs/mcp.md](../docs/mcp.md)); the AppImage starts it with
@@ -55,6 +57,17 @@ For a plain `cargo build` outside the script, set `FFMPEG_DIR` and
 `LIBCLANG_PATH`, have `cmake` on `PATH` and `RC` pointing at the SDK's
 `rc.exe` (without it the exe has no icon), and add FFmpeg's `bin\` to `PATH` to
 run the program or the tests.
+
+## Building on macOS
+
+Run `packaging/build-macos.sh`, or push to the branch `macos`:
+`.github/workflows/macos-dmg.yml` runs it on GitHub's Macs for both chips and
+keeps the `.dmg` files as artifacts of the run. It needs Apple's Command Line
+Tools (`xcode-select --install`) and no Homebrew. Rust, CMake and (Intel) nasm
+are fetched when missing; x264 and a small FFmpeg are built from source once
+into `~/.local/opt/lavmfx-build/macos-<arch>/`, for macOS 11 and newer. Versions
+and checksums are at the top of the script. `macos/mac-test.command` tries a
+`.dmg` on another Mac from a USB drive and saves the logs there.
 
 ## Windows cross toolchain (`wintc/`)
 

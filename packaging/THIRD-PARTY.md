@@ -41,6 +41,20 @@ years after the release that included the build.
 
 The Arch / CachyOS package doesn't bundle FFmpeg; it uses the system's.
 
+## FFmpeg and x264 (bundled in the macOS `.dmg`)
+
+The macOS app carries its own GPL build of FFmpeg 9.0.3 with x264 linked in,
+both unmodified and under the GNU GPL v2 or later (`licenses/FFmpeg-LICENSE.txt`,
+`licenses/x264-LICENSE.txt`):
+
+- FFmpeg source: <https://ffmpeg.org/releases/ffmpeg-9.0.3.tar.xz>
+- x264 source, the exact commit:
+  <https://code.videolan.org/videolan/x264/-/tree/b35605ace3ddf7c1a5d67a2eb553f034aef41d55>
+- Build script with all options:
+  <https://github.com/p0sthuman/lavmfx/blob/main/packaging/build-macos.sh>
+
+The source offer above covers these too.
+
 ## Microsoft Visual C++ runtime (Windows packages built on Windows)
 
 `msvcp140.dll`, `vcruntime140.dll` and `vcruntime140_1.dll` are Microsoft's

@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleName</key><string>LAVMFX</string>
+    <key>CFBundleDisplayName</key><string>LAVMFX</string>
+    <key>CFBundleIdentifier</key><string>io.github.p0sthuman.lavmfx</string>
+    <key>CFBundleExecutable</key><string>lavmfx</string>
+    <key>CFBundleIconFile</key><string>lavmfx</string>
+    <key>CFBundlePackageType</key><string>APPL</string>
+    <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+    <key>CFBundleShortVersionString</key><string>@VERSION@</string>
+    <key>CFBundleVersion</key><string>@VERSION@</string>
+    <key>LSMinimumSystemVersion</key><string>@MINIMUM@</string>
+    <key>LSApplicationCategoryType</key><string>public.app-category.video</string>
+    <key>NSHighResolutionCapable</key><true/>
+    <key>NSHumanReadableCopyright</key><string>Copyright (C) 2026 Kage Bunshin (p0sthuman), GPL-3.0-or-later</string>
+    <!-- macOS ends an app that uses these without saying why. -->
+    <key>NSCameraUsageDescription</key><string>LAVMFX shows cameras as clips.</string>
+    <key>NSMicrophoneUsageDescription</key><string>LAVMFX reacts to the sound of the audio input you choose.</string>
+    <key>NSLocalNetworkUsageDescription</key><string>LAVMFX connects to controllers, lights and video sources on your network.</string>
+    <key>NSBonjourServices</key>
+    <array>
+        <string>_oscjson._tcp</string>
+        <string>_ndi._tcp</string>
+    </array>
+</dict>
+</plist>
