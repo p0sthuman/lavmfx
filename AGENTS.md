@@ -4,6 +4,9 @@ This file is for AI agents (Claude Code, Codex, Cursor, Copilot and others)
 working on LAVMFX. Human contributors: [CONTRIBUTING.md](CONTRIBUTING.md) has
 the same rules in more detail, and they apply to agents too.
 
+**Open handoff:** [docs/macos-handoff.md](docs/macos-handoff.md): first build
+and test on macOS.
+
 LAVMFX is a live VJ and projection-mapping app written from scratch in Rust
 (original code, not a fork or port of another app): a clip grid,
 GPU effects, audio-reactive control, mapping, DMX, MIDI / OSC / REST control,
