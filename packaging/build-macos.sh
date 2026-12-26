@@ -186,7 +186,8 @@ cp "$deps/ffmpeg-$ffmpeg_version/COPYING.GPLv2" "$c/Resources/licenses/FFmpeg-LI
 cp "$x264/COPYING" "$c/Resources/licenses/x264-LICENSE.txt"
 cp "$c/Resources/LICENSE" "$out/LICENSE"
 
-relink "$ff/lib" "@executable_path/../Frameworks" "$c"/Frameworks/*.dylib "$c"/MacOS/*
+# lavmfx last: signing the app's main program needs everything else signed.
+relink "$ff/lib" "@executable_path/../Frameworks" "$c"/Frameworks/*.dylib "$c/MacOS/lavmfx-mcp" "$c/MacOS/lavmfx"
 codesign --force --sign - "$bundle"
 codesign --verify --deep --strict "$bundle"
 
