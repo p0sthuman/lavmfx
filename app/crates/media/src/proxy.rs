@@ -11,6 +11,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use ff::format::Pixel;
 use ffmpeg_next as ff;
 
+use crate::ffmpeg::{is_ycgco, ycgco_to_rgba};
+
 /// Height of a proxy (smaller originals aren't worth a proxy).
 pub const HEIGHT: u32 = 540;
 
@@ -176,6 +178,8 @@ fn transcode(src: &Path, dst: &Path, cancel: &AtomicBool, progress: &dyn Fn(f32)
                 continue;
             }
             last_pts = pts;
+            let rgba = is_ycgco(decoded).then(|| ycgco_to_rgba(decoded));
+            let decoded = rgba.as_ref().unwrap_or(decoded);
             let fmt = decoded.format();
             let (dw, dh) = (decoded.width(), decoded.height());
             if sws
