@@ -380,6 +380,7 @@ impl FfmpegDecoder {
             Pixel::YUV420P | Pixel::YUVJ420P => (FrameFormat::Yuv420p, copy(src, 3)),
             Pixel::NV12 => (FrameFormat::Nv12, copy(src, 2)),
             Pixel::RGBA => (FrameFormat::Rgba8, copy(src, 1)),
+            _ if is_ycgco(src) => (FrameFormat::Rgba8, copy(&ycgco_to_rgba(src), 1)),
             other if is_float(other) => (FrameFormat::Rgba8, copy(&linear_float_to_rgba(src)?, 1)),
             other => {
                 // Everything else (10-bit, 4:2:2, 4:4:4, RGB, DXV …) → RGBA on the CPU.
@@ -527,10 +528,7 @@ pub fn thumbnail(path: &Path, max_w: u32, max_h: u32) -> Result<Image> {
         // Start over from the first frame (reopening: some demuxers can't seek back).
         d = open()?;
     }
-    // swscale ignores YCgCo (it would apply BT.601); convert those ourselves.
-    let ycgco = (d.frame.color_space() == ff::color::Space::YCGCO
-        && matches!(d.frame.format(), Pixel::YUV420P | Pixel::YUVJ420P))
-    .then(|| ycgco_to_rgba(&d.frame));
+    let ycgco = is_ycgco(&d.frame).then(|| ycgco_to_rgba(&d.frame));
     // Float images (EXR, HDR, PFM) hold linear light: tone them like the clip does.
     let float = is_float(d.frame.format())
         .then(|| linear_float_to_rgba(&d.frame))
@@ -765,21 +763,38 @@ fn linear_float_to_rgba(src: &ff::frame::Video) -> Result<ff::frame::Video> {
     Ok(out)
 }
 
-/// Full-range YCgCo 4:2:0 (U = Cg, V = Co) → RGBA frame, same size.
-fn ycgco_to_rgba(src: &ff::frame::Video) -> ff::frame::Video {
+/// A YCgCo 4:2:0 frame, without or with alpha (DXV3 High Quality). swscale ignores YCgCo (it
+/// would apply BT.601), so these go through [`ycgco_to_rgba`] before it sees them.
+pub(crate) fn is_ycgco(f: &ff::frame::Video) -> bool {
+    f.color_space() == ff::color::Space::YCGCO
+        && matches!(f.format(), Pixel::YUV420P | Pixel::YUVJ420P | Pixel::YUVA420P)
+}
+
+/// Full-range YCgCo 4:2:0 (U = Cg, V = Co) → RGBA frame, same size; opaque without an alpha plane.
+pub(crate) fn ycgco_to_rgba(src: &ff::frame::Video) -> ff::frame::Video {
     let (w, h) = (src.width() as usize, src.height() as usize);
     let mut out = ff::frame::Video::new(Pixel::RGBA, w as u32, h as u32);
-    let (ys, us, vs, os) = (src.stride(0), src.stride(1), src.stride(2), out.stride(0));
-    let (yp, up, vp) = (src.data(0), src.data(1), src.data(2));
-    let dst = out.data_mut(0);
-    for row in 0..h {
-        for x in 0..w {
-            let y = yp[row * ys + x] as i32;
-            let cg = up[(row / 2) * us + x / 2] as i32 - 128;
-            let co = vp[(row / 2) * vs + x / 2] as i32 - 128;
-            let t = y - cg;
-            let px = [t + co, y + cg, t - co].map(|c| c.clamp(0, 255) as u8);
-            dst[row * os + x * 4..][..4].copy_from_slice(&[px[0], px[1], px[2], 255]);
+    let stride = out.stride(0);
+    let line = |plane: usize, row: usize, len: usize| &src.data(plane)[row * src.stride(plane)..][..len];
+    let has_alpha = src.format() == Pixel::YUVA420P;
+    let opaque = vec![255; w];
+    // One chroma value per pixel first, so the loop over the pixels vectorises: every frame of a
+    // playing clip comes through here.
+    let (mut cg, mut co) = (vec![0i16; w], vec![0i16; w]);
+    for (row, dst) in out.data_mut(0).chunks_mut(stride).take(h).enumerate() {
+        if row % 2 == 0 {
+            for (wide, plane) in [(&mut cg, 1), (&mut co, 2)] {
+                for (pair, &c) in wide.chunks_mut(2).zip(line(plane, row / 2, w.div_ceil(2))) {
+                    pair.fill(i16::from(c) - 128);
+                }
+            }
+        }
+        let y = line(0, row, w);
+        let a = if has_alpha { line(3, row, w) } else { &opaque };
+        for (x, px) in dst[..w * 4].chunks_exact_mut(4).enumerate() {
+            let (y, cg, co) = (i16::from(y[x]), cg[x], co[x]);
+            let [r, g, b] = [y - cg + co, y + cg, y - cg - co].map(|c| c.clamp(0, 255) as u8);
+            px.copy_from_slice(&[r, g, b, a[x]]);
         }
     }
     out
