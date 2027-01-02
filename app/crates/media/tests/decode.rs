@@ -3,6 +3,7 @@
 
 use std::path::PathBuf;
 use std::process::Command;
+use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use lavmfx_media::{FfmpegDecoder, FrameFormat, HwAccel, OpenOptions, VideoDecoder, VideoFrame};
@@ -184,6 +185,53 @@ fn dxv_decodes_via_ffmpeg() {
     assert_eq!(d.info().codec, "dxv");
     let f = d.next_frame().unwrap().unwrap();
     assert_eq!((f.width, f.height, f.format), (320, 240, FrameFormat::Rgba8));
+}
+
+/// RGB(200, 120, 60) as YCgCo 4:2:0 (Y=125, Cg=123, Co=198), the pixel formats DXV3 High Quality
+/// clips decode to. FFmpeg can't encode those, so this is FFV1 tagged as YCgCo.
+fn make_ycgco(name: &str, pix_fmt: &str) -> Option<PathBuf> {
+    let alpha = if pix_fmt == "yuva420p" { ":a=128" } else { "" };
+    let filter = format!("scale=1280:720,format={pix_fmt},geq=lum=125:cb=123:cr=198{alpha},setparams=colorspace=ycgco");
+    make(name, &["-vf", &filter, "-frames:v", "4", "-c:v", "ffv1"])
+}
+
+#[track_caller]
+fn assert_rgb(px: &[u8], tolerance: u8) {
+    let close = px.iter().zip([200u8, 120, 60]).all(|(a, b)| a.abs_diff(b) <= tolerance);
+    assert!(close, "expected about [200, 120, 60], got {px:?}");
+}
+
+/// DXV3 High Quality with alpha.
+#[test]
+fn ycgco_with_alpha_keeps_its_colours() {
+    let Some(p) = make_ycgco("ycgco_alpha.mkv", "yuva420p") else {
+        return;
+    };
+    let mut d = FfmpegDecoder::open(&p, SW).unwrap();
+    let f = d.next_frame().unwrap().unwrap();
+    assert_eq!((f.width, f.height, f.format), (1280, 720, FrameFormat::Rgba8));
+    for at in [0, 1279, 719 * f.planes[0].stride as usize / 4 + 640] {
+        let px = &f.planes[0].data[at * 4..][..4];
+        assert_rgb(&px[..3], 0);
+        assert_eq!(px[3], 128);
+    }
+}
+
+#[test]
+fn ycgco_thumbnails_and_proxies_keep_their_colours() {
+    for (name, pix_fmt, alpha) in [("ycgco.mkv", "yuv420p", 255), ("ycgco_alpha.mkv", "yuva420p", 128)] {
+        let Some(p) = make_ycgco(name, pix_fmt) else {
+            return;
+        };
+        let img = lavmfx_media::thumbnail(&p, 96, 54).unwrap();
+        assert_rgb(&img.rgba[..3], 1);
+        assert!(img.rgba[3].abs_diff(alpha) <= 1, "{pix_fmt}: alpha {}", img.rgba[3]);
+
+        let proxy = p.with_extension("proxy.mov");
+        assert!(lavmfx_media::proxy::make(&p, &proxy, &AtomicBool::new(false), &|_| {}).unwrap());
+        let img = lavmfx_media::thumbnail(&proxy, 96, 54).unwrap();
+        assert_rgb(&img.rgba[..3], 4); // Motion JPEG isn't exact
+    }
 }
 
 /// Hardware path, if this machine has one (CUDA/VAAPI). Logs and passes otherwise.
